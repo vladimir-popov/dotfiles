@@ -42,12 +42,18 @@ const hostModules = new Map([
     };
     export const stripTerminalSequences = (value) => value;
     export const parseColor = (value) => value;
+    export const matchesKey = (input, key) => input === key;
+    export class Markdown {
+      constructor(text) { this.text = text; }
+      render(width) {
+        return this.text.split("\\n").flatMap((line) => wrapTextWithAnsi(line, width));
+      }
+      invalidate() {}
+    }
     export const ${[
       "decodeKittyPrintable",
       "getNativeClipboard",
-      "Markdown",
       "Text",
-      "matchesKey",
       "sliceByColumn",
     ]
       .map((name) => `${name} = () => {}`)

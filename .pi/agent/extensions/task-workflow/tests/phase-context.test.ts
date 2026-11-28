@@ -15,9 +15,11 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { it, type TestContext } from "node:test";
+import taskPackage from "../package.json" with { type: "json" };
 import { taskExtension } from "./load-task-extension.ts";
 
 const id = "context-test";
@@ -113,10 +115,12 @@ function fixture(
   const listScreens: string[][] = [];
   const confirmationBackgrounds: string[][] = [];
   let renderOpenList: (() => string[]) | undefined;
+  let onListOpen: (render: (width: number) => string[]) => void = () => {};
   const listInputs: string[][] = [];
   const renameInputs: (string | undefined)[] = [];
   let uiMode: "print" | "tui" = "print";
   let renderStatus = false;
+  let scrollStatus = false;
   let idle = true;
   let editorText = "";
   const state = (): State => JSON.parse(readFileSync(statePath, "utf8"));
@@ -331,14 +335,23 @@ function fixture(
         if (options.overlay) {
           overlays.push(options.overlay);
           if (renderStatus) {
+            const terminal = { rows: 60 };
             const component = factory(
-              { terminal: { rows: 60 }, requestRender() {} },
+              { terminal, requestRender() {} },
               theme,
               { matches: () => false },
               () => {},
             );
             statusScreens.push(component.render(100));
             assert.ok(component.render(30).every((line) => line.length === 30));
+            if (scrollStatus) {
+              terminal.rows = 12;
+              const before = component.render(80);
+              component.handleInput("j");
+              const after = component.render(80);
+              assert.notEqual(before[2], before[3]);
+              assert.equal(after[2], before[3]);
+            }
           }
           return;
         }
@@ -356,6 +369,7 @@ function fixture(
         );
         renderOpenList = () => component.render(120);
         listScreens.push(renderOpenList());
+        onListOpen((width) => component.render(width));
         assert.ok(component.render(30).every((line) => line.length === 30));
         while (!closed) {
           const inputs = listInputs.shift();
@@ -556,11 +570,15 @@ function fixture(
     overlays,
     overlayStyleCalls,
     statusScreens,
-    renderStatusOverlays() {
+    renderStatusOverlays({ scroll = false } = {}) {
       renderStatus = true;
+      scrollStatus = scroll;
       uiMode = "tui";
     },
     listScreens,
+    observeListOpen(observer: typeof onListOpen) {
+      onListOpen = observer;
+    },
     renameInputs,
     setListInputs: (...inputs: string[][]) => {
       uiMode = "tui";
@@ -674,6 +692,42 @@ function fixture(
 }
 
 type Fixture = ReturnType<typeof fixture>;
+
+function setStatusFixtureBytes(f: Fixture, bytes: number) {
+  const root = dirname(f.statePath);
+  const data = join(root, "data");
+  const existing = readdirSync(root, { recursive: true, withFileTypes: true })
+    .filter(
+      (entry) => entry.isFile() && join(entry.parentPath, entry.name) !== data,
+    )
+    .reduce(
+      (total, entry) =>
+        total + readFileSync(join(entry.parentPath, entry.name)).length,
+      0,
+    );
+  writeFileSync(data, Buffer.alloc(bytes - existing));
+}
+
+function assertStatusTotals(f: Fixture, size: string) {
+  const screen = f.statusScreens.at(-1);
+  assert.ok(screen);
+  const rows = screen.map((row) => row.slice(2, -2).trimEnd());
+  const index = rows.findIndex((row) => row.startsWith("Total Usage: "));
+  assert.ok(index > 0);
+  const sizeRow = `Task size: ${size}`;
+  assert.deepEqual(rows.slice(index - 1, index + 3), [
+    "",
+    rows[index],
+    sizeRow,
+    "",
+  ]);
+  const styles = new Map(f.overlayStyleCalls);
+  for (const row of [rows[index], sizeRow]) {
+    assert.equal(styles.get(row)?.fg, "#7edad0");
+    assert.equal(styles.get(row)?.bold, true);
+  }
+  return rows.join("\n");
+}
 
 function assertContextEntry(f: Fixture, message?: Message) {
   const prompt = f.prompt(message);
@@ -851,17 +905,38 @@ it("shows status and Markdown by command while busy without repairing task state
   f.writeState({ phase: "research" });
   const state = readFileSync(f.statePath, "utf8");
   f.setBusy();
+  const metadata = t.mock.method(fs, "lstat");
 
   await f.run("status");
-  assert.match(f.notices.at(-1) ?? "", /Task status[\s\S]*Phase: research/);
-  assert.match(
-    f.notices.at(-1) ?? "",
-    /Total Usage: ~ 1\.2M tokens · \$3\.427/,
-  );
-  assert.doesNotMatch(f.notices.at(-1) ?? "", /\bSteps:/);
-  assert.match(
-    f.notices.at(-1) ?? "",
-    /Open Pi session:\n  [^\n]+\nTask session:\n  none\nTask state:/,
+  assert.equal(metadata.mock.callCount(), 0);
+  assert.equal(
+    f.notices.at(-1),
+    [
+      "Task status",
+      "",
+      `Task: ${id}`,
+      "Supporting note",
+      "",
+      "Phase: research",
+      "Phase tools: read, task_write_artifact",
+      "Tools are disabled in this session. Open the task to use its phase tools.",
+      "",
+      "Total Usage: ~ 1.2M tokens · $3.427",
+      "",
+      "Git repository: no",
+      "Mode: manual",
+      "Manual review (semi-auto): on",
+      "Auto-commit: off",
+      "",
+      "Open Pi session:",
+      `  ${file}`,
+      "Task session:",
+      "  none",
+      "Task state:",
+      `  ${f.statePath}`,
+      "",
+      `Version: ${taskPackage.version}`,
+    ].join("\n"),
   );
   await f.run("show note.md");
   assert.equal(f.notices.at(-1), `note.md\n\n${noteMarker}`);
@@ -896,8 +971,14 @@ it("renders the grouped and colored status for preparation", async (t) => {
     JSON.stringify({ skills: { prepare: null } }),
   );
   await f.open(file);
-  f.renderStatusOverlays();
+  setStatusFixtureBytes(f, 2560);
+  const root = dirname(f.statePath);
+  const opens = t.mock.method(fs, "open");
+  const walks = () =>
+    opens.mock.calls.filter(({ arguments: [path] }) => path === root).length;
+  f.renderStatusOverlays({ scroll: true });
   await f.run("status");
+  assert.equal(walks(), 1);
 
   const screen = f.statusScreens.at(-1);
   assert.ok(screen);
@@ -906,7 +987,7 @@ it("renders the grouped and colored status for preparation", async (t) => {
     screen[1].indexOf(title),
     2 + Math.floor((96 - title.length) / 2),
   );
-  const text = screen.map((line) => line.slice(2, -2).trimEnd()).join("\n");
+  const text = assertStatusTotals(f, "2.5 KiB");
   assert.match(
     text,
     /Keep decisions across phases\. More detail[^\n]*\n[^\n]+\n[^\n]+…\n\nPhase: prepare\nPhase tools: read, grep, find, ls, task_write_artifact/,
@@ -917,7 +998,7 @@ it("renders the grouped and colored status for preparation", async (t) => {
   );
   assert.match(
     text,
-    /Total Usage:[^\n]*\n\nGit repository: no\nMode: manual\nManual review \(semi-auto\): on\nAuto-commit: off/,
+    /\nGit repository: no\nMode: manual\nManual review \(semi-auto\): on\nAuto-commit: off/,
   );
   assert.match(
     text,
@@ -936,6 +1017,35 @@ it("renders the grouped and colored status for preparation", async (t) => {
   assert.equal(styles.get("Mode:")?.fg, styles.get("Task session:")?.fg);
   assert.equal(styles.get("Git repository:")?.fg, styles.get("Mode:")?.fg);
   assert.equal(styles.get(" manual")?.fg, "dim");
+
+  setStatusFixtureBytes(f, 3072);
+  await f.run("status");
+  assert.equal(walks(), 2);
+  assertStatusTotals(f, "3 KiB");
+});
+
+it("shows unavailable task size without losing the status window", async (t) => {
+  const f = fixture(t);
+  await f.open(f.savedPhase("research"));
+  const root = dirname(f.statePath);
+  const lstat = fs.lstat;
+  const metadata = t.mock.method(
+    fs,
+    "lstat",
+    (...args: Parameters<typeof lstat>) => {
+      if (args[0] === root)
+        return Promise.reject(new Error("Task directory unavailable"));
+      return lstat(...args);
+    },
+  );
+  f.renderStatusOverlays();
+  await f.run("status");
+  assert.equal(
+    metadata.mock.calls.filter(({ arguments: [path] }) => path === root).length,
+    1,
+  );
+  const text = assertStatusTotals(f, "—");
+  assert.match(text, /Phase: research[\s\S]*Task state:[\s\S]*Version:/);
 });
 
 it("shows the Git branch above Mode and hides the checklist on Roadmap and Complete", async (t) => {
@@ -1040,11 +1150,12 @@ it("lists local or indexed tasks with time before date and retires browse", asyn
   writeFileSync(join(indexDir, "broken.json"), "invalid");
   const otherProject = join(dirname(f.configPath), "other-project");
   mkdirSync(otherProject);
+  const metadata = t.mock.method(fs, "lstat");
 
   await f.run("");
-  assert.match(
-    f.notices.at(-1) ?? "",
-    /\| 14:32 26\.11\.26 \| context-test · Researching code · Supporting note \|/,
+  assert.equal(
+    f.notices.at(-1),
+    `Task list\n\n# Tasks in ${f.cwd}\n\n| Last session | Task |\n| --- | --- |\n| 14:32 26.11.26 | context-test · Researching code · Supporting note |\n\nUse /task TASK-ID to continue a task.`,
   );
   assert.doesNotMatch(f.notices.at(-1) ?? "", /broken\.json/);
   await f.run("list", otherProject);
@@ -1060,6 +1171,7 @@ it("lists local or indexed tasks with time before date and retires browse", asyn
   assert.match(f.notices.at(-1) ?? "", /Usage: \/task list \[all\]/);
   await f.run("browse");
   assert.match(f.notices.at(-1) ?? "", /Use \/task list all/);
+  assert.equal(metadata.mock.callCount(), 0);
 });
 
 it("inspects, continues, and confirms deletion from the shared task list", async (t) => {
@@ -1067,15 +1179,21 @@ it("inspects, continues, and confirms deletion from the shared task list", async
   const saved = f.savedPhase("research");
   const time = new Date(2026, 10, 26, 14, 32);
   utimesSync(saved, time, time);
+  f.renderStatusOverlays();
+  setStatusFixtureBytes(f, 1536);
+  f.observeListOpen(() => {
+    if (f.listScreens.length === 1) setStatusFixtureBytes(f, 4096);
+  });
   f.setListInputs(["s"], ["cancel"]);
   await f.run("list");
   assert.deepEqual(f.overlays, [true], f.notices.join("\n"));
+  assertStatusTotals(f, "4 KiB");
   assert.deepEqual(f.switches, []);
   const [top, , headerRule, header, row, footerRule, path, controls, bottom] =
     f.listScreens[0];
   assert.match(top, /^╭─+╮$/);
   assert.match(headerRule, /^├─+┤$/);
-  assert.match(row, /^│ > 14:32 26\.11\.26 +context-test.* │$/);
+  assert.match(row, /^│ > +1\.5 KiB +14:32 26\.11\.26 +context-test.* │$/);
   assert.equal(header.indexOf("Task"), row.indexOf(id));
   assert.equal(footerRule, headerRule);
   assert.ok(path.startsWith(`│ ${f.cwd}/`));
@@ -1107,6 +1225,153 @@ it("inspects, continues, and confirms deletion from the shared task list", async
   assert.deepEqual(f.messages, []);
 });
 
+it("aligns sizes from discovered historical and moved paths and skips non-task rows", async (t) => {
+  const f = fixture(t);
+  const agents = join(f.cwd, ".agents");
+  const previousRoot = join(dirname(f.cwd), "previous-project");
+  const historical = join(agents, "projects", "historical-task");
+  const moved = join(agents, "task-workflow", "moved-task");
+  for (const [directory, id, projectRoot, savedDirectory, bytes] of [
+    [historical, "historical-task", f.cwd, historical, 842],
+    [
+      moved,
+      "moved-task",
+      previousRoot,
+      join(previousRoot, ".agents", "task-workflow", "moved-task"),
+      1536,
+    ],
+  ] as const) {
+    mkdirSync(join(directory, "context"), { recursive: true });
+    const state = JSON.stringify({
+      version: 1,
+      id,
+      projectRoot,
+      contextPath: join(savedDirectory, "context", "context.md"),
+      phase: "research",
+      currentStep: 1,
+      completedSteps: [],
+    });
+    writeFileSync(join(directory, "state.json"), state);
+    writeFileSync(
+      join(directory, "logical-data"),
+      Buffer.alloc(bytes - Buffer.byteLength(state)),
+    );
+  }
+  writeFileSync(join(agents, "task-workflow", "preserved"), "not a task");
+  const indexDir = join(dirname(f.configPath), "task-workflow-index");
+  mkdirSync(indexDir);
+  const brokenDirectory = join(agents, "task-workflow", "missing-task");
+  writeFileSync(
+    join(indexDir, "stale.json"),
+    JSON.stringify({
+      id: "missing-task",
+      projectRoot: f.cwd,
+      statePath: join(brokenDirectory, "state.json"),
+    }),
+  );
+
+  const opens = t.mock.method(fs, "open");
+  let narrow: string[] = [];
+  f.observeListOpen((render) => {
+    narrow = render(17);
+  });
+  f.setListInputs(["cancel"]);
+  await f.run("list all");
+  const [, , , header, first, second, index, warning] = f.listScreens[0];
+  assert.match(header, /^│ {3}Size {6}Last session {5}Task/);
+  assert.match(first, /^│ > {3}842 B {3}— +historical-task/);
+  assert.match(second, /^│ {3}1\.5 KiB {3}— +moved-task/);
+  const dateColumn = header.indexOf("Last session");
+  for (const row of [first, second, index, warning])
+    assert.equal(row[dateColumn], "—");
+  assert.equal(
+    first.indexOf("842 B") + "842 B".length,
+    second.indexOf("1.5 KiB") + "1.5 KiB".length,
+  );
+  assert.equal(header.indexOf("Task"), first.indexOf("historical-task"));
+  assert.equal(header.indexOf("Task"), second.indexOf("moved-task"));
+  assert.match(index, /— {3}— +⚠ Index · missing-task/);
+  assert.match(warning, /— {3}— +⚠ Preserved/);
+  assert.deepEqual(
+    opens.mock.calls
+      .map(({ arguments: [path] }) => path)
+      .filter((path) => typeof path === "string")
+      .sort(),
+    [historical, moved].sort(),
+  );
+  assert.ok(narrow.every((line) => line.length === 17));
+  // The host stub clips without an ellipsis; the task label is offscreen.
+  assert.equal(narrow[4], `│ ${first.slice(2, 15)} │`);
+
+  f.renderStatusOverlays();
+  opens.mock.resetCalls();
+  f.setListInputs(
+    ["s"],
+    ["down", "s"],
+    ["down", "s"],
+    ["down", "s"],
+    ["cancel"],
+  );
+  await f.run("list all");
+  const paths = [
+    join(historical, "state.json"),
+    join(moved, "state.json"),
+    join(indexDir, "stale.json"),
+    join(agents, "task-workflow", "preserved"),
+  ];
+  assert.equal(f.statusScreens.length, paths.length);
+  for (const [index, path] of paths.entries()) {
+    const [, title, ...body] = f.statusScreens[index].map((row) =>
+      row.slice(2, -2).trimEnd(),
+    );
+    assert.equal(title, "Task status");
+    const text = body.join("\n");
+    assert.match(text, /\*\*State or index path:\*\*/);
+    assert.ok(text.replaceAll("\n", "").includes(path), text);
+    assert.doesNotMatch(text, /Total Usage:|Task size:/);
+  }
+  const taskOpens = opens.mock.calls
+    .map(({ arguments: [path] }) => path)
+    .filter((path) => path === historical || path === moved);
+  assert.equal(
+    taskOpens.length,
+    2 * 5,
+    "only the five picker openings walk the two task directories",
+  );
+});
+
+it("shows sizes in the global delete chooser but does not measure a direct deletion", async (t) => {
+  const f = fixture(t);
+  const session = f.savedPhase("research");
+  const bytes = [
+    f.statePath,
+    session,
+    f.contextPath,
+    ...["note.md", "roadmap.md", "step-1.md"].map((name) =>
+      join(dirname(f.contextPath), name),
+    ),
+  ].reduce((total, path) => total + readFileSync(path).length, 0);
+  writeFileSync(join(dirname(f.statePath), "data"), Buffer.alloc(4096 - bytes));
+  const metadata = t.mock.method(fs, "lstat");
+
+  f.setListInputs();
+  await f.run(`delete --global ${id}`);
+  assert.equal(metadata.mock.callCount(), 0);
+  assert.equal(f.listScreens.length, 0);
+  assert.equal(f.confirmations.length, 1);
+
+  f.setListInputs(["confirm", "x"]);
+  await f.run("delete --global");
+  const screen = f.listScreens[0].join("\n");
+  assert.match(screen, /Delete a global task/);
+  assert.match(screen, /> +4 KiB +.*context-test/);
+  assert.match(screen, /x Delete/);
+  assert.doesNotMatch(screen, /Enter Continue|s Status|r Rename/);
+  assert.equal(f.confirmations.length, 2);
+  assert.deepEqual(f.confirmations[0], f.confirmations[1]);
+  assert.ok(existsSync(f.statePath), "declining leaves task data untouched");
+});
+
 it("continues deleting from the refreshed list after leaving the deleted task's session", async (t) => {
   const f = fixture(t);
   const active = f.savedPhase("research");
@@ -1127,6 +1392,12 @@ it("continues deleting from the refreshed list after leaving the deleted task's 
       completedSteps: [],
     }),
   );
+  const secondState = join(other, "state.json");
+  const initialBytes = readFileSync(secondState).length;
+  f.observeListOpen(() => {
+    if (f.listScreens.length === 1)
+      writeFileSync(join(other, "data"), Buffer.alloc(4096 - initialBytes));
+  });
   f.confirmationAnswers.push(true, true);
   f.setListInputs(["x"], ["s"], ["x"]);
   await f.run("list");
@@ -1140,8 +1411,15 @@ it("continues deleting from the refreshed list after leaving the deleted task's 
   assert.match(f.session(), /neutral-sessions/);
   assert.equal(existsSync(f.statePath), false);
   assert.equal(existsSync(other), false);
+  const before = f.listScreens[0].find((row) => row.includes("second-task ·"));
+  assert.match(before ?? "", new RegExp(`${initialBytes} B +— +second-task`));
+  assert.equal(
+    f.confirmationBackgrounds[0].find((row) => row.includes("second-task ·")),
+    before,
+    "redrawing the open picker during confirmation reuses its snapshot",
+  );
   const refreshed = f.listScreens[1].join("\n");
-  assert.match(refreshed, /> .*second-task/);
+  assert.match(refreshed, /> +4 KiB +— +second-task/);
   assert.doesNotMatch(refreshed, /context-test ·/);
   assert.deepEqual(
     f.overlays,

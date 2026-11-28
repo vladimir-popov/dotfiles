@@ -155,9 +155,21 @@ only or a title with a body.
 Start Pi in the project directory and enter `/task TASK-100500`. Pi asks whether to create a missing
 task or continue an existing one. Declining leaves the current session unchanged. `/task` and
 `/task list` show tasks in the current project. Use `/task list all` to include all indexed
-projects. The first column shows the last saved session's modification time in local time
-(`14:32 26.11.26`); the second shows the task ID, progress, and short description, plus the
-project in the global list. In the terminal UI, press **Enter** to continue in the saved session
+projects. In the interactive picker, the selection marker comes first, followed by `Size`,
+`Last session`, and `Task`. The global delete chooser (`/task delete --global`) uses the same
+columns. Tasks are still sorted by most recent saved session first. `Last session` shows its
+modification time in local time (`14:32 26.11.26`); `Task` shows the ID, progress, and short
+description, plus the project in the global list. The non-interactive Markdown list is unchanged.
+
+`Size` sums the logical bytes of regular files in the full discovered task directory (the one
+containing `state.json`, not just `context/`). It includes saved sessions, baselines, artifacts,
+and settings when present. Historical and moved tasks are measured at their discovered locations.
+The measurement does not follow symlinks and is not a measure of allocated disk space. Sizes
+appear as `842 B`, `1.5 KiB`, or `12 MiB`, for example. A `—` marks a warning or index row, or
+an unavailable measurement. Measurement is supported on Linux and on macOS (arm64 and x64) when
+the respective backend is available.
+
+In the terminal UI, press **Enter** to continue in the saved session
 without starting a new turn, **s** to inspect status without switching sessions, or **x** to start
 deletion. The confirmation appears over the list with **No** selected by default. Cancelling
 keeps the current selection; after deletion the list refreshes so you can select another task
@@ -189,7 +201,7 @@ Describe the task over ordinary messages. Use `/task next` when the current disc
 | `/task list all`             | Use the same list across indexed projects; also shows broken index entries. |
 | `/task delete [TASK-ID]`    | Delete a project-local task after a separate confirmation. Without an ID, choose from a selector in the terminal UI.                                                                                                                                              |
 | `/task delete --global [ID]` | Select and delete a task across indexed projects after a separate confirmation. An ID is required outside the terminal UI.                                                                                                                                    |
-| `/task status`              | Show the phase, tools, step checklist, usage, settings, and session paths without adding text to the conversation. |
+| `/task status`              | Show the phase, tools, step checklist, usage, settings, and session paths without adding text to the conversation. The styled status window also shows task size. |
 | `/task config`              | Show the full effective configuration for the active task without changing it.                                                                                                                                                                                  |
 | `/task config change`       | Edit mode, deletion mode, manual review, and auto-commit in the terminal UI and save them in the active task's `config.json`.                                                                                                                                                  |
 | `/task config init project` | Create `.agents/task-workflow/config.json` with inherited settings; refuses to overwrite an existing file.                                                                                                                                                      |
@@ -211,6 +223,12 @@ the workflow resumes; `Open Pi session` is shown only when it differs.
 cached tokens and abandoned branches without counting history copied by a fork twice. The dollar
 amount is Pi's recorded cost estimate, not an invoice or subscription charge. If known session
 data is missing or unreadable, the total is marked `(partial)`.
+
+The styled status window, opened with `/task status` or by pressing **s** on a normal task row,
+shows `Task size` directly below `Total Usage`. It uses the same units and measurement scope as
+the picker but takes a separate snapshot when opened, so the values can differ. An unavailable
+measurement appears as `Task size: —`. Plain output and the separate historical, moved, index,
+and warning detail views do not show this field.
 
 ### Hotkeys
 

@@ -105,6 +105,7 @@ import {
 } from "./task-catalog.ts";
 import { parseArguments } from "./task-arguments.ts";
 import { formatTaskUsage } from "./task-usage.ts";
+import { formatTaskSize, measureDirectoryBytes } from "./task-size.ts";
 import {
   createTaskConfig,
   configuredPhaseSkill,
@@ -1341,12 +1342,12 @@ function taskGitStatus(root: string): [string, string] {
   }
 }
 
-function taskStatus(
+async function taskStatus(
   appVersion: string,
   pi: Pick<ExtensionAPI, "getAllTools" | "getActiveTools">,
   ctx: ExtensionContext,
   state: TaskState,
-): StyledArtifact {
+): Promise<StyledArtifact> {
   const config = effectiveConfig(state);
   const stateFile = taskStatePath(state);
   const taskSession = sessionFor(state);
@@ -1436,16 +1437,18 @@ function taskStatus(
     }
   }
 
+  const totalsStyle = { fg: parseColor("#7edad0"), bold: true };
   line();
   line(
     part(
       `Total Usage: ${formatTaskUsage(sessionDirectory(state), sessionFiles)}`,
-      {
-        fg: parseColor("#7edad0"),
-        bold: true,
-      },
+      totalsStyle,
     ),
   );
+  if (ctx.mode === "tui") {
+    const bytes = await measureDirectoryBytes(dirname(stateFile));
+    line(part(`Task size: ${formatTaskSize(bytes)}`, totalsStyle));
+  }
   line();
   for (const [label, value] of [
     taskGitStatus(state.projectRoot),
@@ -2362,7 +2365,7 @@ async function inspectTask(
     await showArtifact(
       ctx,
       "Task status",
-      taskStatus(appVersion, pi, ctx, state),
+      await taskStatus(appVersion, pi, ctx, state),
     );
     return;
   }
@@ -4146,6 +4149,27 @@ async function selectTaskListRow(
   allowRename = false,
   onDelete?: TaskListDelete,
 ): Promise<TaskListSelection | undefined> {
+  // Keep metadata reads out of rendering, with only a few walks in flight.
+  const sizes = new Array<string>(rows.length);
+  const entries = rows.entries();
+  const measureRows = async () => {
+    for (const [index, row] of entries) {
+      sizes[index] = formatTaskSize(
+        row.kind === "task"
+          ? await measureDirectoryBytes(dirname(row.task.path))
+          : undefined,
+      );
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(4, rows.length) }, measureRows),
+  );
+  const sizeHeading = "Size";
+  const sizeWidth = sizes.reduce(
+    (width, size) => Math.max(width, size.length),
+    sizeHeading.length,
+  );
+
   return ctx.ui.custom<TaskListSelection | undefined>(
     (tui, theme, keybindings, done) => {
       let selectedIndex = initialIndex;
@@ -4224,14 +4248,19 @@ async function selectTaskListRow(
             rule("╭", "╮"),
             panelRow(title, (line) => theme.fg("accent", line)),
             rule("├", "┤"),
-            panelRow("  Last session     Task", frame),
+            panelRow(
+              `  ${sizeHeading.padEnd(sizeWidth)}   Last session     Task`,
+              frame,
+            ),
             ...rows.slice(start, start + pageSize).map((row, offset) => {
-              const selected = start + offset === selectedIndex;
+              const index = start + offset;
+              const selected = index === selectedIndex;
+              const size = sizes[index].padStart(sizeWidth);
               const date = formatTaskSessionTime(
                 row.kind === "task" ? row.lastSession : undefined,
               );
               return panelRow(
-                `${selected ? "> " : "  "}${date.padEnd(14)}   ${row.label}`,
+                `${selected ? "> " : "  "}${size}   ${date.padEnd(14)}   ${row.label}`,
                 (line) => {
                   const styled = selected ? theme.inverse(line) : line;
                   return row.kind === "task"
@@ -5532,7 +5561,7 @@ export default function taskExtension(
                   row.task.layout === "historical" ||
                   row.task.relocatedFrom
                     ? `**State or index path:** \`${taskListRowPath(row)}\`\n\n${row.label}`
-                    : taskStatus(appVersion, tools, ctx, row.task.state);
+                    : await taskStatus(appVersion, tools, ctx, row.task.state);
                 await showArtifact(ctx, "Task status", detail);
                 continue;
               }
