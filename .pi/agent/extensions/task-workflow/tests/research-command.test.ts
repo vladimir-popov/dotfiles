@@ -218,6 +218,24 @@ function fixture(
   };
 }
 
+it("retries a ready Research assessment when its handoff omits decisions", async (t) => {
+  let attempts = 0;
+  const f = fixture(t, () => {
+    attempts++;
+    return {
+      ...ready,
+      researchHandoff: attempts === 1 ? {} : noChange,
+    };
+  });
+
+  await f.run("next");
+
+  assert.ok(attempts >= 2);
+  assert.ok(f.calls.length >= attempts);
+  assert.equal(f.phase(), "roadmap", f.notices.join("\n"));
+  assert.equal(f.context(), initial);
+});
+
 for (const [command, result, notice] of [
   ["next", { openQuestions: ["Which format?"] }, /Which format/],
   ["accept Use CSV.", { openQuestions: ["Which filename?"] }, /Which filename/],

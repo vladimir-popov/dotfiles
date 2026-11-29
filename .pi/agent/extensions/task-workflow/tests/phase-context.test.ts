@@ -260,6 +260,10 @@ function fixture(
       async select(title: string, options: string[]) {
         if (
           title.startsWith("Review paused — step ") ||
+          title.startsWith("Input needed — ") ||
+          title.startsWith("Input needed before advancing") ||
+          title.startsWith("Proposal needs your approval") ||
+          title.startsWith("Commit — step ") ||
           title === "Defer which finding?"
         ) {
           checkpointPrompts.push({ title, options });
@@ -2261,6 +2265,23 @@ for (const destination of ["review", "manual-review", "commit"] as const) {
   });
 }
 
+it("shows unresolved questions as soon as an assistant turn settles", async (t) => {
+  const f = fixture(t);
+  const roadmap = f.savedPhase("roadmap");
+  await f.open(roadmap);
+  f.setUiMode("rpc");
+  f.setTransition(["Which export format should be used?"]);
+  f.saveAssistantSummary("Which export format should be used?");
+  f.checkpointAnswers.push("Continue discussion");
+
+  await f.settle();
+
+  assert.equal(f.checkpointPrompts.length, 1);
+  assert.match(f.checkpointPrompts[0].title, /Input needed — roadmap/);
+  assert.deepEqual(f.checkpointPrompts[0].options, ["Continue discussion"]);
+  assert.equal(f.state().phase, "roadmap");
+});
+
 const keepReviewPaused = undefined;
 const repairReviewIssues = "Return to implementation for fixes";
 const deferReviewIssue = "Defer a non-blocking issue";
@@ -2817,17 +2838,27 @@ for (const cleanByDeferral of [false, true]) {
       if (cleanByDeferral)
         f.checkpointAnswers.push(deferReviewIssue, "#1 [P3] Optional cleanup");
       else await saveCheckpointReport(f, "No findings.\n", "replace");
-      if (blocker === "question")
+      if (blocker === "question") {
         f.setTransition(["Which value is supported?"]);
-      else f.setTransition([], "Keep the current value");
+        f.checkpointAnswers.push("Continue discussion");
+      } else {
+        f.setTransition([], "Keep the current value");
+        f.checkpointAnswers.push("Continue discussion");
+      }
       await f.run("next");
       assert.equal(f.state().phase, "review");
       assert.equal(f.state().reviewPaused, true);
-      assert.equal(f.checkpointPrompts.length, cleanByDeferral ? 3 : 1);
-      assert.match(
-        f.notices.at(-1) ?? "",
-        blocker === "question" ? /Which value/ : /needs approval/,
-      );
+      assert.equal(f.checkpointPrompts.length, (cleanByDeferral ? 3 : 1) + 1);
+      if (blocker === "question") {
+        assert.match(f.checkpointPrompts.at(-1)?.title ?? "", /Input needed/);
+        assert.deepEqual(f.checkpointPrompts.at(-1)?.options, [
+          "Continue discussion",
+        ]);
+      } else
+        assert.deepEqual(f.checkpointPrompts.at(-1)?.options, [
+          "Continue discussion",
+          "Accept proposal",
+        ]);
       assert.deepEqual(
         f.state().reviewDeferredFindings,
         cleanByDeferral ? ["[P3] Optional cleanup"] : undefined,

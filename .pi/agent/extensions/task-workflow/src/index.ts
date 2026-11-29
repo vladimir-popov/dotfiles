@@ -1730,6 +1730,10 @@ type ResearchDiscussion = {
   decisionDiscussion?: string;
 };
 
+function isRecordValue(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
 type TransitionAssessment = {
   openQuestions: string[];
   pendingProposal: string;
@@ -2043,39 +2047,91 @@ An open question is a material uncertainty that still needs user input after app
       content: [{ type: "text", text }],
       timestamp: Date.now(),
     };
-    const response = await ctx.modelRegistry.complete(
+    const requestOptions = {
+      cacheRetention: "none" as const,
+      sessionId: uuidv7(),
+      ...(maxTokens === undefined ? {} : { maxTokens }),
+    };
+    const parseAssessment = (
+      response: Awaited<ReturnType<typeof ctx.modelRegistry.complete>>,
+    ) => {
+      if (response.stopReason === "error" || response.stopReason === "aborted")
+        throw new Error(
+          "Could not check whether the task is ready to advance. The phase is unchanged.",
+        );
+      const answer = response.content
+        .filter((part) => part.type === "text")
+        .map((part) => part.text)
+        .join("\n")
+        .trim();
+      let value: unknown;
+      try {
+        value = JSON.parse(
+          answer.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, ""),
+        );
+      } catch {
+        throw new Error(
+          "The transition check returned an invalid response. The phase is unchanged.",
+        );
+      }
+      if (!value || typeof value !== "object" || Array.isArray(value))
+        throw new Error(
+          "The transition check returned an invalid response. The phase is unchanged.",
+        );
+      return { answer, result: value as Partial<TransitionAssessment> };
+    };
+    let response = await ctx.modelRegistry.complete(
       ctx.model,
       { systemPrompt, messages: [user] },
-      {
-        cacheRetention: "none",
-        sessionId: uuidv7(),
-        ...(maxTokens === undefined ? {} : { maxTokens }),
-      },
+      requestOptions,
     );
-    if (response.stopReason === "error" || response.stopReason === "aborted")
-      throw new Error(
-        "Could not check whether the task is ready to advance. The phase is unchanged.",
+    let parsed = parseAssessment(response);
+    let result = parsed.result;
+    const handoffReady =
+      researchContext !== undefined &&
+      result.openQuestions?.length === 0 &&
+      (command === "accept" || !result.pendingProposal?.trim());
+    if (
+      handoffReady &&
+      (!isRecordValue(result.researchHandoff) ||
+        !Array.isArray(result.researchHandoff.decisions))
+    ) {
+      const repairSystemPrompt = `${systemPrompt}\n\nThe previous response was missing a valid researchHandoff.decisions array. Retry the complete transition assessment using the same evidence. Return the full JSON response again, including researchHandoff with decisions as an array (use [] if there are no new decisions), proposal, and clarification. Do not omit any required field.`;
+      response = await ctx.modelRegistry.complete(
+        ctx.model,
+        {
+          systemPrompt: repairSystemPrompt,
+          messages: [
+            user,
+            {
+              role: "assistant",
+              content: [{ type: "text", text: parsed.answer }],
+              timestamp: Date.now(),
+            },
+            {
+              role: "user",
+              content: [
+                {
+                  type: "text",
+                  text: "Correct the prior response: include researchHandoff.decisions as an array and return the complete valid JSON assessment.",
+                },
+              ],
+              timestamp: Date.now(),
+            },
+          ],
+        },
+        { ...requestOptions, sessionId: uuidv7() },
       );
-    const answer = response.content
-      .filter((part) => part.type === "text")
-      .map((part) => part.text)
-      .join("\n")
-      .trim();
-    let value: unknown;
-    try {
-      value = JSON.parse(
-        answer.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, ""),
-      );
-    } catch {
-      throw new Error(
-        "The transition check returned an invalid response. The phase is unchanged.",
-      );
+      parsed = parseAssessment(response);
+      result = parsed.result;
+      if (
+        !isRecordValue(result.researchHandoff) ||
+        !Array.isArray(result.researchHandoff.decisions)
+      )
+        throw new Error(
+          "The Research handoff response was incomplete after retry. Run /task next again; the phase is unchanged.",
+        );
     }
-    if (!value || typeof value !== "object" || Array.isArray(value))
-      throw new Error(
-        "The transition check returned an invalid response. The phase is unchanged.",
-      );
-    const result = value as Partial<TransitionAssessment>;
     if (
       !Array.isArray(result.openQuestions) ||
       result.openQuestions.some((item) => typeof item !== "string") ||
@@ -3309,18 +3365,110 @@ async function reviewedDiffChanged(
   return current.diff.trimEnd() !== reviewed.trimEnd();
 }
 
-function transitionIsReady(
+async function chooseWorkflowAction(
+  ctx: ExtensionContext,
+  title: string,
+  description: string,
+  choices: string[],
+): Promise<string | undefined> {
+  if (!ctx.hasUI) return undefined;
+  if (ctx.mode === "tui")
+    return taskListDeleteDialog(ctx, title, description, choices, "horizontal");
+  return ctx.ui.select(`${title}\n\n${description}`, choices);
+}
+
+async function resolvePendingProposal(
   ctx: ExtensionContext,
   command: "next" | "accept",
   assessment: TransitionAssessment,
-): boolean {
-  if (assessment.openQuestions.length) {
-    ctx.ui.notify(
-      "The phase is unchanged. Resolve these open questions first:",
-      "warning",
+): Promise<"next" | "accept" | undefined> {
+  if (
+    command !== "next" ||
+    assessment.openQuestions.length ||
+    !assessment.pendingProposal.trim()
+  )
+    return command;
+  const choice = await chooseWorkflowAction(
+    ctx,
+    "Proposal needs your approval",
+    `${assessment.pendingProposal}\n\nContinue discussing, or accept this proposal to advance?`,
+    ["Continue discussion", "Accept proposal"],
+  );
+  return choice === "Accept proposal" ? "accept" : undefined;
+}
+
+async function promptForTransitionInput(
+  pi: ExtensionAPI,
+  ctx: ExtensionContext,
+  state: TaskState,
+): Promise<boolean> {
+  if (!ctx.hasUI || !ctx.model) return false;
+  if (state.phase === "complete" || state.phase === "review") return false;
+
+  if (state.phase === "commit" && !hasGitRepository(state.projectRoot)) {
+    const choice = await chooseWorkflowAction(
+      ctx,
+      `Commit — step ${state.currentStep}`,
+      "This project has no Git repository.",
+      ["Keep task in Commit", "Skip commit"],
     );
-    for (const question of assessment.openQuestions)
-      ctx.ui.notify(`❔ ${question}`, "info");
+    if (choice === "Skip commit")
+      await pi.sendUserMessage("/task accept", {
+        expandPromptTemplates: true,
+      });
+    return true;
+  }
+
+  const researchContext =
+    state.phase === "research" ? readResearchContext(state) : undefined;
+  const assessment = await assessTransition(
+    ctx,
+    state,
+    "next",
+    "",
+    researchContext,
+  );
+  if (assessment.openQuestions.length) {
+    await chooseWorkflowAction(
+      ctx,
+      `Input needed — ${state.phase}`,
+      `Resolve these questions in the discussion before advancing:\n${assessment.openQuestions.map((question) => `- ${question}`).join("\n")}`,
+      ["Continue discussion"],
+    );
+    return true;
+  }
+  if (assessment.pendingProposal.trim()) {
+    const command = await resolvePendingProposal(ctx, "next", assessment);
+    if (command === "accept")
+      await pi.sendUserMessage("/task accept", {
+        expandPromptTemplates: true,
+      });
+    return true;
+  }
+  return false;
+}
+
+async function transitionIsReady(
+  ctx: ExtensionContext,
+  command: "next" | "accept",
+  assessment: TransitionAssessment,
+): Promise<boolean> {
+  if (assessment.openQuestions.length) {
+    if (ctx.hasUI) {
+      await chooseWorkflowAction(
+        ctx,
+        "Input needed before advancing",
+        `Resolve these questions in the discussion before advancing:\n${assessment.openQuestions.map((question) => `- ${question}`).join("\n")}`,
+        ["Continue discussion"],
+      );
+    } else {
+      ctx.ui.notify(
+        "The phase is unchanged. Resolve these open questions first:",
+        "warning",
+      );
+      for (const question of assessment.openQuestions)
+        ctx.ui.notify(`❔ ${question}`, "info");
+    }
     return false;
   }
   if (command === "next" && assessment.pendingProposal.trim()) {
@@ -3398,8 +3546,20 @@ async function advanceReview(
       if (!pausedReview) return false;
     }
   }
-  const assessment = await assessTransition(ctx, state, command, note);
-  if (!transitionIsReady(ctx, command, assessment)) return false;
+  let transitionCommand = command;
+  let assessment = await assessTransition(ctx, state, transitionCommand, note);
+  transitionCommand =
+    (await resolvePendingProposal(ctx, transitionCommand, assessment)) ??
+    undefined;
+  if (!transitionCommand) {
+    if (command === "next" && assessment.pendingProposal.trim() && !ctx.hasUI)
+      await transitionIsReady(ctx, command, assessment);
+    return false;
+  }
+  if (transitionCommand !== command)
+    assessment = await assessTransition(ctx, state, transitionCommand, note);
+  if (!(await transitionIsReady(ctx, transitionCommand, assessment)))
+    return false;
   if (pausedReview) {
     const outcome = await verifyCheckpoint(ctx, pausedReview);
     if ("switched" in outcome) return outcome.switched;
@@ -3407,7 +3567,7 @@ async function advanceReview(
   } else if (await reviewedDiffChanged(state, step)) {
     return recoverStaleReview(ctx, state, step);
   }
-  const approval = transitionApproval(command, assessment, note);
+  const approval = transitionApproval(transitionCommand, assessment, note);
   if (approval && !state.reviewApprovals?.includes(approval)) {
     state.reviewApprovals = [...(state.reviewApprovals ?? []), approval];
     writeArtifact(
@@ -4066,6 +4226,27 @@ async function finishCommitPhase(
         ),
     );
     if (
+      mismatched.length &&
+      !stillChanged.length &&
+      !acceptReviewDifferences &&
+      ctx.hasUI
+    ) {
+      const choice = await chooseWorkflowAction(
+        ctx,
+        `Commit — step ${n}`,
+        `Some files differ from the reviewed version:\n${mismatched.map((file) => `- ${file}`).join("\n")}`,
+        ["Commit the reviewed version", "Accept current files"],
+      );
+      if (choice === "Accept current files") acceptReviewDifferences = true;
+      else {
+        ctx.ui.notify(
+          "Commit is still paused. Restore the reviewed versions and run /task next, or accept the current files.",
+          "info",
+        );
+        return false;
+      }
+    }
+    if (
       stillChanged.length ||
       (mismatched.length && !acceptReviewDifferences)
     ) {
@@ -4317,7 +4498,7 @@ function taskListRowPath(row: TaskListRow): string {
 }
 
 async function taskListDeleteDialog(
-  ctx: ExtensionCommandContext,
+  ctx: ExtensionContext,
   title: string,
   description: string,
   choices: string[],
@@ -4371,6 +4552,7 @@ async function taskListDeleteDialog(
               line(text, (value) => theme.fg("warning", value)),
             ),
             ...wrap(description).map((text) => line(text)),
+            line(""),
             ...renderChoices(),
             line(
               `${layout === "horizontal" ? "←/→" : "↑/↓"} Select · Enter Confirm · Esc Cancel`,
@@ -5375,6 +5557,16 @@ export default function taskExtension(
       }
     }
     if (state) updatePhaseUi(appVersion, pi, ctx, state, true);
+    if (!event.aborted && state && sessionMatches(ctx, state)) {
+      try {
+        if (await promptForTransitionInput(pi, ctx, state)) return;
+      } catch (error) {
+        ctx.ui.notify(
+          `⚠️ Could not check the next task action: ${error instanceof Error ? error.message : String(error)}`,
+          "warning",
+        );
+      }
+    }
     if (
       !event.aborted &&
       state &&
@@ -6374,7 +6566,24 @@ export default function taskExtension(
               throw new Error(
                 "The commit phase does not accept approval notes.",
               );
-            if (command === "accept" && !hasGitRepository(state.projectRoot)) {
+            let skipCommit =
+              command === "accept" && !hasGitRepository(state.projectRoot);
+            if (
+              command === "next" &&
+              ctx.hasUI &&
+              !state.commitReady &&
+              !hasGitRepository(state.projectRoot)
+            ) {
+              const choice = await chooseWorkflowAction(
+                ctx,
+                `Commit — step ${state.currentStep}`,
+                "This project has no Git repository.",
+                ["Keep task in Commit", "Skip commit"],
+              );
+              if (choice !== "Skip commit") return;
+              skipCommit = true;
+            }
+            if (skipCommit) {
               state.commitPendingFiles = undefined;
               state.commitPendingHashes = undefined;
               state.commitReady = true;
@@ -6392,14 +6601,38 @@ export default function taskExtension(
           }
           const researchContext =
             state.phase === "research" ? readResearchContext(state) : undefined;
-          const assessment = await assessTransition(
+          const requestedCommand = command as "next" | "accept";
+          let transitionCommand: "next" | "accept" | undefined =
+            requestedCommand;
+          let assessment = await assessTransition(
             ctx,
             state,
-            command,
+            requestedCommand,
             note,
             researchContext,
           );
-          if (!transitionIsReady(ctx, command, assessment)) return;
+          transitionCommand =
+            (await resolvePendingProposal(ctx, requestedCommand, assessment)) ??
+            undefined;
+          if (!transitionCommand) {
+            if (
+              command === "next" &&
+              assessment.pendingProposal.trim() &&
+              !ctx.hasUI
+            )
+              await transitionIsReady(ctx, command, assessment);
+            return;
+          }
+          if (transitionCommand !== command)
+            assessment = await assessTransition(
+              ctx,
+              state,
+              transitionCommand,
+              note,
+              researchContext,
+            );
+          if (!(await transitionIsReady(ctx, transitionCommand, assessment)))
+            return;
           if (state.phase === "manual-review") {
             const findings = assessment.manualReviewFindings ?? [];
             if (findings.length) {
@@ -6414,7 +6647,11 @@ export default function taskExtension(
             sessionReplaced = true;
             return;
           }
-          const approval = transitionApproval(command, assessment, note);
+          const approval = transitionApproval(
+            transitionCommand,
+            assessment,
+            note,
+          );
           if (state.phase === "prepare") {
             await finalizeArtifact(ctx, state, "step", approval);
             sessionReplaced = await beginImplementation(ctx, state);

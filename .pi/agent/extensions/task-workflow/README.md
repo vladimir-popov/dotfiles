@@ -191,7 +191,20 @@ The extension shows the current phase in a small header above the editor when a 
 
 Phase kickoffs are hidden extension messages. They guide Pi and start its work without appearing in the editor's ↑ history. After a session switch, ↑ browses the new session's history; the `/task next` command entered in the previous session may therefore not be the first item.
 
-Describe the task over ordinary messages. Use `/task next` when the current discussion is settled. Use `/task accept` to agree to pending proposals and advance; agreement is implied by the command, with no extra note needed. If Pi proposes a version and asks whether to keep it or add an optional feature, `/task accept` keeps the proposed version. If Pi offers several alternatives without recommending one, choose explicitly, for example `/task accept "I prefer option B"`. If there is no pending proposal, `/task accept` advances like `/task next`, except in Commit: it can accept differences from review on clean reviewed paths or skip the commit when Git is unavailable. In semi-auto manual review, `/task next` routes findings to implementation or a clear review to commit; `/task accept` first accepts the proposed solution. Both commands stop when material questions remain, and `/task next` also stops when a proposal still needs approval. A slash command embedded in ordinary text, such as `I agree. /task next`, does not run.
+Describe the task over ordinary messages. In interactive Pi, after an assistant response settles,
+the workflow prompts when it detects open questions or a pending proposal. Answer open questions
+in the discussion; for a proposal, choose whether to continue discussing it or accept it and advance.
+Use `/task next` when the discussion is settled. Use `/task accept` to agree directly to pending
+proposals; agreement is implied by the command, with no extra note needed. If Pi proposes a version
+and asks whether to keep it or add an optional feature, `/task accept` keeps the proposed version.
+If Pi offers several alternatives without recommending one, choose explicitly, for example
+`/task accept "I prefer option B"`. If there is no pending proposal, `/task accept` advances like
+`/task next`, except in Commit: it can accept differences from review on clean reviewed paths or
+skip the commit when Git is unavailable. In semi-auto manual review, `/task next` routes findings
+to implementation or a clear review to commit; `/task accept` first accepts the proposed solution.
+Both commands stop when material questions remain, and `/task next` also stops when a proposal still
+needs approval. A slash command embedded in ordinary text, such as `I agree. /task next`, does not
+run.
 
 | Command                     | Action                                                                                                                                                                                                                                                           |
 | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -209,7 +222,7 @@ Describe the task over ordinary messages. Use `/task next` when the current disc
 | `/task resume`              | Return to the active task in this project. If multiple tasks are available, choose one in the terminal UI; outside it, use `/task TASK-ID` to select. An interrupted run or pending review resumes automatically; otherwise the saved task session simply opens. |
 | `/task show [FILE.md]`      | Select an existing Markdown artifact or show the named file without adding it to the conversation. File names have completion.                                                                                                                                   |
 | `/task next`                | Advance after checking the current discussion. In implementation preparation, finalize the design and begin work. Manual-review findings return to implementation; an empty review proceeds to commit. In commit, verify files or retry Git detection. |
-| `/task accept [NOTE]`       | Agree to pending proposals and advance. In semi-auto manual review, accept the proposed solution; accepted findings return to implementation, otherwise proceed to commit. In Commit, accept differences from review if all reviewed paths are clean, or skip the commit if Git is unavailable. |
+| `/task accept [NOTE]`       | Agree to pending proposals and advance. In semi-auto manual review, accept the proposed solution; accepted findings return to implementation, otherwise proceed to commit. In Commit, accept differences from review if all reviewed paths are clean, or skip the commit if Git is unavailable. Interactive Pi offers a choice when `/task next` detects one of these cases. |
 | `/task help`                | Show a short command summary outside the conversation.                                                                                                                                                                                                           |
 
 `/task status` shows up to three lines of the task description, tools for the current phase,
