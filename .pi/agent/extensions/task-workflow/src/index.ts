@@ -1319,6 +1319,7 @@ function requireTask(
 
 type StyledArtifact = {
   text: string;
+  footerRight?: string;
   render: (theme: Theme, width: number) => string[];
   renderTitle: (theme: Theme, width: number) => string;
 };
@@ -1458,30 +1459,6 @@ async function taskStatus(
   ])
     line(part(`${label}:`, section), part(` ${value}`, muted));
 
-  const skillScopes = [
-    ["task", readScopedConfig(taskConfigPath(state)).skills],
-    ["project", readScopedConfig(projectConfigPath(state.projectRoot)).skills],
-    ["global", readConfig().skills],
-  ] as const;
-  const skills = TASK_PHASES.flatMap((phase) => {
-    const source = skillScopes.find(
-      ([, skills]) => skills?.[phase] !== undefined,
-    );
-    return source
-      ? [{ phase, scope: source[0], skill: source[1]?.[phase] }]
-      : [];
-  });
-  if (skills.length) {
-    line();
-    line(part("Configured phase skills:", section));
-    for (const { phase, scope, skill } of skills) {
-      line(
-        part(`  ${phase}: ${skill ?? "disabled"}`),
-        part(` (${scope})`, muted),
-      );
-    }
-  }
-
   const pathLine = (label: string, path: string) => {
     const home = homedir();
     const display = path.startsWith(`${home}${sep}`)
@@ -1502,11 +1479,40 @@ async function taskStatus(
   pathLine("Task session", taskSession || "none");
   pathLine("Task state", stateFile);
   line();
-  line(part(`Version: ${appVersion}`, muted));
+  line(part("Configuration:", section));
+  const jsonKey = { fg: parseColor("#56b6c2"), bold: true };
+  const jsonString = { fg: parseColor("#98c379") };
+  const jsonNumber = { fg: parseColor("#e5c07b") };
+  const json = JSON.stringify(config, null, 2).split("\n");
+  for (const jsonLine of json) {
+    const parts: Part[] = [];
+    const tokens =
+      /("(?:\\.|[^"\\])*")|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|\b(true|false|null)\b|([{}\[\],:])/g;
+    let offset = 0;
+    for (const match of jsonLine.matchAll(tokens)) {
+      const index = match.index ?? 0;
+      if (index > offset)
+        parts.push(part(jsonLine.slice(offset, index), muted));
+      const token = match[0];
+      const style = match[1]
+        ? /^\s*:/.test(jsonLine.slice(index + token.length))
+          ? jsonKey
+          : jsonString
+        : match[2] || match[3]
+          ? jsonNumber
+          : muted;
+      parts.push(part(token, style));
+      offset = index + token.length;
+    }
+    if (offset < jsonLine.length)
+      parts.push(part(jsonLine.slice(offset), muted));
+    line(...parts);
+  }
 
   const styled = (theme: Theme, { text, style }: Part) =>
     theme.style(text, style);
   return {
+    footerRight: `ver: ${appVersion}`,
     text: [
       title.text,
       ...descriptionLines(90),
@@ -2320,10 +2326,18 @@ async function showArtifact(
               row(selectedLine(line, scroll + index)),
             ),
             row(
-              theme.fg(
-                "dim",
-                `wheel/j/k/о/л · drag select/copy · Enter/Esc · ${scroll + 1}-${Math.min(scroll + height, lines.length)}/${lines.length}`,
-              ),
+              (() => {
+                const left = `wheel/j/k/о/л · drag select/copy · Enter/Esc · ${scroll + 1}-${Math.min(scroll + height, lines.length)}/${lines.length}`;
+                const right =
+                  typeof content === "string"
+                    ? ""
+                    : (content.footerRight ?? "");
+                const gap = Math.max(
+                  1,
+                  inner - visibleWidth(left) - visibleWidth(right),
+                );
+                return theme.fg("dim", left + " ".repeat(gap) + right);
+              })(),
             ),
             theme.fg("accent", `└${"─".repeat(Math.max(0, width - 2))}┘`),
           ];

@@ -997,7 +997,12 @@ it("shows status and Markdown by command while busy without repairing task state
       "Task state:",
       `  ${f.statePath}`,
       "",
-      `Version: ${taskPackage.version}`,
+      "Configuration:",
+      "{",
+      '  "mode": "manual",',
+      '  "manualReview": true,',
+      '  "autoCommit": false',
+      "}",
     ].join("\n"),
   );
   await f.run("show note.md");
@@ -1064,9 +1069,13 @@ it("renders the grouped and colored status for preparation", async (t) => {
   );
   assert.match(
     text,
-    /Configured phase skills:\n  roadmap: make-roadmap \(global\)\n  prepare: disabled \(task\)\n  review: project-review \(project\)/,
+    /Task session:[\s\S]*Task state:[\s\S]*Configuration:\n\{/,
   );
-  assert.match(text, /Task session:[\s\S]*Task state:[\s\S]*Version:/);
+  assert.doesNotMatch(text, /Configured phase skills:|Version:/);
+  assert.match(text, /"skills": \{/);
+  assert.ok(
+    f.statusScreens.at(-1)?.at(-2)?.includes(`ver: ${taskPackage.version}`),
+  );
   assert.doesNotMatch(text, /Open Pi session:|global-review/);
   const styles = new Map(f.overlayStyleCalls);
   assert.equal(
@@ -1079,6 +1088,9 @@ it("renders the grouped and colored status for preparation", async (t) => {
   assert.equal(styles.get("Mode:")?.fg, styles.get("Task session:")?.fg);
   assert.equal(styles.get("Git repository:")?.fg, styles.get("Mode:")?.fg);
   assert.equal(styles.get(" manual")?.fg, "dim");
+  assert.notEqual(styles.get('"mode"')?.fg, styles.get('"manual"')?.fg);
+  assert.equal(styles.get("true")?.fg, styles.get("false")?.fg);
+  assert.ok(styles.get('"mode"')?.bold);
 
   setStatusFixtureBytes(f, 3072);
   await f.run("status");
@@ -1107,7 +1119,7 @@ it("shows unavailable task size without losing the status window", async (t) => 
     1,
   );
   const text = assertStatusTotals(f, "—");
-  assert.match(text, /Phase: research[\s\S]*Task state:[\s\S]*Version:/);
+  assert.match(text, /Phase: research[\s\S]*Task state:[\s\S]*Configuration:/);
 });
 
 it("shows the Git branch above Mode and hides the checklist on Roadmap and Complete", async (t) => {
@@ -1130,7 +1142,7 @@ it("shows the Git branch above Mode and hides the checklist on Roadmap and Compl
   assert.ok(complete.includes(archived));
   assert.match(
     complete,
-    /Open Pi session:[\s\S]*Task session:[\s\S]*Task state:/,
+    /Open Pi session:[\s\S]*Task session:[\s\S]*Task state:[\s\S]*Configuration:/,
   );
 
   f.renderStatusOverlays();
