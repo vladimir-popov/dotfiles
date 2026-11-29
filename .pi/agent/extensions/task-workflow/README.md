@@ -1,10 +1,33 @@
 # Task workflow
 
-**Version: 2.11.0**
+**Version: 2.12.0**
 
 A [Pi](https://pi.dev/) extension for LLM-assisted coding tasks with phase-specific context and tool permissions. It guides tasks through research, planning, implementation, and review, using purpose-specific sessions and artifacts to manage context while limiting tool access at each stage.
 
 ## Changelog
+
+### 2.12.0
+
+- Moved global configuration from `task-workflow.json` to the `task-workflow` key in Pi's
+  `settings.json`. Named profiles can be selected directly or through an environment variable;
+  project and task settings still take precedence. Use phase-specific tool settings instead of
+  the former `reviewTools` option.
+- Added per-operation background models with optional thinking levels for transition checks,
+  open-question checks, Research decision extraction, commit-message drafting, and contextual
+  help. Omitting the provider uses the current session model's provider.
+- Made `/task help` explain where the active task stopped and what input is needed, in English
+  or Russian. Use `/task about` for the static command reference.
+- Added interactive prompts for open questions and pending proposals after assistant turns.
+  At an automated-review checkpoint, inspect findings, continue repair, revisit the design,
+  or defer a named nonblocking finding. Dismiss the chooser to stay paused or reopen it with
+  `/task next`.
+- Manual Review now lists the changed files. If Git is unavailable when Commit opens, the
+  terminal UI offers to retry or skip while preserving review evidence until you choose.
+- Added task directory sizes to terminal lists and status, in-place deletion confirmation,
+  and renaming for current local tasks without losing progress, sessions, or artifacts.
+  Status now shows effective configuration as syntax-highlighted JSON.
+- Remove leftover baseline snapshots when the task completes, while keeping saved sessions
+  and durable artifacts.
 
 ### 2.11.0
 
