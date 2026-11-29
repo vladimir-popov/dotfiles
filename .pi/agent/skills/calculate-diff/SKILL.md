@@ -12,9 +12,11 @@ directory. Do not stage files, create a commit, or modify the working tree.
 
 For paths under `~/.pi/agent`, use the dotfiles repository before trying normal Git discovery:
 `git --git-dir="$HOME/.git_dot/" --work-tree="$HOME"`.
-Run from the project directory if it is inside `$HOME`; otherwise use `git -C "$HOME"`
-with the same flags. Always pass explicit pathspecs rooted at `$HOME` after `--`, for example
-`':(top,literal).pi/agent/prompts/commit.md'`. Keep the requested scope; never inspect all of
+Run commands from the caller's current working directory so Git's default
+scope matches that directory. Do not change directories unless the caller
+requests a different scope. If requested paths are outside the current
+directory, use `git -C` with the relevant directory and keep the dotfiles
+repository flags. Do not add pathspecs unless the caller requests a narrower or different scope. Keep the requested scope; never inspect all of
 `$HOME` through the dotfiles repository. If the repository is unavailable, report the error
 rather than falling back to another repository or to session history.
 
@@ -22,6 +24,13 @@ For other paths, use their normal Git worktree. If the requested scope spans mul
 repositories, inspect them separately. Use session history only for paths outside Git worktrees.
 
 ## Select and inspect changes
+
+- First run `git status --short` from the selected working directory, without
+  pathspecs. For the dotfiles repository, include
+  `--git-dir="$HOME/.git_dot/" --work-tree="$HOME"`.
+- Use the same working directory and repository flags for diff commands.
+  Without pathspecs, Git uses the current directory as the scope. Only add
+  pathspecs when the caller requests a narrower or different scope.
 
 - Default: if the selected paths contain staged changes, inspect only `git diff --cached`.
   Otherwise inspect unstaged changes to tracked files with `git diff`. Exclude untracked files.
