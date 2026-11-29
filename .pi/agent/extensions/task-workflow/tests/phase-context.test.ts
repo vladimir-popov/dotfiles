@@ -159,8 +159,12 @@ function fixture(
   const confirmationAnswers: boolean[] = [];
   const switches: string[] = [];
   const dispatchedCommands: string[] = [];
-  const modelCalls: { systemPrompt: string; input: string; model: unknown }[] =
-    [];
+  const modelCalls: {
+    systemPrompt: string;
+    input: string;
+    model: unknown;
+    options?: unknown;
+  }[] = [];
   let commitDraft = "Update example value\n\nUse the new value.";
   let session = join(temp, "unlinked.jsonl");
   let cancelNextSwitch = false;
@@ -506,12 +510,14 @@ function fixture(
           systemPrompt: string;
           messages: { content: { text: string }[] }[];
         },
+        options?: unknown,
       ) {
         const { systemPrompt } = request;
         modelCalls.push({
           systemPrompt,
           input: request.messages[0].content[0].text,
           model,
+          options,
         });
         const text = systemPrompt.startsWith("You decide whether")
           ? JSON.stringify({
@@ -2493,7 +2499,11 @@ it("uses the configured transition and commit-message models without changing th
   f.writeGlobalConfig({
     manualReview: false,
     backgroundModels: {
-      transitionCheck: { provider: "fixture", model: "transition" },
+      transitionCheck: {
+        provider: "fixture",
+        model: "transition",
+        thinkingLevel: "high",
+      },
       commitMessage: { provider: "fixture", model: "commit" },
     },
   });
@@ -2514,6 +2524,11 @@ it("uses the configured transition and commit-message models without changing th
   const id = ({ model }: (typeof f.modelCalls)[number]) =>
     (model as { id?: string }).id;
   assert.equal(id(f.modelCalls[0]), "transition");
+  assert.deepEqual(f.modelCalls[0].options, {
+    cacheRetention: "none",
+    sessionId: (f.modelCalls[0].options as { sessionId: string }).sessionId,
+    reasoningEffort: "high",
+  });
   assert.equal(id(f.modelCalls[1]), undefined);
   assert.equal(id(f.modelCalls.at(-1)!), "commit");
 });
@@ -2548,6 +2563,21 @@ it("shows effective background models and rejects unusable overrides", async (t)
     /backgroundModels\.commitMessage requires provider and model/,
   );
   assert.equal(f.state().phase, "roadmap");
+
+  writeFileSync(
+    taskConfig,
+    JSON.stringify({
+      backgroundModels: {
+        commitMessage: {
+          provider: "fixture",
+          model: "commit",
+          thinkingLevel: "invalid",
+        },
+      },
+    }),
+  );
+  await f.run("config");
+  assert.match(f.notices.at(-1) ?? "", /valid thinkingLevel/);
 });
 
 const keepReviewPaused = undefined;

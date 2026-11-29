@@ -73,5 +73,60 @@
         "open_file"
       ]
     }
+  },
+  "profile": "$PI_PROFILE",
+  "profiles": {
+    "work": {},
+    "home": {
+      "phaseModels": {
+        "research": {
+          "provider": "openai-codex",
+          "model": "gpt-6-luna",
+          "thinkingLevel": "medium"
+        },
+        "roadmap": {
+          "provider": "openai-codex",
+          "model": "gpt-6-luna",
+          "thinkingLevel": "medium"
+        },
+        "prepare": {
+          "provider": "openai-codex",
+          "model": "gpt-6-luna",
+          "thinkingLevel": "medium"
+        },
+        "implement": {
+          "provider": "openai-codex",
+          "model": "gpt-6-luna",
+          "thinkingLevel": "high"
+        },
+        "review": {
+          "provider": "openai-codex",
+          "model": "gpt-6.2-sol",
+          "thinkingLevel": "medium"
+        }
+      },
+      "backgroundModels": {
+        "transitionCheck": {
+          "provider": "openai-codex",
+          "model": "gpt-6-luna",
+          "thinkingLevel": "low"
+        },
+        "openQuestionsCheck": {
+          "provider": "openai-codex",
+          "model": "gpt-6-luna",
+          "thinkingLevel": "low"
+        },
+        "commitMessage": {
+          "provider": "openai-codex",
+          "model": "gpt-6-luna",
+          "thinkingLevel": "low"
+        },
+        "decisionExtraction": {
+          "provider": "openai-codex",
+          "model": "gpt-6-luna",
+          "thinkingLevel": "low"
+        }
+      }
+    }
   }
 }

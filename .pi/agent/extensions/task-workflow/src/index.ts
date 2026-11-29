@@ -1662,6 +1662,16 @@ function openReviewFindings(state: TaskState, step: number): number {
     .length;
 }
 
+function backgroundThinkingOptions(
+  config: Config,
+  key: BackgroundModelOperation,
+): Record<string, string> {
+  const thinkingLevel = config.backgroundModels?.[key]?.thinkingLevel;
+  return thinkingLevel
+    ? { reasoningEffort: thinkingLevel === "off" ? "none" : thinkingLevel }
+    : {};
+}
+
 function backgroundModel(
   ctx: ExtensionContext,
   config: Config,
@@ -1674,7 +1684,9 @@ function backgroundModel(
     throw new Error(
       `backgroundModels.${key}: model not found: ${setting.provider}/${setting.model}`,
     );
-  return model;
+  return setting.thinkingLevel
+    ? { ...model, thinkingLevel: setting.thinkingLevel }
+    : model;
 }
 
 async function draftCommitMessage(
@@ -1727,7 +1739,11 @@ ${instructions}`;
       systemPrompt: `Draft an English Git commit message for exactly the supplied changes. Return only the plain-text commit message, with a concise, specific, preferably imperative title on the first line. A body is optional; if included, place it after a blank line and explain substantive changes and purpose without duplicating the title. Do not add a preamble or wrap the message in Markdown fences. Write the body as natural prose or bullets; line wrapping is applied afterward. Describe only changes supported by the diff and summary; do not invent details, tests, or outcomes.${skillGuidance}`,
       messages: [user],
     },
-    { cacheRetention: "none", sessionId: uuidv7() },
+    {
+      cacheRetention: "none",
+      sessionId: uuidv7(),
+      ...backgroundThinkingOptions(config, "commitMessage"),
+    } as never,
   );
   if (response.stopReason === "error" || response.stopReason === "aborted")
     throw new Error(
@@ -1875,7 +1891,17 @@ First validate the candidate's meaning against those sources. It must preserve e
         },
       ],
     },
-    { cacheRetention: "none", sessionId: uuidv7(), maxTokens },
+    {
+      cacheRetention: "none",
+      sessionId: uuidv7(),
+      maxTokens,
+      ...(model.thinkingLevel
+        ? {
+            reasoningEffort:
+              model.thinkingLevel === "off" ? "none" : model.thinkingLevel,
+          }
+        : {}),
+    } as never,
   );
   if (response.stopReason !== "stop") return false;
   const verdict = response.content
@@ -2132,7 +2158,11 @@ An open question is a material uncertainty that still needs user input after app
     const response = await ctx.modelRegistry.complete(
       model,
       { systemPrompt: assessmentPrompt, messages: [user] },
-      { ...requestOptions, sessionId: uuidv7() },
+      {
+        ...requestOptions,
+        sessionId: uuidv7(),
+        ...backgroundThinkingOptions(config, operation),
+      } as never,
     );
     const parsed = parseAssessment(response);
     let result = parsed.result;
@@ -2172,7 +2202,11 @@ An open question is a material uncertainty that still needs user input after app
             },
           ],
         },
-        { ...requestOptions, sessionId: uuidv7() },
+        {
+          ...requestOptions,
+          sessionId: uuidv7(),
+          ...backgroundThinkingOptions(config, operation),
+        } as never,
       );
       result = parseAssessment(repairResponse).result;
       if (
@@ -2226,7 +2260,8 @@ An open question is a material uncertainty that still needs user input after app
           cacheRetention: "none",
           sessionId: uuidv7(),
           maxTokens: request.maxTokens,
-        },
+          ...backgroundThinkingOptions(config, "decisionExtraction"),
+        } as never,
       );
       researchHandoff = parseAssessment(extraction).result.researchHandoff;
       if (
@@ -3109,11 +3144,8 @@ async function finalizeArtifact(
   kind: "roadmap" | "step",
   approval = "",
 ): Promise<void> {
-  const model = backgroundModel(
-    ctx,
-    effectiveConfig(state),
-    "decisionExtraction",
-  );
+  const config = effectiveConfig(state);
+  const model = backgroundModel(ctx, config, "decisionExtraction");
   if (!model) throw new Error("Select a model before finalizing an artifact.");
   const path = artifactPath(state, kind);
   const existing = existsSync(path) ? readFileSync(path, "utf8") : "";
@@ -3160,7 +3192,11 @@ async function finalizeArtifact(
       systemPrompt: `${ARTIFACT_LANGUAGE_RULE} ${instructions} Return only the complete English Markdown document, without fences or commentary. Rewrite any non-English prose in the existing artifact into English.`,
       messages: [user],
     },
-    { cacheRetention: "none", sessionId: uuidv7() },
+    {
+      cacheRetention: "none",
+      sessionId: uuidv7(),
+      ...backgroundThinkingOptions(config, "decisionExtraction"),
+    } as never,
   );
   if (response.stopReason === "error" || response.stopReason === "aborted")
     throw new Error("Artifact finalization failed; the phase is unchanged.");

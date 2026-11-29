@@ -908,8 +908,9 @@ Add any supported phase to `phaseModels` using the same object shape. For exampl
 
 ### Background models
 
-Use `backgroundModels` to choose a Pi model for each operation without changing the interactive
-session's model. Each entry accepts `provider` and `model` (the model ID from Pi's registry).
+Use `backgroundModels` to choose a Pi model and optional `thinkingLevel` for each operation
+without changing the interactive session's model. Each entry accepts `provider`, `model` (the
+model ID from Pi's registry), and an optional `thinkingLevel`.
 A missing or `null` effective entry uses the session model. A model that cannot be found or
 used produces an error rather than silently falling back.
 
