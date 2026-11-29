@@ -47,7 +47,10 @@ export type Config = {
   backgroundModels?: Partial<
     Record<
       BackgroundModelOperation,
-      Pick<PhaseModel, "provider" | "model" | "thinkingLevel"> | null
+      | (Partial<Pick<PhaseModel, "provider">> &
+          Pick<PhaseModel, "model"> &
+          Pick<PhaseModel, "thinkingLevel">)
+      | null
     >
   >;
   phaseModels?: Partial<
@@ -185,8 +188,8 @@ function validateBackgroundModels(value: unknown, path: string): void {
     if (
       !model ||
       typeof model !== "object" ||
-      typeof model.provider !== "string" ||
-      !model.provider.trim() ||
+      (model.provider !== undefined &&
+        (typeof model.provider !== "string" || !model.provider.trim())) ||
       typeof model.model !== "string" ||
       !model.model.trim() ||
       (model.thinkingLevel !== undefined &&
@@ -195,7 +198,7 @@ function validateBackgroundModels(value: unknown, path: string): void {
         ))
     )
       throw new Error(
-        `backgroundModels.${name} requires provider and model and a valid thinkingLevel: ${path}`,
+        `backgroundModels.${name} requires model and valid thinkingLevel (provider is optional): ${path}`,
       );
   }
 }

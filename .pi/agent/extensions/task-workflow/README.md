@@ -918,8 +918,8 @@ Add any supported phase to `phaseModels` using the same object shape. For exampl
 ### Background models
 
 Use `backgroundModels` to choose a Pi model and optional `thinkingLevel` for each operation
-without changing the interactive session's model. Each entry accepts `provider`, `model` (the
-model ID from Pi's registry), and an optional `thinkingLevel`.
+without changing the interactive session's model. Each entry accepts `model` (the model ID from Pi's registry), an optional `provider`, and an
+optional `thinkingLevel`. When `provider` is omitted, the current session model's provider is used.
 A missing or `null` effective entry uses the session model. A model that cannot be found or
 used produces an error rather than silently falling back.
 
@@ -938,7 +938,7 @@ used produces an error rather than silently falling back.
     "openQuestionsCheck": { "provider": "my-provider", "model": "fast-model" },
     "commitMessage": { "provider": "my-provider", "model": "fast-model" },
     "decisionExtraction": { "provider": "my-provider", "model": "reasoning-model" },
-    "help": { "provider": "my-provider", "model": "reasoning-model" }
+    "help": { "model": "reasoning-model" }
   }
 }
 ```

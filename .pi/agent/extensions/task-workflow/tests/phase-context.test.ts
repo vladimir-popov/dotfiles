@@ -254,7 +254,7 @@ function fixture(
       return uiMode !== "print";
     },
     isIdle: () => idle,
-    model: { contextWindow: 128_000, maxTokens: 4096 },
+    model: { provider: "fixture", contextWindow: 128_000, maxTokens: 4096 },
     getSystemPromptOptions: () => ({
       skills: [
         { name: "fixture-commit", filePath: join(temp, "commit-skill.md") },
@@ -2586,7 +2586,7 @@ it("shows effective background models and rejects unusable overrides", async (t)
   await f.run("next");
   assert.match(
     f.notices.at(-1) ?? "",
-    /backgroundModels\.commitMessage requires provider and model/,
+    /backgroundModels\.commitMessage requires model/,
   );
   assert.equal(f.state().phase, "roadmap");
 
@@ -3253,11 +3253,12 @@ it("keeps headless review paused, advertises interactive recovery, and removes t
     assert.match(f.notices.at(-1) ?? "", /review is paused/i);
     assert.doesNotMatch(f.notices.at(-1) ?? "", /review-checkpoint/);
     assert.deepEqual(f.modelCalls.at(-1)?.model, {
+      provider: "fixture",
       contextWindow: 128_000,
       maxTokens: 4096,
     });
     f.writeGlobalConfig({
-      backgroundModels: { help: { provider: "fixture", model: "help-model" } },
+      backgroundModels: { help: { model: "help-model" } },
     });
     await f.run("help");
     assert.equal(

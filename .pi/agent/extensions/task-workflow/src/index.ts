@@ -1681,10 +1681,15 @@ function backgroundModel(
 ) {
   const setting = config.backgroundModels?.[key];
   if (!setting) return ctx.model;
-  const model = ctx.modelRegistry.find(setting.provider, setting.model);
+  const provider = setting.provider ?? ctx.model?.provider;
+  if (!provider)
+    throw new Error(
+      `backgroundModels.${key}: provider is required when the session has no current model`,
+    );
+  const model = ctx.modelRegistry.find(provider, setting.model);
   if (!model)
     throw new Error(
-      `backgroundModels.${key}: model not found: ${setting.provider}/${setting.model}`,
+      `backgroundModels.${key}: model not found: ${provider}/${setting.model}`,
     );
   return setting.thinkingLevel
     ? { ...model, thinkingLevel: setting.thinkingLevel }
