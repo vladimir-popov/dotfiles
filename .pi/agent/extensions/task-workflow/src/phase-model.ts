@@ -54,8 +54,10 @@ export type TaskState = {
   reviewFocused?: boolean;
   /** Repair returns under the current approved design, not the review round number. */
   reviewRepairReturns?: number;
-  /** A paused review cannot advance until the user chooses a checkpoint action. */
+  /** A saved checkpoint; exit only through an explicit action or a verified clean review. */
   reviewPaused?: boolean;
+  /** Explicit /task accept decisions for the current review round, separate from report text. */
+  reviewApprovals?: string[];
   /** Exact finding headings the user explicitly deferred on this step. */
   reviewDeferredFindings?: string[];
   /** Recheck the full step after approving a revised design. */

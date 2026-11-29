@@ -50,10 +50,10 @@ const hostModules = new Map([
       }
       invalidate() {}
     }
+    export class Text extends Markdown {}
     export const ${[
       "decodeKittyPrintable",
       "getNativeClipboard",
-      "Text",
       "sliceByColumn",
     ]
       .map((name) => `${name} = () => {}`)

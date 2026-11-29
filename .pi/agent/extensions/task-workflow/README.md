@@ -547,19 +547,33 @@ concrete, and reproducible. The full `implementation-N.diff` remains available. 
 or missing prior evidence requires a full review instead.
 
 **Checkpoint.** `reviewCyclesBeforePause` defaults to `2`. After two returns for automated-review
-findings, the next report with open findings pauses before a third return. Restarts, `/task resume`,
-`/task next`, and `/task accept` do not override a saved pause. A return because files changed
-since review does not use the repair budget. In the paused review, choose:
+findings, the next report with open findings pauses before a third return. Interactive Pi opens a
+chooser when the review first pauses, including in semi-auto mode. The chooser shows the step,
+repair-return count, and number of open findings. It offers:
 
-- `/task review-checkpoint continue` — allow one more repair return without resetting the budget.
-- `/task review-checkpoint redesign` — revisit the step design and acceptance checks, preserving
-  the original baseline. A new design starts a new repair budget and receives a full review.
-- `/task review-checkpoint defer "[Minor] Exact title"` — explicitly defer a named nonblocking
-  finding. Supply multiple quoted titles if needed. The checkpoint stays paused while any finding
-  remains open. If none remain, use `/task next` for normal verification and advancement.
+- **One more repair** — return to Implementation without resetting the repair budget.
+- **Revisit the design** — return to Preparation while preserving the original baseline. A revised
+  design starts a new repair budget and receives a full review.
+- **Defer a finding** — available only when an open, nonblocking finding has a unique title in the
+  saved report. Choose a numbered title to defer it explicitly. Long labels are shortened;
+  match their numbers to the full titles in **View open findings**. Use **Next page** and
+  **Previous page** to browse without deferring anything. If findings remain open, the first
+  chooser reopens with the updated count.
+- **View open findings** — see the full list of open finding titles separately, then return to the
+  chooser. Use `/task show` from the review session to read the full report.
+- **Leave paused** — close the chooser without taking another action. You can also dismiss either
+  chooser; this does not undo deferrals already recorded.
 
-A clear review proceeds to Manual review only in semi-auto mode with `manualReview` enabled;
-otherwise it proceeds to Commit. Neither a pause nor a checkpoint action itself approves a commit.
+Run `/task next` in the active review to reopen the chooser. If the saved report is already clean,
+or you defer the last open finding, the normal transition checks run in the same interaction. Save
+missing or pending reports from the active review session first. `/task accept` still approves a
+pending proposal; it does not reopen an existing checkpoint with open findings. A return because
+files changed since review does not use the repair budget.
+
+Without a UI, a checkpoint with open findings stays paused. Open the task with `/task TASK-ID` in
+interactive Pi, then run `/task next`. A clear review proceeds to Manual review only in semi-auto
+mode with `manualReview` enabled; otherwise it proceeds to Commit. Neither a pause nor a
+checkpoint action itself approves a commit.
 
 #### Manual review (optional)
 

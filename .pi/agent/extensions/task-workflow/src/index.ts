@@ -303,8 +303,8 @@ Each step has a separate preparation session for final discussion. /task next fi
 The implementation session stays open for the step and is reused for repairs.
 Each review round uses a fresh read-only session. The first round reviews the full step; follow-ups verify the previous report and changes since that round.
 After the configured number of repair returns (reviewCyclesBeforePause, default 2), open findings pause advancement.
-/task review-checkpoint continue | redesign | defer "[Minor] Exact title" ["Another title"]
-Use continue to allow one more repair return, redesign to revisit the step design, or defer to postpone named nonblocking findings.
+Interactive Pi opens a chooser on the first pause; use /task next to reopen it or advance a clean review.
+View open findings, choose one more repair, revisit the design, defer an eligible finding, or leave paused.
 Step status is derived from task state; step-N.md stores the design and step-result-N.md carries implementation knowledge downstream.
 An accepted review enters manual review in semi-auto mode if manualReview is enabled.
 Otherwise it proceeds directly to commit. Manual-review findings return to implementation;
@@ -1661,21 +1661,6 @@ function openReviewFindings(state: TaskState, step: number): number {
     .length;
 }
 
-function notifyReviewCheckpoint(ctx: ExtensionContext, state: TaskState): void {
-  const report = reviewPath(state, state.currentStep);
-  const findings = existsSync(report)
-    ? reviewFindingSections(readFileSync(report, "utf8"))
-        .filter((section) =>
-          isOpenFinding(section, state.reviewDeferredFindings),
-        )
-        .map(reviewFindingTitle)
-    : [];
-  ctx.ui.notify(
-    `Review checkpoint after ${state.reviewRepairReturns ?? 0} repair returns. Open findings (${report}):\n${findings.map((finding) => `- ${finding}`).join("\n") || "(none available)"}\nChoose /task review-checkpoint continue, redesign, or defer \"[Minor] Exact title\".`,
-    "warning",
-  );
-}
-
 async function draftCommitMessage(
   ctx: ExtensionCommandContext,
   state: TaskState,
@@ -1980,6 +1965,8 @@ async function assessTransition(
           10_000,
         )
       : "";
+  const reviewApprovals =
+    state.phase === "review" ? state.reviewApprovals : undefined;
   const preparation = state.phase === "prepare";
   const approvedRoadmapItem = preparation
     ? roadmapStepSummary(state) || "(not found)"
@@ -2046,7 +2033,10 @@ An open question is a material uncertainty that still needs user input after app
         ...(evidence.excerpted ? { excerptedDiscussion: true } : {}),
       });
     } else {
-      text = `Task: ${state.id}\nPhase: ${state.phase}\nApproved roadmap item for current step: ${approvedRoadmapItem}\nCommand: /task ${command}\nCommand note: ${note || "(none)"}\n\nRecent discussion:\n${readinessDiscussion || "(none)"}\n\nCurrent review artifact, if any:\n${review || "(none)"}`;
+      const recordedApprovals = reviewApprovals?.length
+        ? `\n\nUser approvals recorded by the workflow for this review round (JSON; do not ask for approval of the same decisions again, but still check for new proposals and independent open questions):\n${JSON.stringify(reviewApprovals)}`
+        : "";
+      text = `Task: ${state.id}\nPhase: ${state.phase}\nApproved roadmap item for current step: ${approvedRoadmapItem}\nCommand: /task ${command}\nCommand note: ${note || "(none)"}${recordedApprovals}\n\nRecent discussion:\n${readinessDiscussion || "(none)"}\n\nCurrent review artifact, if any:\n${review || "(none)"}`;
     }
     const user: Message = {
       role: "user",
@@ -2499,7 +2489,7 @@ function phaseHint(state: TaskState): string {
   if (state.phase === "implement") return "Ready for review? Use /task next.";
   if (state.phase === "review")
     return state.reviewPaused
-      ? "Review paused; choose an action with /task review-checkpoint."
+      ? "Review paused; use /task next in interactive Pi to check or reopen it."
       : state.reviewPending
         ? "Review is pending; use /task resume or save the review before /task next."
         : "Discuss findings; when ready, use /task next.";
@@ -3149,6 +3139,7 @@ async function beginReview(
     );
     const updates: Partial<TaskState> = {
       reviewRound: (state.reviewRound ?? -1) + 1,
+      reviewApprovals: undefined,
       reviewPending: true,
       reviewSnapshot: basename(snapshot),
       reviewFocused: !!previous,
@@ -3318,89 +3309,171 @@ async function reviewedDiffChanged(
   return current.diff.trimEnd() !== reviewed.trimEnd();
 }
 
-async function acceptReviewedStep(
+function transitionIsReady(
+  ctx: ExtensionContext,
+  command: "next" | "accept",
+  assessment: TransitionAssessment,
+): boolean {
+  if (assessment.openQuestions.length) {
+    ctx.ui.notify(
+      "The phase is unchanged. Resolve these open questions first:",
+      "warning",
+    );
+    for (const question of assessment.openQuestions)
+      ctx.ui.notify(`❔ ${question}`, "info");
+    return false;
+  }
+  if (command === "next" && assessment.pendingProposal.trim()) {
+    ctx.ui.notify(
+      `⚠️ The phase is unchanged. A proposal still needs approval: ${assessment.pendingProposal}. Use /task accept if you agree.`,
+      "warning",
+    );
+    return false;
+  }
+  return true;
+}
+
+function transitionApproval(
+  command: "next" | "accept",
+  assessment: TransitionAssessment,
+  note: string,
+): string {
+  return command === "accept"
+    ? [
+        assessment.pendingProposal.trim(),
+        note ? `User clarification: ${note.replace(/\s+/g, " ")}` : "",
+      ]
+        .filter(Boolean)
+        .join("; ")
+    : "";
+}
+
+function recoverStaleReview(
+  ctx: ExtensionCommandContext,
+  state: TaskState,
+  step: number,
+) {
+  const existing = state.sessions?.implement?.[String(step)];
+  return switchPhase(
+    ctx,
+    state,
+    "implement",
+    step,
+    staleReviewKickoff(),
+    existing && existsSync(existing) ? existing : undefined,
+    undefined,
+    { reviewPaused: undefined },
+  );
+}
+
+async function advanceReview(
   appVersion: string,
   ctx: ExtensionCommandContext,
   state: TaskState,
-  approval: string,
+  command: "next" | "accept",
+  note: string,
 ): Promise<boolean> {
-  const n = state.awaitingReview || state.currentStep;
-  if (state.reviewPending || !existsSync(reviewPath(state, n)))
+  const step = state.awaitingReview || state.currentStep;
+  const reportPath = reviewPath(state, step);
+  if (!state.reviewPaused && (state.reviewPending || !existsSync(reportPath)))
     throw new Error(
-      `The review is incomplete. Run /task resume to continue and save ${reviewPath(state, n)} before advancing.`,
+      `The review is incomplete. Run /task resume to continue and save ${reportPath} before advancing.`,
     );
-  if (await reviewedDiffChanged(state, n)) {
-    const existing = state.sessions?.implement?.[String(n)];
-    return switchPhase(
-      ctx,
-      state,
-      "implement",
-      n,
-      staleReviewKickoff(),
-      existing && existsSync(existing) ? existing : undefined,
-    );
+  let pausedReview: ReviewCheckpoint | undefined;
+  if (state.reviewPaused) {
+    if (command === "next") {
+      const outcome = await chooseReviewCheckpoint(ctx, state);
+      if ("switched" in outcome) return outcome.switched;
+      pausedReview = outcome;
+      state = outcome.state;
+    } else {
+      pausedReview = readReviewCheckpoint(ctx, state);
+      if (!pausedReview) return false;
+    }
   }
-  if (approval)
+  const assessment = await assessTransition(ctx, state, command, note);
+  if (!transitionIsReady(ctx, command, assessment)) return false;
+  if (pausedReview) {
+    const outcome = await verifyCheckpoint(ctx, pausedReview);
+    if ("switched" in outcome) return outcome.switched;
+    state = outcome.state;
+  } else if (await reviewedDiffChanged(state, step)) {
+    return recoverStaleReview(ctx, state, step);
+  }
+  const approval = transitionApproval(command, assessment, note);
+  if (approval && !state.reviewApprovals?.includes(approval)) {
+    state.reviewApprovals = [...(state.reviewApprovals ?? []), approval];
     writeArtifact(
       state,
       "review",
-      `${readFileSync(reviewPath(state, n), "utf8").trimEnd()}\n\n## Accepted proposal\n\n${approval}\n`,
-      n,
+      `${readFileSync(reportPath, "utf8").trimEnd()}\n\n## Accepted proposal\n\n${approval}\n`,
+      step,
     );
-  const open = openReviewFindings(state, n);
-  if (open) {
-    const limit =
-      effectiveConfig(state).reviewCyclesBeforePause ??
-      DEFAULT_REVIEW_CYCLES_BEFORE_PAUSE;
-    if ((state.reviewRepairReturns ?? 0) >= limit) {
-      state.reviewPaused = true;
-      saveState(state);
-      notifyReviewCheckpoint(ctx, state);
-      return false;
-    }
-    return returnForAutomatedRepair(ctx, state, n);
   }
-  if (!state.completedSteps.includes(n)) state.completedSteps.push(n);
-  state.completedSteps.sort((a, b) => a - b);
-  state.awaitingReview = undefined;
-  state.reviewPending = undefined;
-  delete state.interruptedSession;
-  delete state.commitPendingFiles;
-  delete state.commitPendingHashes;
-  delete state.commitResult;
-  state.commitReady = false;
+  if (!openReviewFindings(state, step))
+    return completeReviewedStep(appVersion, ctx, state, step);
+  if (state.reviewPaused) {
+    checkpointRecoveryHint(ctx, state);
+    return false;
+  }
+  const limit =
+    effectiveConfig(state).reviewCyclesBeforePause ??
+    DEFAULT_REVIEW_CYCLES_BEFORE_PAUSE;
+  if ((state.reviewRepairReturns ?? 0) < limit)
+    return returnForAutomatedRepair(ctx, state, step);
+
+  state.reviewPaused = true;
+  saveState(state);
+  setPhaseWidget(appVersion, ctx, state, true);
+  const outcome = await chooseReviewCheckpoint(ctx, state);
+  if ("switched" in outcome) return outcome.switched;
+  // The report is now clean; assess the updated evidence without approving a proposal.
+  return advanceReview(appVersion, ctx, outcome.state, "next", "");
+}
+
+async function completeReviewedStep(
+  appVersion: string,
+  ctx: ExtensionCommandContext,
+  state: TaskState,
+  step: number,
+): Promise<boolean> {
+  const updates: Partial<TaskState> = {
+    completedSteps: [...new Set([...state.completedSteps, step])].sort(
+      (a, b) => a - b,
+    ),
+    awaitingReview: undefined,
+    reviewPending: undefined,
+    reviewPaused: undefined,
+    reviewApprovals: undefined,
+    interruptedSession: undefined,
+    commitPendingFiles: undefined,
+    commitPendingHashes: undefined,
+    commitResult: undefined,
+    commitReady: false,
+  };
+  // Preserve the pause on a cancelled switch, without changing the existing
+  // destination persistence policy for ordinary (unpaused) advancement.
+  const checkpointExit = state.reviewPaused ? updates : undefined;
+  if (!checkpointExit) Object.assign(state, updates);
   if (
-    effectiveSetting(state, "mode") === "semi-auto" &&
-    effectiveSetting(state, "manualReview")
-  ) {
-    state.phase = "manual-review";
-    state.currentStep = n;
-    const diffPath = join(taskDir(state), `implementation-${n}.diff`);
-    const files = state.pendingFiles?.length
-      ? `Files changed: ${state.pendingFiles.join(", ")}. `
-      : "";
-    const file = createPhaseSession(
-      state,
-      "manual-review",
-      n,
-      ctx.sessionManager.getSessionFile(),
-      `Automated review found no remaining issues. This is the manual review phase for step ${n}. Inspect ${diffPath} and the changed project files. ${files}Use /task next when the discussion is settled; use /task accept to approve a proposed solution. Findings return to implementation; an empty review proceeds to commit.`,
-      "task-manual-review",
-    );
-    setSessionFor(state, "manual-review", file, n);
-    saveState(state);
-    return switchPhase(
-      ctx,
-      state,
-      "manual-review",
-      n,
-      "",
-      file,
-      async (fresh) => setPhaseWidget(appVersion, fresh, state, true),
-    );
-  }
-  await beginCommitPhase(appVersion, ctx, state, n);
-  return true;
+    effectiveSetting(state, "mode") !== "semi-auto" ||
+    !effectiveSetting(state, "manualReview")
+  )
+    return beginCommitPhase(appVersion, ctx, state, step, checkpointExit);
+
+  const diffPath = join(taskDir(state), `implementation-${step}.diff`);
+  const files = state.pendingFiles?.length
+    ? `Files changed: ${state.pendingFiles.join(", ")}. `
+    : "";
+  return openReviewedDestination(
+    ctx,
+    state,
+    "manual-review",
+    step,
+    `Automated review found no remaining issues. This is the manual review phase for step ${step}. Inspect ${diffPath} and the changed project files. ${files}Use /task next when the discussion is settled; use /task accept to approve a proposed solution. Findings return to implementation; an empty review proceeds to commit.`,
+    async (fresh) => setPhaseWidget(appVersion, fresh, state, true),
+    checkpointExit,
+  );
 }
 
 function returnForAutomatedRepair(
@@ -3427,107 +3500,254 @@ function returnForAutomatedRepair(
   );
 }
 
-async function handleReviewCheckpoint(
+type ReviewCheckpoint = {
+  state: TaskState;
+  session: string | undefined;
+  step: number;
+  path: string;
+  report: string;
+};
+type CheckpointOutcome = ReviewCheckpoint | { switched: boolean };
+
+function checkpointNotice(ctx: ExtensionContext, message: string): void {
+  if (ctx.hasUI) ctx.ui.notify(message, "warning");
+  else process.stderr.write(`${message}\n`);
+}
+
+function checkpointRecoveryHint(ctx: ExtensionContext, state: TaskState): void {
+  const id = JSON.stringify(state.id);
+  checkpointNotice(
+    ctx,
+    ctx.hasUI
+      ? "Review is still paused. Use /task next to reopen it."
+      : `Review is paused. Open the task with /task ${id} in interactive Pi, then run /task next.`,
+  );
+}
+
+function readReviewCheckpoint(
+  ctx: ExtensionContext,
+  state: TaskState,
+): ReviewCheckpoint | undefined {
+  const step = state.awaitingReview || state.currentStep;
+  const path = reviewPath(state, step);
+  if (state.reviewPending || !existsSync(path)) {
+    checkpointNotice(
+      ctx,
+      `Review is paused. Save ${path} from the active review session before running /task next.`,
+    );
+    return;
+  }
+  return {
+    state,
+    session: ctx.sessionManager.getSessionFile(),
+    step,
+    path,
+    report: readFileSync(path, "utf8"),
+  };
+}
+
+async function verifyCheckpoint(
+  ctx: ExtensionCommandContext,
+  expected: ReviewCheckpoint,
+): Promise<CheckpointOutcome> {
+  function reread(): ReviewCheckpoint | undefined {
+    if (ctx.sessionManager.getSessionFile() !== expected.session) return;
+    const state = requireTask(ctx, false);
+    if (
+      state.phase !== "review" ||
+      !state.reviewPaused ||
+      !sessionMatches(ctx, state)
+    )
+      return;
+    const current = readReviewCheckpoint(ctx, state);
+    if (!current) return;
+    if (
+      current.path !== expected.path ||
+      current.report !== expected.report ||
+      JSON.stringify(state) !== JSON.stringify(expected.state)
+    ) {
+      checkpointNotice(
+        ctx,
+        "The paused review changed. Use /task next to retry with the current report.",
+      );
+      return;
+    }
+    return current;
+  }
+
+  const current = reread();
+  if (!current) return { switched: false };
+  const stale = await reviewedDiffChanged(current.state, current.step);
+  // Diff calculation is asynchronous too; do not use an obsolete snapshot after it.
+  const fresh = reread();
+  if (!fresh) return { switched: false };
+  if (stale)
+    return { switched: await recoverStaleReview(ctx, fresh.state, fresh.step) };
+  return fresh;
+}
+
+async function chooseDeferredFinding(
+  ctx: ExtensionCommandContext,
+  checkpoint: ReviewCheckpoint,
+  eligible: readonly { title: string; display: string }[],
+): Promise<
+  { checkpoint: ReviewCheckpoint; title: string } | { switched: boolean }
+> {
+  const previous = "Previous page";
+  const next = "Next page";
+  const pageStarts = [0];
+  while (ctx.hasUI) {
+    const columns = ctx.mode === "tui" ? process.stdout.columns || 80 : 80;
+    const rows = ctx.mode === "tui" ? process.stdout.rows || 24 : 24;
+    // Reserve selector chrome, surrounding dock rows, and both page controls.
+    // Keep the whole page inside Pi's ten-option window.
+    const pageSize = Math.max(1, Math.min(8, rows - 16));
+    const start = pageStarts.at(-1)!;
+    const end = Math.min(start + pageSize, eligible.length);
+    const byLabel = new Map(
+      eligible
+        .slice(start, end)
+        .map(({ title, display }) => [
+          truncateToWidth(display, Math.min(56, Math.max(16, columns - 6))),
+          title,
+        ]),
+    );
+    const choice = await ctx.ui.select("Defer which finding?", [
+      ...(start > 0 ? [previous] : []),
+      ...byLabel.keys(),
+      ...(end < eligible.length ? [next] : []),
+    ]);
+    if (!choice) return { switched: false };
+    const title = byLabel.get(choice);
+    const forward = choice === next && end < eligible.length;
+    const backward = choice === previous && start > 0;
+    if (!title && !forward && !backward) return { switched: false };
+    const verified = await verifyCheckpoint(ctx, checkpoint);
+    if ("switched" in verified) return verified;
+    if (title) return { checkpoint: verified, title };
+    checkpoint = verified;
+    if (forward) pageStarts.push(end);
+    else pageStarts.pop();
+  }
+  return { switched: false };
+}
+
+async function chooseReviewCheckpoint(
   ctx: ExtensionCommandContext,
   state: TaskState,
-  args: string[],
-) {
-  if (!ctx.isIdle())
-    throw new Error("Wait for Pi to finish or cancel its current run first.");
+): Promise<CheckpointOutcome> {
+  const initial = readReviewCheckpoint(ctx, state);
+  if (!initial) return { switched: false };
   if (
-    state.phase !== "review" ||
-    !state.reviewPaused ||
-    !sessionMatches(ctx, state)
-  )
-    throw new Error(
-      "Open the active paused review before choosing a checkpoint action.",
-    );
-  const step = state.currentStep;
-  const report = reviewPath(state, step);
-  const [action, ...titles] = args;
-  if (action === "redesign" && !titles.length) {
-    return switchPhase(
-      ctx,
-      state,
-      "prepare",
-      step,
-      `Revisit the design and acceptance checks for step ${step} using the open findings in ${report} and the current implementation diff. Look for a shared cause before proposing more fixes. Keep work within the approved roadmap and do not edit code until the revised design is approved.\n\n${phaseKickoff(state, "prepare", step)}`,
-      undefined,
-      undefined,
-      {
-        reviewPaused: undefined,
-        reviewNeedsFull: true,
-        reviewRepairReturns: 0,
-      },
-    );
+    !ctx.hasUI &&
+    reviewFindingSections(initial.report).some((section) =>
+      isOpenFinding(section, state.reviewDeferredFindings),
+    )
+  ) {
+    checkpointRecoveryHint(ctx, state);
+    return { switched: false };
   }
-  if (action === "continue" && !titles.length) {
-    if (state.reviewPending || !existsSync(report))
-      throw new Error(`Save ${report} first.`);
-    if (await reviewedDiffChanged(state, step)) {
-      const existing = state.sessions?.implement?.[String(step)];
-      return switchPhase(
-        ctx,
-        state,
-        "implement",
-        step,
-        staleReviewKickoff(),
-        existing && existsSync(existing) ? existing : undefined,
-        undefined,
-        { reviewPaused: undefined },
-      );
+  let checkpoint = await verifyCheckpoint(ctx, initial);
+  const leave = "Leave paused";
+  const repair = "One more repair";
+  const redesign = "Revisit the design";
+  const defer = "Defer a finding";
+  const view = "View open findings";
+  while (!("switched" in checkpoint)) {
+    const { state, step, path, report } = checkpoint;
+    const sections = reviewFindingSections(report);
+    const titles = sections.map(reviewFindingTitle);
+    const open = sections.flatMap((section, index) =>
+      isOpenFinding(section, state.reviewDeferredFindings)
+        ? [titles[index]]
+        : [],
+    );
+    if (!open.length) return checkpoint;
+    if (!ctx.hasUI) {
+      checkpointRecoveryHint(ctx, state);
+      return { switched: false };
     }
-    if (openReviewFindings(state, step))
-      return returnForAutomatedRepair(ctx, state, step);
-  } else if (action === "defer" && titles.length) {
-    if (state.reviewPending || !existsSync(report))
-      throw new Error(`Save ${report} first.`);
-    if (await reviewedDiffChanged(state, step))
-      throw new Error(
-        "The worktree changed since review. Choose continue to review the new changes first.",
-      );
-    const sections = reviewFindingSections(readFileSync(report, "utf8"));
-    for (const title of new Set(titles)) {
-      const indices = sections.flatMap((section, i) =>
-        reviewFindingTitle(section) === title ? [i] : [],
-      );
-      if (
-        indices.length !== 1 ||
-        !nonblockingFinding(title) ||
-        !isOpenFinding(sections[indices[0]], state.reviewDeferredFindings)
-      )
-        throw new Error(`Not a unique open nonblocking finding: ${title}`);
-      const i = indices[0];
-      const section = sections[i].replace(/^Status: [^\r\n]*(?:\r?\n|$)/gm, "");
-      sections[i] = section.replace(
-        /^(### [^\r\n]+)(\r?\n|$)/,
-        "$1\nStatus: deferred\n",
-      );
-    }
-    state.reviewDeferredFindings = [
-      ...new Set([...(state.reviewDeferredFindings ?? []), ...titles]),
+    if (!ctx.isIdle())
+      throw new Error("Wait for Pi to finish or cancel its current run first.");
+    const numbered = open.map((title, index) => ({
+      title,
+      display: `#${index + 1} ${stripTerminalSequences(title).replace(/[\x00-\x1f\x7f\u2028\u2029]/g, " ")}`,
+    }));
+    const eligible = numbered.filter(
+      ({ title }) =>
+        nonblockingFinding(title) &&
+        titles.indexOf(title) === titles.lastIndexOf(title),
+    );
+    const actions = [
+      leave,
+      repair,
+      redesign,
+      ...(eligible.length ? [defer] : []),
+      view,
     ];
-    writeArtifact(state, "review", sections.join(""), step);
-    if (
-      sections.some((section) =>
-        isOpenFinding(section, state.reviewDeferredFindings),
-      )
-    ) {
-      notifyReviewCheckpoint(ctx, state);
-      return false;
-    }
-  } else {
-    throw new Error(
-      'Use /task review-checkpoint continue, redesign, or defer "[Minor] Exact title".',
+    // Pi's fullscreen input dock can clip the options if the title grows with the report.
+    const action = await ctx.ui.select(
+      `Review checkpoint for step ${step} (${state.reviewRepairReturns ?? 0} repair returns)\nOpen findings: ${open.length}`,
+      actions,
     );
+    if (!action || action === leave || !actions.includes(action))
+      return { switched: false };
+    checkpoint = await verifyCheckpoint(ctx, checkpoint);
+    if ("switched" in checkpoint) return checkpoint;
+    const fresh = checkpoint.state;
+    if (action === view && ctx.hasUI) {
+      await showArtifact(
+        ctx,
+        `Open findings for step ${step}`,
+        numbered.map(({ display }) => `- ${display}`).join("\n"),
+      );
+      checkpoint = await verifyCheckpoint(ctx, checkpoint);
+      continue;
+    }
+    if (action === repair)
+      return { switched: await returnForAutomatedRepair(ctx, fresh, step) };
+    if (action === redesign)
+      return {
+        switched: await switchPhase(
+          ctx,
+          fresh,
+          "prepare",
+          step,
+          `Revisit the design and acceptance checks for step ${step} using the open findings in ${path} and the current implementation diff. Look for a shared cause before proposing more fixes. Keep work within the approved roadmap and do not edit code until the revised design is approved.\n\n${phaseKickoff(fresh, "prepare", step)}`,
+          undefined,
+          undefined,
+          {
+            reviewPaused: undefined,
+            reviewNeedsFull: true,
+            reviewRepairReturns: 0,
+          },
+        ),
+      };
+    if (!ctx.hasUI) {
+      checkpointRecoveryHint(ctx, fresh);
+      return { switched: false };
+    }
+    const selection = await chooseDeferredFinding(ctx, checkpoint, eligible);
+    if ("switched" in selection) return selection;
+    const { title } = selection;
+    const verified = selection.checkpoint.state;
+    const index = titles.indexOf(title);
+    sections[index] = sections[index]
+      .replace(/^Status: [^\r\n]*(?:\r?\n|$)/gm, "")
+      .replace(
+        /^(### [^\r\n]+)(\r?\n|$)/,
+        (_heading, line, eol) =>
+          `${line}${eol || "\n"}Status: deferred${eol || "\n"}`,
+      );
+    verified.reviewDeferredFindings = [
+      ...new Set([...(verified.reviewDeferredFindings ?? []), title]),
+    ];
+    writeArtifact(verified, "review", sections.join(""), step);
+    const updated = readReviewCheckpoint(ctx, verified);
+    if (!updated) return { switched: false };
+    checkpoint = updated;
   }
-  delete state.reviewPaused;
-  saveState(state);
-  ctx.ui.notify(
-    "Review checkpoint cleared. Use /task next to verify and advance.",
-    "info",
-  );
-  return false;
+  return checkpoint;
 }
 
 async function returnToImplementationAfterManualReview(
@@ -3548,49 +3768,86 @@ async function returnToImplementationAfterManualReview(
   );
 }
 
-async function beginCommitPhase(
+async function openReviewedDestination(
+  ctx: ExtensionCommandContext,
+  state: TaskState,
+  phase: "manual-review" | "commit",
+  step: number,
+  message: string,
+  afterSwitch: (fresh: ReplacedContext) => Promise<void>,
+  checkpointExit?: Partial<TaskState>,
+): Promise<boolean> {
+  const destination = checkpointExit ? structuredClone(state) : state;
+  Object.assign(destination, checkpointExit, { phase, currentStep: step });
+  if (phase === "commit") delete destination.manualReviewPending;
+  const file = createPhaseSession(
+    destination,
+    phase,
+    step,
+    ctx.sessionManager.getSessionFile(),
+    message,
+    phase === "manual-review" ? "task-manual-review" : undefined,
+  );
+  setSessionFor(destination, phase, file, step);
+  if (!checkpointExit) saveState(destination);
+  const switched = await switchPhase(
+    ctx,
+    state,
+    phase,
+    step,
+    "",
+    file,
+    afterSwitch,
+    checkpointExit && {
+      ...checkpointExit,
+      sessions: destination.sessions,
+      manualReviewPending: destination.manualReviewPending,
+    },
+  );
+  if (checkpointExit && !switched) rmSync(file, { force: true });
+  return switched;
+}
+
+function beginCommitPhase(
   appVersion: string,
   ctx: ExtensionCommandContext,
   state: TaskState,
   step: number,
-): Promise<void> {
-  state.phase = "commit";
-  state.currentStep = step;
-  delete state.manualReviewPending;
-  const file = createPhaseSession(
+  checkpointExit?: Partial<TaskState>,
+): Promise<boolean> {
+  return openReviewedDestination(
+    ctx,
     state,
     "commit",
     step,
-    ctx.sessionManager.getSessionFile(),
     `Review accepted for step ${step}. This is the separate commit phase. The commit result will appear here; use /task next to generate or retry it if needed.`,
-  );
-  setSessionFor(state, "commit", file, step);
-  saveState(state);
-  await switchPhase(ctx, state, "commit", step, "", file, async (fresh) => {
-    try {
-      await prepareCommitPhase(appVersion, fresh, state, (content) =>
-        fresh.sendMessage(
-          { customType: "task-commit", content, display: true },
-          { triggerTurn: false },
-        ),
-      );
-      if (
-        effectiveSetting(state, "mode") === "semi-auto" &&
-        effectiveSetting(state, "autoCommit") &&
-        state.commitReady
-      ) {
-        // Dispatch in the replacement runtime; the reviewing session's API is stale.
-        await fresh.sendUserMessage("/task next", {
-          expandPromptTemplates: true,
-        });
+    async (fresh) => {
+      try {
+        await prepareCommitPhase(appVersion, fresh, state, (content) =>
+          fresh.sendMessage(
+            { customType: "task-commit", content, display: true },
+            { triggerTurn: false },
+          ),
+        );
+        if (
+          effectiveSetting(state, "mode") === "semi-auto" &&
+          effectiveSetting(state, "autoCommit") &&
+          state.commitReady
+        ) {
+          // Dispatch in the replacement runtime; the reviewing session's API is stale.
+          await fresh.sendUserMessage("/task next", {
+            expandPromptTemplates: true,
+          });
+        }
+      } catch (error) {
+        fresh.ui.notify(
+          error instanceof Error ? error.message : String(error),
+          "error",
+        );
       }
-    } catch (error) {
-      fresh.ui.notify(
-        error instanceof Error ? error.message : String(error),
-        "error",
-      );
-    }
-  });
+    },
+    checkpointExit,
+  );
 }
 
 function autoCommitNeedsFreshReview(state: TaskState): boolean {
@@ -3850,6 +4107,7 @@ async function finishCommitPhase(
   delete state.reviewRepairReturns;
   delete state.reviewPaused;
   delete state.reviewDeferredFindings;
+  delete state.reviewApprovals;
   delete state.reviewNeedsFull;
   if (!more)
     rmSync(join(runtimeDir(state), "baselines"), {
@@ -5177,7 +5435,6 @@ export default function taskExtension(
         "delete",
         "status",
         "resume",
-        "review-checkpoint",
         "next",
         "accept",
         "show",
@@ -5272,7 +5529,6 @@ export default function taskExtension(
                   "status",
                   "config",
                   "resume",
-                  "review-checkpoint",
                   "next",
                   "accept",
                   "skip-commit",
@@ -6064,12 +6320,6 @@ export default function taskExtension(
           return;
         }
         const state = acceptState ?? requireTask(ctx);
-        if (command === "review-checkpoint") {
-          const switched = await handleReviewCheckpoint(ctx, state, args);
-          if (!switched)
-            setPhaseWidget(appVersion, ctx, requireTask(ctx), true);
-          return;
-        }
         if (command === "next" || command === "accept") {
           transitionStatus = true;
           ctx.ui.setStatus(
@@ -6091,18 +6341,16 @@ export default function taskExtension(
             throw new Error(
               "Approval note is too long; keep it under 4000 characters.",
             );
-          if (state.phase === "review" && state.reviewPaused) {
-            notifyReviewCheckpoint(ctx, state);
+          if (state.phase === "review") {
+            sessionReplaced = await advanceReview(
+              appVersion,
+              ctx,
+              state,
+              command,
+              note,
+            );
             return;
           }
-          const reviewStep = state.awaitingReview || state.currentStep;
-          if (
-            state.phase === "review" &&
-            (state.reviewPending || !existsSync(reviewPath(state, reviewStep)))
-          )
-            throw new Error(
-              `The review is incomplete. Run /task resume to continue and save ${reviewPath(state, reviewStep)} before advancing.`,
-            );
           if (state.phase === "commit") {
             if (command === "accept" && note)
               throw new Error(
@@ -6133,22 +6381,7 @@ export default function taskExtension(
             note,
             researchContext,
           );
-          if (assessment.openQuestions.length) {
-            ctx.ui.notify(
-              "The phase is unchanged. Resolve these open questions first:",
-              "warning",
-            );
-            for (const question of assessment.openQuestions)
-              ctx.ui.notify(`❔ ${question}`, "info");
-            return;
-          }
-          if (command === "next" && assessment.pendingProposal.trim()) {
-            ctx.ui.notify(
-              `⚠️ The phase is unchanged. A proposal still needs approval: ${assessment.pendingProposal}. Use /task accept if you agree.`,
-              "warning",
-            );
-            return;
-          }
+          if (!transitionIsReady(ctx, command, assessment)) return;
           if (state.phase === "manual-review") {
             const findings = assessment.manualReviewFindings ?? [];
             if (findings.length) {
@@ -6163,17 +6396,7 @@ export default function taskExtension(
             sessionReplaced = true;
             return;
           }
-          const approval =
-            command === "accept"
-              ? [
-                  assessment.pendingProposal.trim(),
-                  note
-                    ? `User clarification: ${note.replace(/\s+/g, " ")}`
-                    : "",
-                ]
-                  .filter(Boolean)
-                  .join("; ")
-              : "";
+          const approval = transitionApproval(command, assessment, note);
           if (state.phase === "prepare") {
             await finalizeArtifact(ctx, state, "step", approval);
             sessionReplaced = await beginImplementation(ctx, state);
@@ -6231,17 +6454,6 @@ export default function taskExtension(
           }
           if (state.phase === "implement") {
             sessionReplaced = await beginReview(ctx, state);
-            return;
-          }
-          if (state.phase === "review") {
-            sessionReplaced = await acceptReviewedStep(
-              appVersion,
-              ctx,
-              state,
-              approval,
-            );
-            if (state.reviewPaused)
-              setPhaseWidget(appVersion, ctx, state, true);
             return;
           }
         }

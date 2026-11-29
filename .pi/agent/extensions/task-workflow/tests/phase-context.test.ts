@@ -32,7 +32,8 @@ const codingDesign = "# Step 1\n\nUse the new value.\n";
 const roadmap = "1. **Update value** — Update the example.\n";
 
 type Host = Parameters<typeof taskExtension>[0];
-type Handler = Parameters<Host["registerCommand"]>[1]["handler"];
+type Command = Parameters<Host["registerCommand"]>[1];
+type Handler = Command["handler"];
 type CommandContext = Parameters<Handler>[1];
 type Shortcut = Parameters<Host["registerShortcut"]>[1];
 type ArtifactTool = Parameters<Host["registerTool"]>[0];
@@ -68,6 +69,9 @@ type State = {
   reviewFocused?: boolean;
   reviewPaused?: boolean;
   reviewRepairReturns?: number;
+  reviewApprovals?: string[];
+  reviewDeferredFindings?: string[];
+  reviewNeedsFull?: boolean;
   sessions?: Record<string, unknown>;
 };
 
@@ -118,7 +122,14 @@ function fixture(
   let onListOpen: (render: (width: number) => string[]) => void = () => {};
   const listInputs: string[][] = [];
   const renameInputs: (string | undefined)[] = [];
-  let uiMode: "print" | "tui" = "print";
+  let uiMode: "print" | "tui" | "rpc" = "print";
+  const checkpointPrompts: { title: string; options: string[] }[] = [];
+  let widgetText = "";
+  const checkpointAnswers: Array<
+    | string
+    | undefined
+    | ((options: string[]) => string | undefined | Promise<string | undefined>)
+  > = [];
   let renderStatus = false;
   let scrollStatus = false;
   let idle = true;
@@ -160,6 +171,8 @@ function fixture(
   let onStatus: (key: string, value?: string) => void = () => {};
   let onMessage: (message: Delivered) => void = () => {};
   let manualReviewFindings: string[] = [];
+  let transitionQuestions: string[] = [];
+  let transitionProposal: string | ((input: string) => string) = "";
   const deliver = (message: Message, options?: { triggerTurn?: boolean }) => {
     const delivered = {
       ...message,
@@ -175,6 +188,7 @@ function fixture(
     (event: unknown, ctx: CommandContext) => unknown
   >();
   let handler: Handler | undefined;
+  let completeArguments: Command["getArgumentCompletions"];
   let artifactTool: ArtifactTool | undefined;
   let activeTools = ["read", "write"];
   let askToolModeChange:
@@ -196,8 +210,11 @@ function fixture(
       shortcuts.push([key, definition.description]);
       shortcutHandlers.set(key, definition.handler);
     },
-    registerCommand(command: string, definition: { handler: Handler }) {
-      if (command === "task") handler = definition.handler;
+    registerCommand(command: string, definition: Command) {
+      if (command === "task") {
+        handler = definition.handler;
+        completeArguments = definition.getArgumentCompletions;
+      }
     },
     getActiveTools: () => [...activeTools],
     setActiveTools: (tools: string[]) => {
@@ -224,6 +241,9 @@ function fixture(
     get mode() {
       return uiMode;
     },
+    get hasUI() {
+      return uiMode !== "print";
+    },
     isIdle: () => idle,
     model: { contextWindow: 128_000, maxTokens: 4096 },
     getSystemPromptOptions: () => ({
@@ -237,7 +257,16 @@ function fixture(
         assert.ok(renameInputs.length, "Rename prompt opened unexpectedly");
         return renameInputs.shift();
       },
-      async select(_title: string, options: string[]) {
+      async select(title: string, options: string[]) {
+        if (
+          title.startsWith("Review checkpoint") ||
+          title === "Defer which finding?"
+        ) {
+          checkpointPrompts.push({ title, options });
+          assert.ok(checkpointAnswers.length, `Unscripted chooser: ${title}`);
+          const answer = checkpointAnswers.shift();
+          return typeof answer === "function" ? answer(options) : answer;
+        }
         artifactChoices.push(options);
         return "note.md";
       },
@@ -393,7 +422,19 @@ function fixture(
       setStatus(key: string, value?: string) {
         onStatus(key, value);
       },
-      setWidget() {},
+      setWidget(
+        _key: string,
+        render?: (
+          tui: undefined,
+          theme: { style: (text: string) => string },
+        ) => { render(width: number): string[] },
+      ) {
+        if (uiMode === "tui")
+          widgetText =
+            render?.(undefined, { style: (text) => text })
+              .render(150)
+              .join("\n") ?? "";
+      },
     },
     sessionManager: {
       getSessionFile: () => session,
@@ -451,8 +492,11 @@ function fixture(
         });
         const text = systemPrompt.startsWith("You decide whether")
           ? JSON.stringify({
-              openQuestions: [],
-              pendingProposal: "",
+              openQuestions: transitionQuestions,
+              pendingProposal:
+                typeof transitionProposal === "function"
+                  ? transitionProposal(request.messages[0].content[0].text)
+                  : transitionProposal,
               manualReviewFindings,
               researchHandoff: {
                 decisions: [],
@@ -567,6 +611,20 @@ function fixture(
     },
     shortcuts,
     artifactChoices,
+    checkpointPrompts,
+    checkpointAnswers,
+    widgetText: () => widgetText,
+    setUiMode: (mode: typeof uiMode) => {
+      uiMode = mode;
+    },
+    completeArguments: (prefix: string) => completeArguments?.(prefix),
+    setTransition: (
+      questions: string[],
+      proposal: typeof transitionProposal = "",
+    ) => {
+      transitionQuestions = questions;
+      transitionProposal = proposal;
+    },
     overlays,
     overlayStyleCalls,
     statusScreens,
@@ -2238,8 +2296,20 @@ it("pauses after two repair returns and requires an explicit decision after resu
       );
     }
     await writeFinding();
+    if (round === 2) {
+      f.setUiMode("rpc");
+      f.checkpointAnswers.push(() => {
+        assert.equal(f.state().reviewPaused, true);
+        assert.equal(f.state().reviewRepairReturns, 2);
+        return undefined;
+      });
+    }
     await f.run("next");
   }
+  assert.match(
+    f.checkpointPrompts[0].title,
+    /step 1 \(2 repair returns\)\nOpen findings: 1$/,
+  );
   assert.equal(f.state().reviewPaused, true);
   assert.equal(f.state().reviewRepairReturns, 2);
   const review = f.session();
@@ -2253,20 +2323,17 @@ it("pauses after two repair returns and requires an explicit decision after resu
     "resume must not restart a paused run",
   );
   writeFileSync(f.configPath, JSON.stringify({ reviewCyclesBeforePause: 20 }));
-  for (const command of [
-    "next",
-    "accept",
-    'review-checkpoint defer "[Major] Incorrect value"',
-  ]) {
-    await f.run(command);
-    assert.equal(f.state().reviewPaused, true);
-    assert.equal(f.session(), review);
-  }
+  await f.run("accept");
+  assert.equal(f.checkpointPrompts.length, 1);
+  assert.equal(f.state().reviewPaused, true);
+  assert.equal(f.session(), review);
   f.cancelNextSwitch();
-  await f.run("review-checkpoint continue");
+  f.checkpointAnswers.push("One more repair", "One more repair");
+  await f.run("next");
   assert.equal(f.state().reviewPaused, true);
   assert.equal(f.state().reviewRepairReturns, 2);
-  await f.run("review-checkpoint continue");
+  assert.equal(f.session(), review);
+  await f.run("next");
   assert.equal(f.session(), implementation);
   assert.equal(f.state().reviewRepairReturns, 3);
   assert.equal(f.state().reviewPaused, undefined);
@@ -2319,8 +2386,15 @@ it("uses scoped checkpoint limits and defers only explicitly selected nonblockin
     content:
       "### [Minor] First\nStatus: open\n\n### [Minor] Second\nStatus: deferred\n",
   });
+  f.setUiMode("rpc");
+  f.checkpointAnswers.push(() => {
+    assert.equal(f.state().reviewPaused, true);
+    assert.equal(f.state().reviewRepairReturns ?? 0, 0);
+    return "Leave paused";
+  });
   await f.settle();
   assert.equal(f.state().reviewPaused, true);
+  assert.equal(f.checkpointPrompts.length, 1);
   const dispatched = f.dispatchedCommands.length;
   assert.ok(dispatched > 0);
   await f.settle();
@@ -2329,28 +2403,516 @@ it("uses scoped checkpoint limits and defers only explicitly selected nonblockin
     dispatched,
     "semi-auto must not advance a saved checkpoint",
   );
-  await f.run('review-checkpoint defer "[Minor] First"');
-  assert.equal(
-    f.state().reviewPaused,
-    true,
-    "an unapproved deferral remains open",
-  );
-  assert.match(readFileSync(report, "utf8"), /First\nStatus: deferred/);
-  assert.match(f.notices.at(-1) ?? "", /\[Minor\] Second/);
-  await f.run('review-checkpoint defer "[Minor] Second"');
-  assert.equal(f.state().reviewPaused, undefined);
-  assert.equal(f.state().phase, "review");
+  const original = readFileSync(report, "utf8");
+  const paused = f.state();
+  f.checkpointAnswers.push("Defer a finding", undefined);
   await f.run("next");
+  assert.deepEqual(f.checkpointPrompts.at(-1)?.options, [
+    "#1 [Minor] First",
+    "#2 [Minor] Second",
+  ]);
+  assert.deepEqual(f.state(), paused);
+  assert.equal(readFileSync(report, "utf8"), original);
+
+  f.checkpointAnswers.push(
+    "Defer a finding",
+    "#1 [Minor] First",
+    "View open findings",
+    undefined,
+  );
+  await f.run("next");
+  assert.deepEqual(f.state(), {
+    ...paused,
+    reviewDeferredFindings: ["[Minor] First"],
+  });
+  assert.equal(
+    readFileSync(report, "utf8"),
+    original.replace("First\nStatus: open", "First\nStatus: deferred"),
+  );
+  const refreshed = f.checkpointPrompts.at(-1)?.title ?? "";
+  assert.match(refreshed, /Open findings: 1$/);
+  assert.equal(
+    f.notices.at(-1),
+    "Open findings for step 1\n\n- #1 [Minor] Second",
+  );
+
+  f.checkpointAnswers.push("Defer a finding", "#1 [Minor] Second");
+  await f.run("next");
+  assert.equal(f.state().reviewPaused, undefined);
+  assert.deepEqual(f.state().reviewDeferredFindings, [
+    "[Minor] First",
+    "[Minor] Second",
+  ]);
   assert.equal(f.state().phase, "commit", f.notices.join("\n"));
+});
+
+const minorFinding = "### [P3] Optional cleanup\nStatus: open\n";
+
+function saveCheckpointReport(
+  f: Fixture,
+  content: string,
+  operation: "create" | "replace" = "create",
+) {
+  return f.editArtifact({ artifact: "review", operation, content });
+}
+
+async function checkpointFixture(t: TestContext, manualReview = false) {
+  const f = fixture(t);
+  await f.open(f.savedPhase("prepare"));
+  initGit(f);
+  writeFileSync(
+    join(dirname(f.statePath), "config.json"),
+    JSON.stringify({
+      reviewCyclesBeforePause: 0,
+      mode: manualReview ? "semi-auto" : "manual",
+      manualReview,
+    }),
+  );
+  await f.run("next");
+  writeFileSync(f.source, "export const value = 2;\n");
+  await f.run("next");
+  assert.equal(f.state().phase, "review", f.notices.join("\n"));
+  f.setUiMode("rpc");
+  return { ...f, report: join(dirname(f.contextPath), "review-1-round-0.md") };
+}
+
+for (const destination of ["commit", "manual-review"] as const) {
+  it(`advances a newly clean checkpoint directly to ${destination}`, async (t) => {
+    const f = await checkpointFixture(t, destination === "manual-review");
+    const p2 = "### [P2] Incorrect value\nStatus: open\n";
+    await saveCheckpointReport(f, p2);
+    f.checkpointAnswers.push(undefined);
+    await f.run("next");
+    assert.equal(f.state().phase, "review");
+    assert.equal(f.state().reviewPaused, true);
+    assert.equal(f.state().reviewRepairReturns ?? 0, 0);
+    assert.equal(readFileSync(f.report, "utf8"), p2);
+    assert.ok(!f.checkpointPrompts[0].options.includes("Defer a finding"));
+    await saveCheckpointReport(f, "No findings.\n", "replace");
+    await f.run("next");
+    assert.equal(f.state().phase, destination, f.notices.join("\n"));
+    assert.equal(f.state().reviewPaused, undefined);
+    assert.equal(f.checkpointPrompts.length, 1);
+  });
+}
+
+it("keeps the checkpoint action prompt bounded and shows the full open list separately", async (t) => {
+  const f = await checkpointFixture(t);
+  const titles = Array.from(
+    { length: 30 },
+    (_, index) => `[P2] Finding ${index + 1}`,
+  );
+  titles.push(`[P2] ${"Long title ".repeat(100).trimEnd()}`);
+  const report =
+    titles.map((title) => `### ${title}\nStatus: open\n\n`).join("") +
+    "### [P2] Closed finding\nStatus: resolved\n";
+  await saveCheckpointReport(f, report);
+  f.checkpointAnswers.push("View open findings", "Leave paused");
+  await f.run("next");
+  const prompt = {
+    title: "Review checkpoint for step 1 (0 repair returns)\nOpen findings: 31",
+    options: [
+      "Leave paused",
+      "One more repair",
+      "Revisit the design",
+      "View open findings",
+    ],
+  };
+  assert.deepEqual(f.checkpointPrompts, [prompt, prompt]);
+  assert.equal(
+    f.notices.at(-1),
+    `Open findings for step 1\n\n${titles.map((title, index) => `- #${index + 1} ${title}`).join("\n")}`,
+  );
+  assert.equal(f.state().reviewPaused, true);
+  assert.equal(readFileSync(f.report, "utf8"), report);
+});
+
+it("bounds deferral labels and maps identical previews to the exact saved titles", async (t) => {
+  const f = await checkpointFixture(t);
+  const prefix = `[P3] ${"Long title ".repeat(200)}`;
+  const first = `${prefix}first`;
+  const second = `${prefix}second`;
+  const blocker = "[P2] Blocking finding";
+  const report = [first, blocker, second, "[P3] Short finding"]
+    .map((title) => `### ${title}\nStatus: open\n`)
+    .join("\n");
+  await saveCheckpointReport(f, report);
+  f.checkpointAnswers.push(
+    "View open findings",
+    "Defer a finding",
+    (options) => options[1],
+    "Leave paused",
+  );
+  await f.run("next");
+  const options = f.checkpointPrompts[2].options;
+  assert.equal(options.length, 3);
+  assert.ok(
+    options.every((option) => option.length <= 56 && !option.includes("\n")),
+  );
+  assert.match(options[0], /^#1 \[P3\]/);
+  assert.match(options[1], /^#3 \[P3\]/);
+  assert.equal(options[0].slice(3), options[1].slice(3));
+  assert.equal(options[2], "#4 [P3] Short finding");
+  assert.ok(f.notices.at(-1)?.includes(`- #3 ${second}`));
+  assert.deepEqual(f.state().reviewDeferredFindings, [second]);
+  assert.equal(
+    readFileSync(f.report, "utf8"),
+    report.replace(
+      `### ${second}\nStatus: open`,
+      `### ${second}\nStatus: deferred`,
+    ),
+  );
+});
+
+for (const [columns, rows] of [
+  [40, 24],
+  [80, 24],
+  [40, 20],
+]) {
+  it(`pages deferral choices at ${columns}×${rows} without authorizing navigation`, async (t) => {
+    const f = await checkpointFixture(t);
+    const stdout = {
+      columns: Object.getOwnPropertyDescriptor(process.stdout, "columns"),
+      rows: Object.getOwnPropertyDescriptor(process.stdout, "rows"),
+    };
+    for (const [key, value] of Object.entries({ columns, rows }))
+      Object.defineProperty(process.stdout, key, { value, configurable: true });
+    t.after(() => {
+      for (const [key, descriptor] of Object.entries(stdout)) {
+        if (descriptor) Object.defineProperty(process.stdout, key, descriptor);
+        else Reflect.deleteProperty(process.stdout, key);
+      }
+    });
+    f.setUiMode("tui");
+    const titles = Array.from(
+      { length: 10 },
+      (_, index) => `[P3] ${"a".repeat(100)} ${index + 1}`,
+    );
+    const report = titles
+      .map((title) => `### ${title}\nStatus: open\n`)
+      .join("\n");
+    await saveCheckpointReport(f, report);
+    const pageSize = rows === 24 ? 8 : 4;
+    const untouched = () => {
+      assert.equal(f.state().reviewDeferredFindings, undefined);
+      assert.equal(readFileSync(f.report, "utf8"), report);
+    };
+    f.checkpointAnswers.push(
+      "Defer a finding",
+      "Next page",
+      () => {
+        untouched();
+        return "Previous page";
+      },
+      () => {
+        untouched();
+        return undefined;
+      },
+    );
+    await f.run("next");
+    untouched();
+    const initial = f.checkpointPrompts[1].options;
+    const second = f.checkpointPrompts[2].options;
+    assert.equal(initial.length, pageSize + 1);
+    assert.equal(initial.at(-1), "Next page");
+    assert.equal(second[0], "Previous page");
+    assert.ok(second[1].startsWith(`#${pageSize + 1} `));
+    assert.deepEqual(f.checkpointPrompts[3].options, initial);
+
+    f.checkpointAnswers.push(
+      "Defer a finding",
+      ...Array.from(
+        { length: Math.ceil(10 / pageSize) - 1 },
+        () => "Next page",
+      ),
+      (options) => {
+        untouched();
+        return options.at(-1);
+      },
+      "Leave paused",
+    );
+    await f.run("next");
+    const finalOptions = f.checkpointPrompts.at(-2)!.options;
+    assert.match(finalOptions.at(-1) ?? "", /^#10 /);
+    assert.ok(
+      [...initial, ...second, ...finalOptions].every(
+        (label) => label.length <= columns - 6,
+      ),
+    );
+    assert.deepEqual(f.state().reviewDeferredFindings, [titles[9]]);
+  });
+}
+
+it("carries approval beyond the review excerpt without approving a new proposal", async (t) => {
+  const f = await checkpointFixture(t);
+  const approval = "Keep the current value";
+  const newProposal = "Rename the public export";
+  const field = /User approvals recorded by the workflow[^\n]*\n([^\n]*)/;
+  await saveCheckpointReport(
+    f,
+    `# Review\n\n${"Report detail.\n".repeat(850)}\n${minorFinding}`,
+  );
+  f.checkpointAnswers.push("Leave paused");
+  await f.run("next");
+  f.saveAssistantSummary(`I propose: ${approval}.`);
+  f.setTransition([], approval);
+  await f.run("accept");
+  assert.equal(f.checkpointPrompts.length, 1);
+  assert.equal(f.state().reviewPaused, true);
+  assert.deepEqual(f.state().reviewApprovals, [approval]);
+  assert.ok(
+    readFileSync(f.report, "utf8").indexOf("## Accepted proposal") > 10_000,
+  );
+
+  // A later unresolved proposal still blocks exit after the last deferral.
+  f.saveAssistantSummary(`I also propose: ${newProposal}.`);
+  f.setTransition([], (input) => {
+    const recorded = JSON.parse(field.exec(input)?.[1] ?? "[]") as string[];
+    return (
+      [approval, newProposal].find(
+        (proposal) => !recorded.includes(proposal),
+      ) ?? ""
+    );
+  });
+  f.checkpointAnswers.push("Defer a finding", "#1 [P3] Optional cleanup");
+  await f.run("next");
+  const assessment = f.modelCalls.at(-1)?.input ?? "";
+  assert.match(assessment, /assistant: I propose: Keep the current value/);
+  assert.deepEqual(JSON.parse(field.exec(assessment)?.[1] ?? "[]"), [approval]);
+  assert.doesNotMatch(
+    assessment.split("Current review artifact, if any:")[1],
+    /Accepted proposal/,
+  );
+  assert.match(f.notices.at(-1) ?? "", new RegExp(newProposal));
+  assert.equal(f.state().reviewPaused, true);
+  assert.deepEqual(f.state().reviewDeferredFindings, ["[P3] Optional cleanup"]);
+
+  // Once the new proposal is withdrawn, /task next need not reapprove the first one.
+  f.setTransition([], (input) =>
+    field.exec(input)?.[1] === JSON.stringify([approval]) ? "" : approval,
+  );
+  await f.run("next");
+  assert.equal(f.state().phase, "commit");
+  assert.equal(f.state().reviewApprovals, undefined);
+});
+
+it("excludes blocking and ambiguous titles, even when one duplicate is resolved", async (t) => {
+  const f = await checkpointFixture(t);
+  const others =
+    "### [P2] Blocker\nStatus: open\n\n### [P3] Duplicate\nStatus: open\n\n### [P3] Duplicate\nStatus: resolved\n";
+  await saveCheckpointReport(f, minorFinding + "\n" + others);
+  f.checkpointAnswers.push(
+    "Defer a finding",
+    "#1 [P3] Optional cleanup",
+    "Leave paused",
+  );
+  await f.run("next");
+  assert.deepEqual(f.checkpointPrompts[1].options, [
+    "#1 [P3] Optional cleanup",
+  ]);
+  assert.ok(!f.checkpointPrompts[2].options.includes("Defer a finding"));
+  assert.match(f.checkpointPrompts[2].title, /Open findings: 2$/);
+  assert.equal(
+    readFileSync(f.report, "utf8"),
+    minorFinding.replace("open", "deferred") + "\n" + others,
+  );
+  assert.equal(f.state().reviewPaused, true);
+});
+
+for (const changed of [
+  "report in action chooser",
+  "report in title chooser",
+  "worktree",
+] as const) {
+  it(`discards a selection after changing the ${changed}`, async (t) => {
+    const f = await checkpointFixture(t);
+    await saveCheckpointReport(f, minorFinding);
+    const replacement = minorFinding + "\nCheck the latest details.\n";
+    if (changed === "report in action chooser") {
+      f.checkpointAnswers.push(async () => {
+        await saveCheckpointReport(f, replacement, "replace");
+        return "One more repair";
+      });
+    } else {
+      f.checkpointAnswers.push("Defer a finding", async () => {
+        if (changed === "worktree") writeFileSync(f.source, baselineSource);
+        else await saveCheckpointReport(f, replacement, "replace");
+        return "#1 [P3] Optional cleanup";
+      });
+    }
+    await f.run("next");
+    assert.equal(f.state().reviewDeferredFindings, undefined);
+    assert.equal(f.state().reviewRepairReturns ?? 0, 0);
+    if (changed === "worktree") {
+      assert.equal(f.state().phase, "implement");
+      assert.equal(f.state().reviewPaused, undefined);
+      assert.match(
+        f.messages.at(-1)?.content ?? "",
+        /changed since review began/,
+      );
+      assert.equal(readFileSync(f.report, "utf8"), minorFinding);
+    } else {
+      assert.equal(f.state().phase, "review");
+      assert.equal(f.state().reviewPaused, true);
+      assert.match(f.notices.at(-1) ?? "", /\/task next to retry/);
+      assert.equal(readFileSync(f.report, "utf8"), replacement);
+    }
+  });
+}
+
+it("discards a checkpoint selection after leaving the active review session", async (t) => {
+  const f = await checkpointFixture(t);
+  await saveCheckpointReport(f, minorFinding);
+  const implementation = (
+    f.state().sessions?.implement as Record<string, string>
+  )["1"];
+  f.checkpointAnswers.push("Defer a finding", async () => {
+    await f.open(implementation);
+    return "#1 [P3] Optional cleanup";
+  });
+  await f.run("next");
+  assert.equal(f.session(), implementation);
+  assert.equal(f.state().phase, "review");
+  assert.equal(f.state().reviewPaused, true);
+  assert.equal(f.state().reviewDeferredFindings, undefined);
+  assert.equal(readFileSync(f.report, "utf8"), minorFinding);
+});
+
+it("keeps missing and pending checkpoint reports paused", async (t) => {
+  const f = await checkpointFixture(t);
+  await saveCheckpointReport(f, minorFinding);
+  f.checkpointAnswers.push("Leave paused");
+  await f.run("next");
+  rmSync(f.report);
+  await f.run("next");
+  assert.match(
+    f.notices.at(-1) ?? "",
+    /Save .* from the active review session/,
+  );
+  assert.doesNotMatch(f.notices.at(-1) ?? "", /\/task resume/);
+  assert.equal(f.state().reviewPaused, true);
+  await saveCheckpointReport(f, "No findings.\n");
+  f.writeState({ ...f.state(), reviewPending: true });
+  await f.run("next");
+  assert.match(
+    f.notices.at(-1) ?? "",
+    /Save .* from the active review session/,
+  );
+  assert.equal(f.checkpointPrompts.length, 1);
+  assert.equal(f.state().phase, "review");
+  assert.equal(f.state().reviewPaused, true);
+});
+
+for (const cleanByDeferral of [false, true]) {
+  for (const blocker of ["question", "proposal"] as const) {
+    it(`keeps a ${cleanByDeferral ? "newly deferred" : "clean"} checkpoint paused for a ${blocker}`, async (t) => {
+      const f = await checkpointFixture(t);
+      await saveCheckpointReport(f, minorFinding);
+      f.checkpointAnswers.push("Leave paused");
+      await f.run("next");
+      if (cleanByDeferral)
+        f.checkpointAnswers.push("Defer a finding", "#1 [P3] Optional cleanup");
+      else await saveCheckpointReport(f, "No findings.\n", "replace");
+      if (blocker === "question")
+        f.setTransition(["Which value is supported?"]);
+      else f.setTransition([], "Keep the current value");
+      await f.run("next");
+      assert.equal(f.state().phase, "review");
+      assert.equal(f.state().reviewPaused, true);
+      assert.equal(f.checkpointPrompts.length, cleanByDeferral ? 3 : 1);
+      assert.match(
+        f.notices.at(-1) ?? "",
+        blocker === "question" ? /Which value/ : /needs approval/,
+      );
+      assert.deepEqual(
+        f.state().reviewDeferredFindings,
+        cleanByDeferral ? ["[P3] Optional cleanup"] : undefined,
+      );
+      assert.doesNotMatch(readFileSync(f.report, "utf8"), /Accepted proposal/);
+      if (blocker === "proposal") {
+        await f.run("accept");
+        assert.equal(f.state().phase, "commit");
+        assert.match(
+          readFileSync(f.report, "utf8"),
+          /Accepted proposal\n\nKeep the current value/,
+        );
+      }
+    });
+  }
+}
+
+it("retains a final authorized deferral when the exit switch is cancelled", async (t) => {
+  const f = await checkpointFixture(t);
+  await saveCheckpointReport(f, minorFinding);
+  f.checkpointAnswers.push("Defer a finding", "#1 [P3] Optional cleanup");
+  f.cancelNextSwitch();
+  const session = f.session();
+  await f.run("next");
+  assert.match(f.notices.at(-1) ?? "", /Session switch was cancelled/);
+  assert.equal(f.session(), session);
+  assert.equal(f.state().phase, "review");
+  assert.equal(f.state().reviewPaused, true);
+  assert.deepEqual(f.state().completedSteps, []);
+  assert.deepEqual(f.state().reviewDeferredFindings, ["[P3] Optional cleanup"]);
+  await f.run("next");
+  assert.equal(f.state().phase, "commit");
+  assert.equal(f.checkpointPrompts.length, 2);
+});
+
+it("keeps headless review paused, advertises interactive recovery, and removes the old command", async (t) => {
+  const f = await checkpointFixture(t);
+  await saveCheckpointReport(f, minorFinding);
+  f.setUiMode("print");
+  const output: string[] = [];
+  const stderr = t.mock.method(process.stderr, "write", (chunk: string) => {
+    output.push(chunk);
+    return true;
+  });
+  try {
+    await f.run("next");
+    const paused = f.state();
+    await f.run("next");
+    assert.equal(paused.phase, "review");
+    assert.equal(paused.reviewPaused, true);
+    assert.equal(paused.reviewRepairReturns ?? 0, 0);
+    assert.equal(paused.reviewDeferredFindings, undefined);
+    assert.deepEqual(f.state(), paused);
+    assert.equal(readFileSync(f.report, "utf8"), minorFinding);
+    assert.equal(f.checkpointPrompts.length, 0);
+    assert.equal(output.length, 2);
+    for (const hint of output)
+      assert.match(
+        hint,
+        /\/task "context-test" in interactive Pi, then run \/task next/,
+      );
+
+    await f.run("review-checkpoint continue");
+    assert.match(f.notices.at(-1) ?? "", /Usage: \/task TASK-ID/);
+    assert.deepEqual(f.state(), paused);
+    await f.run("help");
+    assert.match(f.notices.at(-1) ?? "", /Task help/);
+    assert.doesNotMatch(f.notices.at(-1) ?? "", /review-checkpoint/);
+    assert.equal(f.completeArguments("review-checkpoint"), null);
+  } finally {
+    stderr.mock.restore();
+  }
+  f.setUiMode("tui");
+  await f.open(f.session());
+  assert.match(f.widgetText(), /Review paused.*\/task next/);
+  assert.doesNotMatch(f.widgetText(), /\/task review-checkpoint/);
+  f.checkpointAnswers.push("Leave paused");
+  await f.run("next");
+  assert.equal(f.checkpointPrompts.length, 1);
 });
 
 it("revisits the design without discarding the original step baseline", async (t) => {
   const f = fixture(t);
   await f.open(f.savedPhase("prepare"));
   initGit(f);
+  writeFileSync(f.configPath, JSON.stringify({ autoCommit: true }));
   writeFileSync(
-    f.configPath,
-    JSON.stringify({ reviewCyclesBeforePause: 0, autoCommit: true }),
+    join(dirname(f.statePath), "config.json"),
+    JSON.stringify({ reviewCyclesBeforePause: 1 }),
   );
   await f.run("next");
   const baseline = f.state().pendingBaselineDir;
@@ -2363,12 +2925,20 @@ it("revisits the design without discarding the original step baseline", async (t
     content: "### [Major] Design flaw\nStatus: open\n",
   });
   await f.run("next");
-  assert.equal(f.state().reviewPaused, true);
-  await f.run("review-checkpoint redesign");
+  assert.equal(f.state().reviewRepairReturns, 1);
+  await f.run("next");
+  await saveCheckpointReport(f, "### [Major] Design flaw\nStatus: open\n");
+  f.setUiMode("rpc");
+  f.checkpointAnswers.push("Revisit the design");
+  await f.run("next");
   assert.equal(f.state().phase, "prepare");
+  assert.equal(f.state().reviewPaused, undefined);
+  assert.equal(f.state().reviewRepairReturns, 0);
+  assert.equal(f.state().reviewNeedsFull, true);
+  assert.equal(f.state().pendingBaselineDir, baseline);
   assert.match(
     f.messages.at(-1)!.content,
-    /Revisit the design.*review-1-round-0\.md/,
+    /Revisit the design.*review-1-round-1\.md/,
   );
   await f.run("next");
   assert.equal(f.state().phase, "implement", f.notices.join("\n"));
@@ -2379,7 +2949,7 @@ it("revisits the design without discarding the original step baseline", async (t
     /supersedes earlier repair handoffs/,
   );
   await f.run("next");
-  assert.equal(f.state().reviewRound, 1);
+  assert.equal(f.state().reviewRound, 2);
   assert.equal(f.state().reviewFocused, false);
   assert.match(f.messages.at(-1)!.content, /full step diff/);
 });
