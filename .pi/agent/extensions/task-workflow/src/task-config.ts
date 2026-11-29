@@ -20,6 +20,17 @@ export type ToolPhase = Exclude<Phase, "complete">;
 /** Configured mechanism for removing task files. */
 export type DeleteMode = "trash" | "permanent";
 
+const BACKGROUND_MODEL_OPERATIONS = [
+  "transitionCheck",
+  "openQuestionsCheck",
+  "commitMessage",
+  "decisionExtraction",
+] as const;
+
+/** Background requests that can use a model other than the session model. */
+export type BackgroundModelOperation =
+  (typeof BACKGROUND_MODEL_OPERATIONS)[number];
+
 /** Settings as stored at any supported scope; values may be omitted. */
 export type Config = {
   mode?: "manual" | "semi-auto";
@@ -30,6 +41,13 @@ export type Config = {
   reviewCyclesBeforePause?: number;
   include?: string[] | null;
   exclude?: string[];
+  /** Per-operation overrides; null restores the session model. */
+  backgroundModels?: Partial<
+    Record<
+      BackgroundModelOperation,
+      Pick<PhaseModel, "provider" | "model"> | null
+    >
+  >;
   phaseModels?: Partial<
     Record<
       "research" | "roadmap" | "prepare" | "implement" | "review",
@@ -39,7 +57,6 @@ export type Config = {
   skills?: Partial<Record<Phase, string | null>>;
   phaseTools?: Partial<Record<ToolPhase, string[]>>;
   additionalPhaseTools?: Partial<Record<ToolPhase, string[]>>;
-  reviewTools?: string[];
   allowTreeNavigation?: boolean;
   snapshotMaxFiles?: number;
   snapshotMaxMiB?: number;
@@ -122,8 +139,8 @@ export function materializedConfig(config: Config): Config {
     reviewCyclesBeforePause:
       config.reviewCyclesBeforePause ?? DEFAULT_REVIEW_CYCLES_BEFORE_PAUSE,
     phaseModels: config.phaseModels ?? {},
+    backgroundModels: config.backgroundModels ?? {},
     skills: effectivePhaseSkills(config),
-    reviewTools: config.reviewTools ?? [],
     allowTreeNavigation: config.allowTreeNavigation ?? false,
     hotkeys: { ...DEFAULT_HOTKEYS, ...config.hotkeys },
     statusColors: {
@@ -155,6 +172,28 @@ export function effectivePhaseSkills(
   ) as Record<Phase, string | null>;
 }
 
+function validateBackgroundModels(value: unknown, path: string): void {
+  if (value === undefined) return;
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new Error(`backgroundModels must be an object: ${path}`);
+  for (const [name, model] of Object.entries(value)) {
+    if (!BACKGROUND_MODEL_OPERATIONS.some((operation) => operation === name))
+      throw new Error(`Unknown backgroundModels key ${name}: ${path}`);
+    if (model === null) continue;
+    if (
+      !model ||
+      typeof model !== "object" ||
+      typeof model.provider !== "string" ||
+      !model.provider.trim() ||
+      typeof model.model !== "string" ||
+      !model.model.trim()
+    )
+      throw new Error(
+        `backgroundModels.${name} requires provider and model: ${path}`,
+      );
+  }
+}
+
 /** Bind scoped configuration reads to the host color parser.
  * Each scope is validated when read, before any precedence rules are applied.
  */
@@ -172,6 +211,7 @@ export function createTaskConfig<Color>(
     if (!config || typeof config !== "object" || Array.isArray(config))
       throw new Error(`Invalid config: ${path}`);
     const values = config as Record<string, unknown>;
+    validateBackgroundModels(values.backgroundModels, path);
     if (
       values.mode !== undefined &&
       !["manual", "semi-auto"].includes(String(values.mode))
@@ -289,6 +329,11 @@ export function createTaskConfig<Color>(
       ...global,
       ...project,
       ...task,
+      backgroundModels: {
+        ...global.backgroundModels,
+        ...project.backgroundModels,
+        ...task.backgroundModels,
+      },
       phaseModels: {
         ...global.phaseModels,
         ...project.phaseModels,
@@ -456,14 +501,6 @@ export function createTaskConfig<Color>(
           );
       }
     }
-    if (
-      values.reviewTools !== undefined &&
-      (!Array.isArray(values.reviewTools) ||
-        values.reviewTools.some(
-          (tool) => typeof tool !== "string" || !/^[A-Za-z0-9_:-]+$/.test(tool),
-        ))
-    )
-      throw new Error(`reviewTools must be an array of tool names: ${path}`);
     if (values.hotkeys !== undefined) {
       if (
         !values.hotkeys ||

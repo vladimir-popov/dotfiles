@@ -159,7 +159,8 @@ function fixture(
   const confirmationAnswers: boolean[] = [];
   const switches: string[] = [];
   const dispatchedCommands: string[] = [];
-  const modelCalls: { systemPrompt: string; input: string }[] = [];
+  const modelCalls: { systemPrompt: string; input: string; model: unknown }[] =
+    [];
   let commitDraft = "Update example value\n\nUse the new value.";
   let session = join(temp, "unlinked.jsonl");
   let cancelNextSwitch = false;
@@ -495,8 +496,12 @@ function fixture(
       return { cancelled: false };
     },
     modelRegistry: {
+      find(provider: string, id: string) {
+        if (provider !== "fixture") return undefined;
+        return { provider, id, contextWindow: 128_000, maxTokens: 4096 };
+      },
       async complete(
-        _model: unknown,
+        model: unknown,
         request: {
           systemPrompt: string;
           messages: { content: { text: string }[] }[];
@@ -506,6 +511,7 @@ function fixture(
         modelCalls.push({
           systemPrompt,
           input: request.messages[0].content[0].text,
+          model,
         });
         const text = systemPrompt.startsWith("You decide whether")
           ? JSON.stringify({
@@ -522,15 +528,29 @@ function fixture(
               },
               reason: "ready",
             })
-          : systemPrompt.includes("Write the complete agreed roadmap")
-            ? roadmap
-            : systemPrompt.includes("Write the complete agreed implementation")
-              ? codingDesign
-              : systemPrompt.startsWith("Draft an English Git commit message")
-                ? commitDraft
-                : assert.fail(
-                    `Unexpected model call: ${systemPrompt.slice(0, 80)}`,
-                  );
+          : systemPrompt.startsWith("The transition check approved")
+            ? JSON.stringify({
+                researchHandoff: {
+                  decisions: [{ append: "Use CSV for exports." }],
+                  proposal: null,
+                  clarification: null,
+                },
+              })
+            : systemPrompt.startsWith("Verify a Research handoff entry.")
+              ? "true"
+              : systemPrompt.includes("Write the complete agreed roadmap")
+                ? roadmap
+                : systemPrompt.includes(
+                      "Write the complete agreed implementation",
+                    )
+                  ? codingDesign
+                  : systemPrompt.startsWith(
+                        "Draft an English Git commit message",
+                      )
+                    ? commitDraft
+                    : assert.fail(
+                        `Unexpected model call: ${systemPrompt.slice(0, 80)}`,
+                      );
         return { stopReason: "stop", content: [{ type: "text", text }] };
       },
     },
@@ -2041,6 +2061,21 @@ it("supports independent preparation skills and preserves the legacy tool defaul
   assert.ok(f.prompt().tools.includes("write"));
 });
 
+it("adds review tools independently to the automated and manual phases", async (t) => {
+  const f = fixture(t);
+  f.writeGlobalConfig({
+    additionalPhaseTools: {
+      review: ["automated_tool"],
+      "manual-review": ["manual_tool"],
+    },
+  });
+  const defaults = ["read", "grep", "find", "ls", "task_write_artifact"];
+  await f.open(f.savedPhase("review"));
+  assert.deepEqual(f.prompt().tools, [...defaults, "automated_tool"]);
+  await f.open(f.savedPhase("manual-review"));
+  assert.deepEqual(f.prompt().tools, [...defaults, "manual_tool"]);
+});
+
 it("uses task-scoped snapshot filters, including null overriding an inherited include", async (t) => {
   const f = fixture(t);
   await f.open(f.savedPhase("prepare"));
@@ -2388,6 +2423,119 @@ it("shows unresolved questions as soon as an assistant turn settles", async (t) 
   assert.equal(f.checkpointPrompts.length, 1);
   assert.match(f.checkpointPrompts[0].title, /Input needed — roadmap/);
   assert.deepEqual(f.checkpointPrompts[0].options, ["Continue discussion"]);
+  assert.equal(f.state().phase, "roadmap");
+});
+
+it("routes background Research checks and handoff requests independently", async (t) => {
+  const f = fixture(t);
+  const model = (id: string) => ({ provider: "fixture", model: id });
+  const modelIds = () =>
+    f.modelCalls.map(({ model }) => (model as { id?: string }).id);
+  const research = f.savedPhase("research");
+  f.writeGlobalConfig({
+    backgroundModels: {
+      openQuestionsCheck: model("global-questions"),
+      transitionCheck: model("global-transition"),
+      decisionExtraction: model("global-decisions"),
+    },
+  });
+  writeFileSync(
+    join(dirname(dirname(f.statePath)), "config.json"),
+    JSON.stringify({
+      backgroundModels: {
+        openQuestionsCheck: model("project-questions"),
+        decisionExtraction: model("project-decisions"),
+      },
+    }),
+  );
+  writeFileSync(
+    join(dirname(f.statePath), "config.json"),
+    JSON.stringify({
+      backgroundModels: { transitionCheck: null },
+    }),
+  );
+  await f.open(research);
+  f.setUiMode("rpc");
+  f.setTransition(["Which export format?"]);
+  f.saveAssistantSummary("Which export format?");
+  await f.settle();
+  await f.run("next");
+  assert.deepEqual(modelIds(), ["project-questions", undefined]);
+  assert.equal(f.state().phase, "research");
+
+  f.setTransition([]);
+  await f.run("next");
+  assert.deepEqual(modelIds().slice(2), [
+    undefined,
+    "project-decisions",
+    "project-decisions",
+  ]);
+  assert.equal(f.state().phase, "roadmap", f.notices.join("\n"));
+  assert.match(readFileSync(f.contextPath, "utf8"), /Use CSV for exports/);
+  await f.run("next");
+  assert.deepEqual(modelIds().slice(5), [undefined, "project-decisions"]);
+  assert.equal(f.state().phase, "prepare", f.notices.join("\n"));
+});
+
+it("uses the configured transition and commit-message models without changing the session model", async (t) => {
+  const f = fixture(t);
+  f.writeGlobalConfig({
+    manualReview: false,
+    backgroundModels: {
+      transitionCheck: { provider: "fixture", model: "transition" },
+      commitMessage: { provider: "fixture", model: "commit" },
+    },
+  });
+  await f.open(f.savedPhase("prepare"));
+  initGit(f);
+  await f.run("next");
+  writeFileSync(f.source, "export const value = 6;\n");
+  await f.run("next");
+  assert.equal(f.state().phase, "review", f.notices.join("\n"));
+  f.writeArtifact(
+    "review-1-round-0.md",
+    "# Review: step 1\n\n## Findings\n\nNo findings.\n",
+  );
+  f.writeState({ ...f.state(), reviewPending: false });
+  await f.run("next");
+  assert.equal(f.state().phase, "commit", f.notices.join("\n"));
+  assert.equal(f.state().commitReady, true, f.notices.join("\n"));
+  const id = ({ model }: (typeof f.modelCalls)[number]) =>
+    (model as { id?: string }).id;
+  assert.equal(id(f.modelCalls[0]), "transition");
+  assert.equal(id(f.modelCalls[1]), undefined);
+  assert.equal(id(f.modelCalls.at(-1)!), "commit");
+});
+
+it("shows effective background models and rejects unusable overrides", async (t) => {
+  const f = fixture(t);
+  await f.open(f.savedPhase("roadmap"));
+  const missing = { provider: "unknown-provider", model: "missing" };
+  f.writeGlobalConfig({ backgroundModels: { transitionCheck: missing } });
+  await f.run("config");
+  assert.match(f.notices.at(-1) ?? "", /"backgroundModels"/);
+  assert.match(f.notices.at(-1) ?? "", /"unknown-provider"/);
+
+  await f.run("next");
+  assert.match(
+    f.notices.at(-1) ?? "",
+    /backgroundModels\.transitionCheck: model not found/,
+  );
+  assert.equal(f.state().phase, "roadmap");
+  assert.deepEqual(f.modelCalls, []);
+
+  const taskConfig = join(dirname(f.statePath), "config.json");
+  writeFileSync(
+    taskConfig,
+    JSON.stringify({
+      backgroundModels: { commitMessage: { provider: "fixture" } },
+    }),
+  );
+  await f.run("next");
+  assert.match(
+    f.notices.at(-1) ?? "",
+    /backgroundModels\.commitMessage requires provider and model/,
+  );
   assert.equal(f.state().phase, "roadmap");
 });
 

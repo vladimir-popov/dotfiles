@@ -259,7 +259,7 @@ it without selecting the window frame or rest of the interface. Enter or Escape 
 Outside the terminal UI, `/task show` lists available files. Diff files are not included in this
 Markdown viewer.
 
-Set `hotkeys` in `~/.pi/agent/task-workflow.json` to change a binding or give any `/task` command a key. Map a command string without `/task` to a Pi key name; use `null` to disable a default. Commands with arguments work too, for example `"show roadmap.md"` or `"TASK-100500"`. Reload Pi after changing the configuration.
+Set `hotkeys` under `task-workflow` in `~/.pi/agent/settings.json` to change a binding or give any `/task` command a key. Map a command string without `/task` to a Pi key name; use `null` to disable a default. Commands with arguments work too, for example `"show roadmap.md"` or `"TASK-100500"`. Reload Pi after changing the configuration.
 
 ```json
 {
@@ -534,8 +534,8 @@ advance the workflow. Discuss findings with me and update their statuses only af
 ```
 
 **Tools and report.** By default, Review provides `read`, `grep`, `find`, `ls`, and
-`task_write_artifact`; project code is read-only. `reviewTools` can add review tools,
-`phaseTools` can replace the default list, and `additionalPhaseTools` can extend it. The artifact
+`task_write_artifact`; project code is read-only. Use `additionalPhaseTools.review` to add tools
+or `phaseTools.review` to replace the default list. The artifact
 tool remains available. The report is saved in the task directory as `review-N-round-M.md`, with
 rounds beginning at 0 and increasing for each new review session.
 
@@ -620,8 +620,8 @@ a visible phase message directing the user to inspect the implementation diff an
 when available, it lists the reviewed step's changed files one per line, relative to the project root.
 
 **Tools and artifacts.** By default, the phase provides `read`, `grep`, `find`, `ls`,
-`task_write_artifact`, and configured `reviewTools`. `phaseTools` can replace the default list, but
-`task_write_artifact` remains included; `additionalPhaseTools` can extend the tools. The model may
+and `task_write_artifact`. Use `additionalPhaseTools.manual-review` to add tools or
+`phaseTools.manual-review` to replace the default list. `task_write_artifact` remains included. The model may
 edit standard or custom task Markdown artifacts, but not project code, state, implementation diffs,
 or saved sessions.
 
@@ -758,18 +758,20 @@ session cannot be reconstructed.
 
 ## ⚙️ Configuration
 
-The extension reads `~/.pi/agent/task-workflow.json` (or `task-workflow.json` in
-`PI_CODING_AGENT_DIR`). Project overrides live in
+Global settings go under the `task-workflow` key in `~/.pi/agent/settings.json` (or in
+`settings.json` in `PI_CODING_AGENT_DIR`). The examples below show the settings object without
+that wrapper. Project overrides live in
 `<projectRoot>/.agents/task-workflow/config.json`; task settings for current-layout tasks live in
 `<projectRoot>/.agents/task-workflow/<task-id>/config.json`. For deletion-mode overrides only,
 historical tasks under `.agents/projects/<task-id>/` use
 `<projectRoot>/.agents/projects/<task-id>/config.json`. Settings in existing task state files are
 ignored and are not migrated.
 Settings resolve in task → project → global → built-in-default order. For
-`skills`, `phaseModels`, `phaseTools`, `additionalPhaseTools`, `hotkeys`, and
-`statusColors`, entries resolve by key; other values, including arrays, are replaced by
-the most local setting. Missing keys inherit; `null` explicitly disables skills and
-phase models, and can disable default hotkeys. The global file is optional; omitted
+`skills`, `phaseModels`, `backgroundModels`, `phaseTools`, `additionalPhaseTools`,
+`hotkeys`, and `statusColors`, entries resolve by key; other values, including arrays,
+are replaced by the most local setting. Missing keys inherit. Use `null` to disable
+an inherited skill or hotkey override, or to use the session model instead of an
+inherited model override. The global file is optional; omitted
 properties use the defaults below. Run `/task config init project` or `/task config init task`
 to create a config without overwriting an existing file. These commands copy the current
 inherited `mode`, `deleteMode`, `manualReview`, and `autoCommit`
@@ -787,7 +789,7 @@ Use `/task config change` in the terminal UI to change mode, deletion mode, manu
 auto-commit for the active task; it creates or updates the task's `config.json` and preserves
 its other settings.
 Edit the config file directly to change other values. Here is a complete example
-with different models for implementation and review:
+with model overrides for interactive phases and background operations:
 
 ```json
 {
@@ -813,6 +815,12 @@ with different models for implementation and review:
       "thinkingLevel": "high"
     }
   },
+  "backgroundModels": {
+    "transitionCheck": { "provider": "my-provider", "model": "reasoning-model" },
+    "openQuestionsCheck": { "provider": "my-provider", "model": "fast-model" },
+    "commitMessage": { "provider": "my-provider", "model": "fast-model" },
+    "decisionExtraction": { "provider": "my-provider", "model": "reasoning-model" }
+  },
   "skills": {
     "manual-review": "task-manual-review",
     "complete": null
@@ -823,7 +831,6 @@ with different models for implementation and review:
     "implement": ["my_nvim_tool"],
     "review": ["my_review_tool"]
   },
-  "reviewTools": [],
   "allowTreeNavigation": false,
   "snapshotMaxFiles": 4000,
   "snapshotMaxMiB": 100
@@ -843,7 +850,6 @@ The model IDs above are examples. Use a provider and model available in your Pi 
 | `skills`              | Object; [per-phase defaults](#phase-templates-and-skills) | Maps any phase to a Pi skill name or `null`. An omitted entry inherits that phase’s setting from broader scopes. A missing skill does not block the phase. |
 | `phaseTools`          | Object; built-in phase-specific tool sets                                                    | Optional replacement allowlists by phase, including `manual-review`. A configured list replaces the phase's built-in user-tool list. `prepare` falls back to the legacy `implement` list if omitted; coding does not use this allowlist. The internal `task_write_artifact` remains available in every phase, including Commit and Complete. Prefer `additionalPhaseTools` when you only want to grant extra extension tools without replacing defaults. |
 | `additionalPhaseTools`| Object; `{}`                                                                               | Maps phases, including `manual-review`, to arrays of extra tool names, added to that phase's normal allowlist. This is the recommended way to enable tools from other extensions while retaining defaults (including discovered read-only web tools in Research). If `prepare` is omitted, it falls back to `implement`. Implementation also enables active Pi tools plus `read`, `bash`, `edit`, and `write`. Entries resolve by phase across global → project → task scopes; a more local list replaces the same phase's broader list. |
-| `reviewTools`         | Array of tool names; `[]`                                                            | Replaces the additional review tool list from broader scopes. These tools are added to the automated review's built-in set: `read`, `grep`, `find`, `ls`, and `task_write_artifact`. The same `reviewTools` are available in manual review; `task_write_artifact` is always included. Add only tools the configured procedure needs and that you trust for read-only project work. For example, enable a delegation tool explicitly with `"reviewTools": ["subagent"]` (use the actual tool name provided by your environment).                                                                                                                                                                                                                                                                                                              |
 | `allowTreeNavigation` | Boolean; `false`                                                                     | Allows Pi's `/tree` command inside task sessions when `true`. Branches still share the same task state and artifacts.                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `hotkeys`             | Object; `{ "next": "alt+n", "accept": "alt+a", "status": "alt+s", "show": "alt+w" }` | Maps `/task` command text to a key. Set a command to `null` to disable its default; omitted commands keep defaults. Each active key must be unique within this extension. Hotkey registrations are global and apply when Pi starts or reloads the extension; project/task-specific hotkeys are not supported.                                                                                                                                                                                                                            |
 | `reviewCyclesBeforePause` | Nonnegative integer; `2` | Repair returns allowed per approved design before the review checkpoint. `0` pauses on the first report with open findings. Set globally or override per project or task. |
@@ -865,6 +871,35 @@ A model object has this shape:
 `provider` and `model` are required nonempty strings and must identify a model Pi can find and authenticate. `thinkingLevel` is optional and accepts `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. When omitted, Pi keeps the current thinking level. A missing or `null` override keeps Pi's current model.
 
 Add any supported phase to `phaseModels` using the same object shape. For example, `phaseModels.research` selects a model when the task starts, while `phaseModels.review` selects one for each new review session.
+
+### Background models
+
+Use `backgroundModels` to choose a Pi model for each operation without changing the interactive
+session's model. Each entry accepts `provider` and `model` (the model ID from Pi's registry).
+A missing or `null` effective entry uses the session model. A model that cannot be found or
+used produces an error rather than silently falling back.
+
+| Key                  | Background operation |
+| -------------------- | -------------------- |
+| `transitionCheck`    | Check readiness when advancing a phase, including `/task next` and `/task accept`. |
+| `openQuestionsCheck` | Look for unanswered questions or pending proposals after an assistant turn settles. |
+| `commitMessage`      | Draft the commit message from the reviewed changes. |
+| `decisionExtraction` | Extract and verify agreed Research decisions; finalize the roadmap and step design. |
+
+```json
+{
+  "backgroundModels": {
+    "transitionCheck": { "provider": "my-provider", "model": "reasoning-model" },
+    "openQuestionsCheck": { "provider": "my-provider", "model": "fast-model" },
+    "commitMessage": { "provider": "my-provider", "model": "fast-model" },
+    "decisionExtraction": { "provider": "my-provider", "model": "reasoning-model" }
+  }
+}
+```
+
+During a Research transition, if either `transitionCheck` or `decisionExtraction` is set,
+readiness is checked first. Decisions are extracted in a separate request only if the transition
+can proceed. Without either override, the session model performs both in one assessment.
 
 The research model is selected when its session opens. Other overrides apply when their new phase session opens. Reopening a session with an already applied override keeps its saved model; changing configuration does not retroactively replace it. You can also change a session's model with Pi's normal controls.
 
