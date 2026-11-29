@@ -231,7 +231,7 @@ if [[ -n ${PROJECTS:-} && -d "$PROJECTS/dash" ]]; then
   export LLM_MODEL=openai/gpt-6.2-sol
 else
   export LLM_PROVIDER=openai-codex
-  export LLM_MODEL=gpt-6.2-sol
+  export LLM_MODEL=gpt-6-luna
 fi
 
 alias p='pi --provider "$LLM_PROVIDER" --model "$LLM_MODEL"'
