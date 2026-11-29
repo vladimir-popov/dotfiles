@@ -766,10 +766,44 @@ that wrapper. Project overrides live in
 historical tasks under `.agents/projects/<task-id>/` use
 `<projectRoot>/.agents/projects/<task-id>/config.json`. Settings in existing task state files are
 ignored and are not migrated.
-Settings resolve in task → project → global → built-in-default order. For
-`skills`, `phaseModels`, `backgroundModels`, `phaseTools`, `additionalPhaseTools`,
-`hotkeys`, and `statusColors`, entries resolve by key; other values, including arrays,
-are replaced by the most local setting. Missing keys inherit. Use `null` to disable
+Global settings may define named profiles alongside the `task-workflow` object. Select
+one with the top-level `profile` property. The selector may be a literal profile name or
+`"$VARIABLE_NAME"`, which reads that environment variable. An unset or empty selector
+selects no profile; selecting a name that is not defined in `profiles` is an error. Only
+this selector supports environment-variable expansion; other settings are not interpolated.
+
+For example, put this in the global `settings.json`:
+
+```json
+{
+  "task-workflow": {
+    "phaseModels": {
+      "implement": { "provider": "openrouter", "model": "work-model" }
+    }
+  },
+  "profile": "$PI_PROFILE",
+  "profiles": {
+    "home": {
+      "phaseModels": {
+        "implement": { "provider": "openrouter", "model": "home-model" }
+      }
+    },
+    "work": {
+      "phaseModels": {
+        "implement": { "provider": "openrouter", "model": "work-model" }
+      }
+    }
+  }
+}
+```
+
+Set `PI_PROFILE=home` or `PI_PROFILE=work` before starting Pi. Profiles contain normal
+task-workflow settings; they do not alter project or task configuration semantics.
+Effective settings resolve in global base → selected global profile → project → task →
+built-in-default order. Existing merge behavior is retained: `skills`, `phaseModels`,
+`backgroundModels`, `phaseTools`, `additionalPhaseTools`, `hotkeys`, and `statusColors`
+merge by key across those scopes; other values, including arrays, are replaced by the
+most local setting. Missing keys inherit. Use `null` to disable
 an inherited skill or hotkey override, or to use the session model instead of an
 inherited model override. The global file is optional; omitted
 properties use the defaults below. Run `/task config init project` or `/task config init task`

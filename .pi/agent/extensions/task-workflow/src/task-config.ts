@@ -323,36 +323,53 @@ export function createTaskConfig<Color>(
   /** Resolve global, project, and task settings in increasing precedence. */
   function effectiveConfig(state: TaskState): Config {
     const global = readConfig();
+    const profile = readSelectedProfile();
     const project = readScopedConfig(projectConfigPath(state.projectRoot));
     const task = readScopedConfig(taskConfigPath(state));
     return {
       ...global,
+      ...profile,
       ...project,
       ...task,
       backgroundModels: {
         ...global.backgroundModels,
+        ...profile.backgroundModels,
         ...project.backgroundModels,
         ...task.backgroundModels,
       },
       phaseModels: {
         ...global.phaseModels,
+        ...profile.phaseModels,
         ...project.phaseModels,
         ...task.phaseModels,
       },
-      skills: { ...global.skills, ...project.skills, ...task.skills },
+      skills: {
+        ...global.skills,
+        ...profile.skills,
+        ...project.skills,
+        ...task.skills,
+      },
       phaseTools: {
         ...global.phaseTools,
+        ...profile.phaseTools,
         ...project.phaseTools,
         ...task.phaseTools,
       },
       additionalPhaseTools: {
         ...global.additionalPhaseTools,
+        ...profile.additionalPhaseTools,
         ...project.additionalPhaseTools,
         ...task.additionalPhaseTools,
       },
-      hotkeys: { ...global.hotkeys, ...project.hotkeys, ...task.hotkeys },
+      hotkeys: {
+        ...global.hotkeys,
+        ...profile.hotkeys,
+        ...project.hotkeys,
+        ...task.hotkeys,
+      },
       statusColors: {
         ...global.statusColors,
+        ...profile.statusColors,
         ...project.statusColors,
         ...task.statusColors,
       },
@@ -365,7 +382,10 @@ export function createTaskConfig<Color>(
     stateFile: string,
     layout: TaskLayout,
   ): DeleteMode {
-    const globalMode = readConfig().deleteMode;
+    const globalMode = {
+      ...readConfig(),
+      ...readSelectedProfile(),
+    }.deleteMode;
     const projectMode = readScopedConfig(
       projectConfigPath(state.projectRoot),
     ).deleteMode;
@@ -402,18 +422,43 @@ export function createTaskConfig<Color>(
       : boolean;
   }
 
-  /** Read and validate global settings, including startup-only rules. */
-  function readConfig(): Config {
+  function settingsFile(): { path: string; settings: Record<string, unknown> } {
     const path = join(
       process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent"),
       "settings.json",
     );
-    if (!existsSync(path)) return {};
-    const settings = JSON.parse(readFileSync(path, "utf8")) as Record<
-      string,
-      unknown
-    >;
-    const validated = validateConfig(settings["task-workflow"] ?? {}, path);
+    if (!existsSync(path)) return { path, settings: {} };
+    return {
+      path,
+      settings: JSON.parse(readFileSync(path, "utf8")) as Record<
+        string,
+        unknown
+      >,
+    };
+  }
+
+  /** Read the selected named profile; only the selector supports $ENV syntax. */
+  function readSelectedProfile(): Config {
+    const { path, settings } = settingsFile();
+    const selector = settings.profile;
+    if (selector === undefined || selector === "") return {};
+    if (typeof selector !== "string")
+      throw new Error(`profile must be a string: ${path}`);
+    const match = /^\$([A-Za-z_][A-Za-z0-9_]*)$/.exec(selector);
+    const name = match ? (process.env[match[1]] ?? "") : selector;
+    if (!name) return {};
+    const profiles = settings.profiles;
+    if (!profiles || typeof profiles !== "object" || Array.isArray(profiles))
+      throw new Error(`Unknown task-workflow profile ${name}: ${path}`);
+    const selected = (profiles as Record<string, unknown>)[name];
+    if (selected === undefined)
+      throw new Error(`Unknown task-workflow profile ${name}: ${path}`);
+    return validateGlobalConfig(selected, `${path} (profile ${name})`);
+  }
+
+  /** Validate global-only task-workflow rules for base and profile settings. */
+  function validateGlobalConfig(config: unknown, path: string): Config {
+    const validated = validateConfig(config, path);
     const values = validated as Record<string, unknown>;
     if (values.implementModel !== undefined || values.reviewModel !== undefined)
       throw new Error(
@@ -593,9 +638,19 @@ export function createTaskConfig<Color>(
     return values as Config;
   }
 
+  /** Read and validate global settings, including startup-only rules. */
+  function readConfig(): Config {
+    const { path, settings } = settingsFile();
+    return validateGlobalConfig(settings["task-workflow"] ?? {}, path);
+  }
+
   /** Resolve startup bindings from global settings and reject duplicate keys. */
   function configuredHotkeys(): Array<{ command: string; key: string }> {
-    const configured = { ...DEFAULT_HOTKEYS, ...readConfig().hotkeys };
+    const configured = {
+      ...DEFAULT_HOTKEYS,
+      ...readConfig().hotkeys,
+      ...readSelectedProfile().hotkeys,
+    };
     const keys = new Set<string>();
     const hotkeys: Array<{ command: string; key: string }> = [];
     for (const [command, key] of Object.entries(configured)) {
@@ -619,6 +674,7 @@ export function createTaskConfig<Color>(
     setTaskDeletionMode,
     effectiveSetting,
     readConfig,
+    readSelectedProfile,
     configuredHotkeys,
   };
 }

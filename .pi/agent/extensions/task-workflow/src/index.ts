@@ -178,6 +178,7 @@ const {
   effectiveSetting,
   parseStatusColor,
   readConfig,
+  readSelectedProfile,
   readScopedConfig,
   setTaskDeletionMode,
   updateTaskConfig,
@@ -2015,7 +2016,7 @@ async function assessTransition(
 
 Example: Assistant says "I propose a game that picks 1–100, gives higher/lower hints, and ends when guessed. Keep that, or add an attempt limit?" Command /task accept with no note -> {"openQuestions":[],"pendingProposal":"Game with a number from 1 to 100, higher/lower hints, and no attempt limit; ends when guessed.","manualReviewFindings":[],"reason":"The user accepted the proposed version and declined the optional limit."}. This rule applies regardless of the discussion language.
 
-An open question is a material uncertainty that still needs user input after applying the command's decision. If the assistant presents mutually exclusive alternatives without proposing or recommending one, /task accept alone cannot choose; report that choice as open unless the command note selects it. Missing information that cannot be inferred from an accepted proposal also stays open. Do not count optional invitations for more context, approval requests answered by /task accept, or optional alternatives to an accepted default. For /task next, do not treat the command as approval of a pending proposal. A pending proposal is an unapproved concrete assistant recommendation, plan, or decision; summarize all compatible proposals. Do not count proposals clearly accepted in an earlier ordinary user message. Review findings and suggested changes use a separate repair workflow; do not count the findings themselves as open questions or pending proposals. A later parent-assistant proposal about handling a finding can be pending. Do not invent questions or proposals from earlier phases.${researchContext !== undefined && !includeHandoff ? " A same-phase Research resume does not resolve an open question or approve a proposal." : ""}`;
+An open question is a material uncertainty that still needs user input after applying the command's decision. If the assistant presents mutually exclusive alternatives without proposing or recommending one, /task accept alone cannot choose; report that choice as open unless the command note selects it. Missing information that cannot be inferred from an accepted proposal also stays open. Do not count optional invitations for more context, approval requests answered by /task accept, or optional alternatives to an accepted default. For /task next, do not treat the command as approval of a pending proposal. A pending proposal is an unapproved concrete assistant recommendation, plan, or decision; summarize all compatible proposals. If the assistant presents one concrete design/configuration and asks the user to confirm multiple details of that same proposed version, treat the whole version as a pending proposal, not as openQuestions: accepting it resolves those confirmation requests. Keep an item in openQuestions only when it is an independent material choice or missing detail that accepting the proposal would not resolve. Do not count proposals clearly accepted in an earlier ordinary user message. Review findings and suggested changes use a separate repair workflow; do not count the findings themselves as open questions or pending proposals. A later parent-assistant proposal about handling a finding can be pending. Do not invent questions or proposals from earlier phases.${researchContext !== undefined && !includeHandoff ? " A same-phase Research resume does not resolve an open question or approve a proposal." : ""}`;
     const assessmentPrompt =
       includeHandoff && researchDecisionSource
         ? systemPrompt + RESEARCH_ASSESSMENT_RULE + RESEARCH_EXTRACTION_RULE
@@ -3473,7 +3474,20 @@ async function chooseWorkflowAction(
 ): Promise<string | undefined> {
   if (!ctx.hasUI) return undefined;
   if (ctx.mode === "tui")
-    return taskListDeleteDialog(ctx, title, description, choices, "horizontal");
+    return taskListDeleteDialog(
+      ctx,
+      title,
+      description,
+      choices,
+      "horizontal",
+      choices.map((choice) =>
+        choice === "Retry"
+          ? "(/task next)"
+          : choice === "Accept proposal" || choice === "Skip commit"
+            ? "(/task accept)"
+            : "",
+      ),
+    );
   return ctx.ui.select(`${title}\n\n${description}`, choices);
 }
 
@@ -4632,10 +4646,14 @@ async function taskListDeleteDialog(
   description: string,
   choices: string[],
   layout: "vertical" | "horizontal" = "vertical",
+  commands: string[] = [],
 ): Promise<string | undefined> {
   return ctx.ui.custom<string | undefined>(
     (tui, theme, keybindings, done) => {
       let selected = 0;
+      let renderedLines: string[] = [];
+      let dragStart: { x: number; y: number } | undefined;
+      let dragEnd: { x: number; y: number } | undefined;
       return {
         render(width: number): string[] {
           if (width < 5) return [];
@@ -4663,19 +4681,34 @@ async function taskListDeleteDialog(
               return choices.flatMap((choice, index) =>
                 wrap(choice).map((text) => line(text, choiceStyle(index))),
               );
-            const buttons = choices
-              .map((choice, index) => {
-                const label = `[ ${choice} ]`;
-                return choiceStyle(index)?.(label) ?? label;
-              })
+            const labels = choices.map((choice, index) => {
+              const label = `[ ${choice} ]`;
+              return choiceStyle(index)?.(label) ?? label;
+            });
+            const buttonLine = labels.join("   ");
+            const commandLine = choices
+              .map((_, index) => commands[index] ?? "")
               .join("   ");
             const padding = Math.max(
               0,
-              Math.floor((inner - visibleWidth(buttons)) / 2),
+              Math.floor((inner - visibleWidth(buttonLine)) / 2),
             );
-            return [line(" ".repeat(padding) + buttons)];
+            const commandPadding = Math.max(
+              0,
+              Math.floor((inner - visibleWidth(commandLine)) / 2),
+            );
+            return [
+              line(" ".repeat(padding) + buttonLine),
+              ...(commands.some(Boolean)
+                ? [
+                    line(" ".repeat(commandPadding) + commandLine, (value) =>
+                      theme.fg("dim", value),
+                    ),
+                  ]
+                : []),
+            ];
           };
-          return [
+          renderedLines = [
             frame(`╭${"─".repeat(width - 2)}╮`),
             ...wrap(title).map((text) =>
               line(text, (value) => theme.fg("warning", value)),
@@ -4689,6 +4722,87 @@ async function taskListDeleteDialog(
             ),
             frame(`╰${"─".repeat(width - 2)}╯`),
           ];
+          return renderedLines.map((value, row) => {
+            if (!dragStart || !dragEnd) return value;
+            const first =
+              dragStart.y < dragEnd.y ||
+              (dragStart.y === dragEnd.y && dragStart.x <= dragEnd.x)
+                ? dragStart
+                : dragEnd;
+            const last = first === dragStart ? dragEnd : dragStart;
+            if (row < first.y || row > last.y) return value;
+            const startColumn = row === first.y ? Math.max(0, first.x - 2) : 0;
+            const endColumn =
+              row === last.y ? Math.max(0, last.x - 2) + 1 : inner;
+            const content = sliceByColumn(value, 2, inner, true);
+            const before = sliceByColumn(content, 0, startColumn, true);
+            const selected = stripTerminalSequences(
+              sliceByColumn(
+                content,
+                startColumn,
+                endColumn - startColumn,
+                true,
+              ),
+            );
+            const after = sliceByColumn(
+              content,
+              endColumn,
+              Math.max(0, inner - endColumn),
+              true,
+            );
+            return `${frame("│")} ${before}${theme.inverse(selected)}${after} ${frame("│")}`;
+          });
+        },
+        handleMouse(
+          event: TuiMouseEvent,
+        ):
+          { handled: boolean; capture?: boolean; focus?: boolean } | undefined {
+          if (event.type === "press" && event.button === "left") {
+            dragStart = { x: event.x, y: event.y };
+            dragEnd = dragStart;
+            tui.requestRender();
+            return { handled: true, capture: true, focus: true };
+          }
+          if (dragStart && (event.type === "drag" || event.type === "move")) {
+            dragEnd = { x: event.x, y: event.y };
+            tui.requestRender();
+            return { handled: true, capture: true };
+          }
+          if (dragStart && event.type === "release") {
+            const start = dragStart;
+            dragEnd = { x: event.x, y: event.y };
+            dragStart = undefined;
+            const startIndex = Math.max(
+              0,
+              Math.min(renderedLines.length - 1, start.y),
+            );
+            const endIndex = Math.max(
+              0,
+              Math.min(renderedLines.length - 1, event.y),
+            );
+            const firstLine = Math.min(startIndex, endIndex);
+            const lastLine = Math.max(startIndex, endIndex);
+            const forward = start.y <= event.y;
+            const firstColumn = Math.max(0, (forward ? start.x : event.x) - 2);
+            const lastColumn = Math.max(0, (forward ? event.x : start.x) - 2);
+            const text = renderedLines
+              .slice(firstLine, lastLine + 1)
+              .map((value, index) => {
+                const line = stripTerminalSequences(value).slice(2, -2);
+                const from = index === 0 ? firstColumn : 0;
+                const to =
+                  index === lastLine - firstLine
+                    ? Math.min(line.length, lastColumn + 1)
+                    : line.length;
+                return line.slice(from, to).trimEnd();
+              })
+              .join("\n");
+            const clipboard = getNativeClipboard();
+            if (text && clipboard?.setText)
+              void clipboard.setText(text).catch(() => {});
+            return { handled: true };
+          }
+          return;
         },
         handleInput(data: string): void {
           if (keybindings.matches(data, "tui.select.cancel")) done(undefined);
@@ -4990,7 +5104,8 @@ function assertRegularTaskConfigPath(path: string): void {
 }
 
 function indexRecordDeletionMode(record: TaskIndexRecord): DeleteMode {
-  const globalMode = readConfig().deleteMode;
+  const globalMode =
+    readSelectedProfile().deleteMode ?? readConfig().deleteMode;
   const projectMode = readScopedConfig(
     projectConfigPath(record.projectRoot),
   ).deleteMode;

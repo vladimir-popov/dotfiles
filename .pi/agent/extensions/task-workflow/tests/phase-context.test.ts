@@ -2121,13 +2121,24 @@ it("keeps preparation read-only and does not dispatch coding on baseline failure
   assert.deepEqual(f.messages, []);
 });
 
-it("uses the discovered layout's scoped deletion mode at confirmation", async (t) => {
+it("uses profile and scoped deletion modes at confirmation", async (t) => {
   const f = fixture(t);
   f.savedPhase("research");
   const runtime = dirname(f.statePath);
-  const projectConfig = join(dirname(runtime), "config.json");
-  f.writeGlobalConfig({ deleteMode: "trash" });
-  writeFileSync(projectConfig, JSON.stringify({ deleteMode: "permanent" }));
+  const previousProfile = process.env.PI_PROFILE;
+  process.env.PI_PROFILE = "work";
+  t.after(() => {
+    if (previousProfile === undefined) delete process.env.PI_PROFILE;
+    else process.env.PI_PROFILE = previousProfile;
+  });
+  writeFileSync(
+    f.configPath,
+    JSON.stringify({
+      "task-workflow": { deleteMode: "trash" },
+      profile: "$PI_PROFILE",
+      profiles: { work: { deleteMode: "permanent" } },
+    }),
+  );
   await f.run(`delete ${id}`);
   assert.equal(f.confirmations.at(-1)?.title, `Permanently delete task ${id}?`);
   assert.ok(f.confirmations.at(-1)?.description.includes(runtime));
