@@ -3366,6 +3366,13 @@ function recoverStaleReview(
   );
 }
 
+function reviewRepairLimit(state: TaskState): number {
+  return (
+    effectiveConfig(state).reviewCyclesBeforePause ??
+    DEFAULT_REVIEW_CYCLES_BEFORE_PAUSE
+  );
+}
+
 async function advanceReview(
   appVersion: string,
   ctx: ExtensionCommandContext,
@@ -3416,10 +3423,7 @@ async function advanceReview(
     checkpointRecoveryHint(ctx, state);
     return false;
   }
-  const limit =
-    effectiveConfig(state).reviewCyclesBeforePause ??
-    DEFAULT_REVIEW_CYCLES_BEFORE_PAUSE;
-  if ((state.reviewRepairReturns ?? 0) < limit)
+  if ((state.reviewRepairReturns ?? 0) < reviewRepairLimit(state))
     return returnForAutomatedRepair(ctx, state, step);
 
   state.reviewPaused = true;
@@ -3648,11 +3652,10 @@ async function chooseReviewCheckpoint(
     return { switched: false };
   }
   let checkpoint = await verifyCheckpoint(ctx, initial);
-  const leave = "Leave paused";
-  const repair = "One more repair";
+  const repair = "Return to implementation for fixes";
   const redesign = "Revisit the design";
-  const defer = "Defer a finding";
-  const view = "View open findings";
+  const defer = "Defer a non-blocking issue";
+  const view = "View open issues";
   while (!("switched" in checkpoint)) {
     const { state, step, path, report } = checkpoint;
     const sections = reviewFindingSections(report);
@@ -3679,19 +3682,34 @@ async function chooseReviewCheckpoint(
         titles.indexOf(title) === titles.lastIndexOf(title),
     );
     const actions = [
-      leave,
+      view,
       repair,
       redesign,
       ...(eligible.length ? [defer] : []),
-      view,
     ];
-    // Pi's fullscreen input dock can clip the options if the title grows with the report.
+    const limit = reviewRepairLimit(state);
+    const returns = state.reviewRepairReturns ?? 0;
+    const reason =
+      limit === 0
+        ? "The workflow is set to pause before automatically returning this step for fixes."
+        : returns >= limit
+          ? `The step has already been sent back for fixes ${returns} ${returns === 1 ? "time" : "times"}. Another round needs your approval.`
+          : "This pause needs a manual decision.";
+    // Pi styles the entire selector title uniformly, so keep it short and move
+    // contextual details into a separate description.
     const action = await ctx.ui.select(
-      `Review checkpoint for step ${step} (${state.reviewRepairReturns ?? 0} repair returns)\nOpen findings: ${open.length}`,
+      [
+        `Review paused — step ${step}`,
+        "",
+        `Automated review: ${open.length} open ${open.length === 1 ? "issue" : "issues"}.`,
+        "",
+        reason,
+        "",
+        "Choose what to do next:",
+      ].join("\n"),
       actions,
     );
-    if (!action || action === leave || !actions.includes(action))
-      return { switched: false };
+    if (!action || !actions.includes(action)) return { switched: false };
     checkpoint = await verifyCheckpoint(ctx, checkpoint);
     if ("switched" in checkpoint) return checkpoint;
     const fresh = checkpoint.state;

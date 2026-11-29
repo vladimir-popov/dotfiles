@@ -259,7 +259,7 @@ function fixture(
       },
       async select(title: string, options: string[]) {
         if (
-          title.startsWith("Review checkpoint") ||
+          title.startsWith("Review paused — step ") ||
           title === "Defer which finding?"
         ) {
           checkpointPrompts.push({ title, options });
@@ -2261,6 +2261,11 @@ for (const destination of ["review", "manual-review", "commit"] as const) {
   });
 }
 
+const keepReviewPaused = undefined;
+const repairReviewIssues = "Return to implementation for fixes";
+const deferReviewIssue = "Defer a non-blocking issue";
+const viewReviewIssues = "View open issues";
+
 it("pauses after two repair returns and requires an explicit decision after resume", async (t) => {
   const f = fixture(t);
   await f.open(f.savedPhase("prepare"));
@@ -2306,9 +2311,9 @@ it("pauses after two repair returns and requires an explicit decision after resu
     }
     await f.run("next");
   }
-  assert.match(
+  assert.equal(
     f.checkpointPrompts[0].title,
-    /step 1 \(2 repair returns\)\nOpen findings: 1$/,
+    "Review paused — step 1\n\nAutomated review: 1 open issue.\n\nThe step has already been sent back for fixes 2 times. Another round needs your approval.\n\nChoose what to do next:",
   );
   assert.equal(f.state().reviewPaused, true);
   assert.equal(f.state().reviewRepairReturns, 2);
@@ -2328,7 +2333,7 @@ it("pauses after two repair returns and requires an explicit decision after resu
   assert.equal(f.state().reviewPaused, true);
   assert.equal(f.session(), review);
   f.cancelNextSwitch();
-  f.checkpointAnswers.push("One more repair", "One more repair");
+  f.checkpointAnswers.push(repairReviewIssues, repairReviewIssues);
   await f.run("next");
   assert.equal(f.state().reviewPaused, true);
   assert.equal(f.state().reviewRepairReturns, 2);
@@ -2390,7 +2395,7 @@ it("uses scoped checkpoint limits and defers only explicitly selected nonblockin
   f.checkpointAnswers.push(() => {
     assert.equal(f.state().reviewPaused, true);
     assert.equal(f.state().reviewRepairReturns ?? 0, 0);
-    return "Leave paused";
+    return keepReviewPaused;
   });
   await f.settle();
   assert.equal(f.state().reviewPaused, true);
@@ -2405,7 +2410,7 @@ it("uses scoped checkpoint limits and defers only explicitly selected nonblockin
   );
   const original = readFileSync(report, "utf8");
   const paused = f.state();
-  f.checkpointAnswers.push("Defer a finding", undefined);
+  f.checkpointAnswers.push(deferReviewIssue, undefined);
   await f.run("next");
   assert.deepEqual(f.checkpointPrompts.at(-1)?.options, [
     "#1 [Minor] First",
@@ -2415,9 +2420,9 @@ it("uses scoped checkpoint limits and defers only explicitly selected nonblockin
   assert.equal(readFileSync(report, "utf8"), original);
 
   f.checkpointAnswers.push(
-    "Defer a finding",
+    deferReviewIssue,
     "#1 [Minor] First",
-    "View open findings",
+    viewReviewIssues,
     undefined,
   );
   await f.run("next");
@@ -2430,13 +2435,13 @@ it("uses scoped checkpoint limits and defers only explicitly selected nonblockin
     original.replace("First\nStatus: open", "First\nStatus: deferred"),
   );
   const refreshed = f.checkpointPrompts.at(-1)?.title ?? "";
-  assert.match(refreshed, /Open findings: 1$/);
+  assert.match(refreshed, /Automated review: 1 open issue\./);
   assert.equal(
     f.notices.at(-1),
     "Open findings for step 1\n\n- #1 [Minor] Second",
   );
 
-  f.checkpointAnswers.push("Defer a finding", "#1 [Minor] Second");
+  f.checkpointAnswers.push(deferReviewIssue, "#1 [Minor] Second");
   await f.run("next");
   assert.equal(f.state().reviewPaused, undefined);
   assert.deepEqual(f.state().reviewDeferredFindings, [
@@ -2487,7 +2492,7 @@ for (const destination of ["commit", "manual-review"] as const) {
     assert.equal(f.state().reviewPaused, true);
     assert.equal(f.state().reviewRepairReturns ?? 0, 0);
     assert.equal(readFileSync(f.report, "utf8"), p2);
-    assert.ok(!f.checkpointPrompts[0].options.includes("Defer a finding"));
+    assert.ok(!f.checkpointPrompts[0].options.includes(deferReviewIssue));
     await saveCheckpointReport(f, "No findings.\n", "replace");
     await f.run("next");
     assert.equal(f.state().phase, destination, f.notices.join("\n"));
@@ -2507,16 +2512,12 @@ it("keeps the checkpoint action prompt bounded and shows the full open list sepa
     titles.map((title) => `### ${title}\nStatus: open\n\n`).join("") +
     "### [P2] Closed finding\nStatus: resolved\n";
   await saveCheckpointReport(f, report);
-  f.checkpointAnswers.push("View open findings", "Leave paused");
+  f.checkpointAnswers.push(viewReviewIssues, keepReviewPaused);
   await f.run("next");
   const prompt = {
-    title: "Review checkpoint for step 1 (0 repair returns)\nOpen findings: 31",
-    options: [
-      "Leave paused",
-      "One more repair",
-      "Revisit the design",
-      "View open findings",
-    ],
+    title:
+      "Review paused — step 1\n\nAutomated review: 31 open issues.\n\nThe workflow is set to pause before automatically returning this step for fixes.\n\nChoose what to do next:",
+    options: [viewReviewIssues, repairReviewIssues, "Revisit the design"],
   };
   assert.deepEqual(f.checkpointPrompts, [prompt, prompt]);
   assert.equal(
@@ -2538,10 +2539,10 @@ it("bounds deferral labels and maps identical previews to the exact saved titles
     .join("\n");
   await saveCheckpointReport(f, report);
   f.checkpointAnswers.push(
-    "View open findings",
-    "Defer a finding",
+    viewReviewIssues,
+    deferReviewIssue,
     (options) => options[1],
-    "Leave paused",
+    keepReviewPaused,
   );
   await f.run("next");
   const options = f.checkpointPrompts[2].options;
@@ -2598,7 +2599,7 @@ for (const [columns, rows] of [
       assert.equal(readFileSync(f.report, "utf8"), report);
     };
     f.checkpointAnswers.push(
-      "Defer a finding",
+      deferReviewIssue,
       "Next page",
       () => {
         untouched();
@@ -2620,7 +2621,7 @@ for (const [columns, rows] of [
     assert.deepEqual(f.checkpointPrompts[3].options, initial);
 
     f.checkpointAnswers.push(
-      "Defer a finding",
+      deferReviewIssue,
       ...Array.from(
         { length: Math.ceil(10 / pageSize) - 1 },
         () => "Next page",
@@ -2629,7 +2630,7 @@ for (const [columns, rows] of [
         untouched();
         return options.at(-1);
       },
-      "Leave paused",
+      keepReviewPaused,
     );
     await f.run("next");
     const finalOptions = f.checkpointPrompts.at(-2)!.options;
@@ -2652,7 +2653,7 @@ it("carries approval beyond the review excerpt without approving a new proposal"
     f,
     `# Review\n\n${"Report detail.\n".repeat(850)}\n${minorFinding}`,
   );
-  f.checkpointAnswers.push("Leave paused");
+  f.checkpointAnswers.push(keepReviewPaused);
   await f.run("next");
   f.saveAssistantSummary(`I propose: ${approval}.`);
   f.setTransition([], approval);
@@ -2674,7 +2675,7 @@ it("carries approval beyond the review excerpt without approving a new proposal"
       ) ?? ""
     );
   });
-  f.checkpointAnswers.push("Defer a finding", "#1 [P3] Optional cleanup");
+  f.checkpointAnswers.push(deferReviewIssue, "#1 [P3] Optional cleanup");
   await f.run("next");
   const assessment = f.modelCalls.at(-1)?.input ?? "";
   assert.match(assessment, /assistant: I propose: Keep the current value/);
@@ -2702,16 +2703,19 @@ it("excludes blocking and ambiguous titles, even when one duplicate is resolved"
     "### [P2] Blocker\nStatus: open\n\n### [P3] Duplicate\nStatus: open\n\n### [P3] Duplicate\nStatus: resolved\n";
   await saveCheckpointReport(f, minorFinding + "\n" + others);
   f.checkpointAnswers.push(
-    "Defer a finding",
+    deferReviewIssue,
     "#1 [P3] Optional cleanup",
-    "Leave paused",
+    keepReviewPaused,
   );
   await f.run("next");
   assert.deepEqual(f.checkpointPrompts[1].options, [
     "#1 [P3] Optional cleanup",
   ]);
-  assert.ok(!f.checkpointPrompts[2].options.includes("Defer a finding"));
-  assert.match(f.checkpointPrompts[2].title, /Open findings: 2$/);
+  assert.ok(!f.checkpointPrompts[2].options.includes(deferReviewIssue));
+  assert.match(
+    f.checkpointPrompts[2].title,
+    /Automated review: 2 open issues\./,
+  );
   assert.equal(
     readFileSync(f.report, "utf8"),
     minorFinding.replace("open", "deferred") + "\n" + others,
@@ -2731,10 +2735,10 @@ for (const changed of [
     if (changed === "report in action chooser") {
       f.checkpointAnswers.push(async () => {
         await saveCheckpointReport(f, replacement, "replace");
-        return "One more repair";
+        return repairReviewIssues;
       });
     } else {
-      f.checkpointAnswers.push("Defer a finding", async () => {
+      f.checkpointAnswers.push(deferReviewIssue, async () => {
         if (changed === "worktree") writeFileSync(f.source, baselineSource);
         else await saveCheckpointReport(f, replacement, "replace");
         return "#1 [P3] Optional cleanup";
@@ -2766,7 +2770,7 @@ it("discards a checkpoint selection after leaving the active review session", as
   const implementation = (
     f.state().sessions?.implement as Record<string, string>
   )["1"];
-  f.checkpointAnswers.push("Defer a finding", async () => {
+  f.checkpointAnswers.push(deferReviewIssue, async () => {
     await f.open(implementation);
     return "#1 [P3] Optional cleanup";
   });
@@ -2781,7 +2785,7 @@ it("discards a checkpoint selection after leaving the active review session", as
 it("keeps missing and pending checkpoint reports paused", async (t) => {
   const f = await checkpointFixture(t);
   await saveCheckpointReport(f, minorFinding);
-  f.checkpointAnswers.push("Leave paused");
+  f.checkpointAnswers.push(keepReviewPaused);
   await f.run("next");
   rmSync(f.report);
   await f.run("next");
@@ -2808,10 +2812,10 @@ for (const cleanByDeferral of [false, true]) {
     it(`keeps a ${cleanByDeferral ? "newly deferred" : "clean"} checkpoint paused for a ${blocker}`, async (t) => {
       const f = await checkpointFixture(t);
       await saveCheckpointReport(f, minorFinding);
-      f.checkpointAnswers.push("Leave paused");
+      f.checkpointAnswers.push(keepReviewPaused);
       await f.run("next");
       if (cleanByDeferral)
-        f.checkpointAnswers.push("Defer a finding", "#1 [P3] Optional cleanup");
+        f.checkpointAnswers.push(deferReviewIssue, "#1 [P3] Optional cleanup");
       else await saveCheckpointReport(f, "No findings.\n", "replace");
       if (blocker === "question")
         f.setTransition(["Which value is supported?"]);
@@ -2844,7 +2848,7 @@ for (const cleanByDeferral of [false, true]) {
 it("retains a final authorized deferral when the exit switch is cancelled", async (t) => {
   const f = await checkpointFixture(t);
   await saveCheckpointReport(f, minorFinding);
-  f.checkpointAnswers.push("Defer a finding", "#1 [P3] Optional cleanup");
+  f.checkpointAnswers.push(deferReviewIssue, "#1 [P3] Optional cleanup");
   f.cancelNextSwitch();
   const session = f.session();
   await f.run("next");
@@ -2900,7 +2904,7 @@ it("keeps headless review paused, advertises interactive recovery, and removes t
   await f.open(f.session());
   assert.match(f.widgetText(), /Review paused.*\/task next/);
   assert.doesNotMatch(f.widgetText(), /\/task review-checkpoint/);
-  f.checkpointAnswers.push("Leave paused");
+  f.checkpointAnswers.push(keepReviewPaused);
   await f.run("next");
   assert.equal(f.checkpointPrompts.length, 1);
 });

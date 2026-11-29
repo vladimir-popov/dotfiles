@@ -547,22 +547,24 @@ concrete, and reproducible. The full `implementation-N.diff` remains available. 
 or missing prior evidence requires a full review instead.
 
 **Checkpoint.** `reviewCyclesBeforePause` defaults to `2`. After two returns for automated-review
-findings, the next report with open findings pauses before a third return. Interactive Pi opens a
-chooser when the review first pauses, including in semi-auto mode. The chooser shows the step,
-repair-return count, and number of open findings. It offers:
+findings, the next report with open findings pauses before a third return. Set it to `0` to pause
+before the first automatic return. Interactive Pi opens a chooser when the review first pauses,
+including in semi-auto mode. The chooser identifies the paused step, the number of open issues,
+and why automatic repair did not continue. It asks what to do next:
 
-- **One more repair** — return to Implementation without resetting the repair budget.
+- **View open issues** (selected by default) — see the full list of open finding titles, then
+  return to the chooser. Use `/task show` from the review session to read the full report.
+- **Return to implementation for fixes** — return to Implementation without resetting the
+  repair budget.
 - **Revisit the design** — return to Preparation while preserving the original baseline. A revised
   design starts a new repair budget and receives a full review.
-- **Defer a finding** — available only when an open, nonblocking finding has a unique title in the
-  saved report. Choose a numbered title to defer it explicitly. Long labels are shortened;
-  match their numbers to the full titles in **View open findings**. Use **Next page** and
-  **Previous page** to browse without deferring anything. If findings remain open, the first
+- **Defer a non-blocking issue** — available only when an open, nonblocking finding has a unique
+  title in the saved report. Choose a numbered title to defer it explicitly. Long labels are
+  shortened; match their numbers to the full titles in **View open issues**. Use **Next page**
+  and **Previous page** to browse without deferring anything. If findings remain open, the first
   chooser reopens with the updated count.
-- **View open findings** — see the full list of open finding titles separately, then return to the
-  chooser. Use `/task show` from the review session to read the full report.
-- **Leave paused** — close the chooser without taking another action. You can also dismiss either
-  chooser; this does not undo deferrals already recorded.
+Dismiss the chooser to keep the review paused without taking another action. Run `/task next`
+to reopen it. Dismissing either chooser does not undo deferrals already recorded.
 
 Run `/task next` in the active review to reopen the chooser. If the saved report is already clean,
 or you defer the last open finding, the normal transition checks run in the same interaction. Save
