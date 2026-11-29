@@ -105,6 +105,7 @@ import {
 } from "./task-catalog.ts";
 import { parseArguments } from "./task-arguments.ts";
 import { formatTaskUsage } from "./task-usage.ts";
+import { buildHelpContext, type HelpSessionEntry } from "./help-context.ts";
 import { formatTaskSize, measureDirectoryBytes } from "./task-size.ts";
 import {
   createTaskConfig,
@@ -281,7 +282,8 @@ const HELP = `Task workflow
 /task next                  Advance the current phase when it is ready
 /task accept [NOTE]         Agree to pending proposals and advance; otherwise act like /task next
 /task show [FILE.md]        Select or view an existing Markdown artifact without adding it to the session
-/task help                  Show this help
+/task help                  Explain the current task stopping point and next input
+/task about                 Show this command reference
 
 Default hotkeys: Alt+N = next, Alt+A = accept, Alt+S = status, Alt+W = show.
 Configure or disable them with task-workflow.hotkeys in settings.json; use /hotkeys to inspect active bindings.
@@ -325,8 +327,8 @@ Use /task config init project|task to copy the inherited mode, manualReview, aut
 include, and exclude values into a new config. Neither command overwrites an existing config.
 Settings resolve from task, project, global, then defaults; nested maps resolve by key,
 while lists and scalar values are replaced by the more local scope.
-Set backgroundModels entries transitionCheck, openQuestionsCheck, commitMessage, and decisionExtraction
-as {"provider":"...","model":"..."}, or null to use the session model. Task files are fixed under
+Set backgroundModels entries transitionCheck, openQuestionsCheck, commitMessage, decisionExtraction,
+and help as {"provider":"...","model":"..."}, or null to use the session model. Set help_language to en or ru; it defaults to en. Task files are fixed under
 .agents/task-workflow/<task-id>/context/ and state/sessions under the task directory.
 mode defaults to manual; manualReview defaults to true; autoCommit defaults to false.
 Set global statusColors keys taskName, currentSettings, currentPhase, and phaseDescription to ANSI color names
@@ -2302,6 +2304,65 @@ An open question is a material uncertainty that still needs user input after app
       // The session may have been replaced while the transition check ran.
     }
   }
+}
+
+async function showContextualHelp(ctx: ExtensionContext): Promise<void> {
+  const link = taskLink(ctx);
+  if (!link) {
+    await showArtifact(
+      ctx,
+      "Task help",
+      "Warning: No task is attached to this session. Use /task TASK-ID.",
+    );
+    return;
+  }
+  const state = requireTask(ctx, false);
+  const config = effectiveConfig(state);
+  const language = config.help_language ?? "en";
+  const model = backgroundModel(ctx, config, "help");
+  if (!model) throw new Error("Select a model before using /task help.");
+  const excerpt = buildHelpContext(
+    ctx.sessionManager.getBranch() as unknown as HelpSessionEntry[],
+  );
+  let stepContext = "";
+  if (state.currentStep > 0 && existsSync(roadmapPath(state))) {
+    const roadmap = readFileSync(roadmapPath(state), "utf8");
+    stepContext =
+      roadmap
+        .split("\n")
+        .find((line) =>
+          new RegExp(`^\\s*${state.currentStep}\\.`).test(line),
+        ) ?? "";
+  }
+  const facts = `Task: ${state.id}\nPhase: ${state.phase}\nStep: ${state.currentStep}\nCompleted steps: ${state.completedSteps.join(", ") || "none"}\nReview paused: ${Boolean(state.reviewPaused)}\nReview pending: ${Boolean(state.reviewPending)}\nStep context: ${stepContext || "none"}`;
+  const result = await ctx.modelRegistry.complete(
+    model,
+    {
+      systemPrompt: `Explain the user's current task-workflow stopping point and exactly what input or decision they need next. Use authoritative workflow facts as truth and conversation only as context. Mention relevant warnings or errors found in the conversation. If no user input is needed, reassure lightly and humorously that /task next is next. Reply in ${language === "ru" ? "Russian" : "English"}. Be concise and concrete.`,
+      messages: [
+        {
+          role: "user",
+          content: `Authoritative workflow facts:\n${facts}\n\nRecent session conversation:\n${excerpt}`,
+          timestamp: Date.now(),
+        },
+      ],
+    },
+    {
+      cacheRetention: "none",
+      sessionId: uuidv7(),
+      ...backgroundThinkingOptions(config, "help"),
+    } as never,
+  );
+  if (result.stopReason === "error" || result.stopReason === "aborted")
+    throw new Error("Task help generation failed.");
+  const explanation = result.content
+    .filter((part) => part.type === "text")
+    .map((part) => part.text)
+    .join("\n")
+    .trim();
+  if (!explanation)
+    throw new Error("Task help generation returned no explanation.");
+  await showArtifact(ctx, "Task help", explanation);
 }
 
 async function showArtifact(
@@ -5841,10 +5902,13 @@ export default function taskExtension(
       try {
         if (await promptForTransitionInput(pi, ctx, state)) return;
       } catch (error) {
-        ctx.ui.notify(
-          `⚠️ Could not check the next task action: ${error instanceof Error ? error.message : String(error)}`,
-          "warning",
+        const warning = `Could not check the next task action: ${error instanceof Error ? error.message : String(error)}`;
+        ctx.sessionManager.appendCustomMessageEntry(
+          "task-workflow-help-warning",
+          warning,
+          false,
         );
+        ctx.ui.notify(`⚠️ ${warning}`, "warning");
       }
     }
     if (
@@ -5930,6 +5994,7 @@ export default function taskExtension(
         "show",
         "config",
         "help",
+        "about",
       ];
       let items = commands.map((value) => ({ value, label: value }));
       if (prefix === "config" || prefix.startsWith("config ")) {
@@ -6012,6 +6077,7 @@ export default function taskExtension(
                 !parsed[0].quoted &&
                 [
                   "help",
+                  "about",
                   "list",
                   "browse",
                   "new",
@@ -6047,7 +6113,12 @@ export default function taskExtension(
           );
         if (command === "help") {
           if (args.length) throw new Error("Usage: /task help");
-          await showArtifact(ctx, "Task help", HELP);
+          await showContextualHelp(ctx);
+          return;
+        }
+        if (command === "about") {
+          if (args.length) throw new Error("Usage: /task about");
+          await showArtifact(ctx, "Task workflow", HELP);
           return;
         }
         if (command === "config") {

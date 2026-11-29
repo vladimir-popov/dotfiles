@@ -116,6 +116,37 @@ test("selected profile resolves direct and environment selectors, and merges eve
   });
 });
 
+test("resolves help language and model override by scope and validates language", (t) => {
+  const root = withSettings(t, {
+    "task-workflow": {
+      help_language: "ru",
+      backgroundModels: { help: { provider: "global", model: "help" } },
+    },
+  });
+  const state = task(root);
+  mkdirSync(join(root, ".agents", "task-workflow"), { recursive: true });
+  writeFileSync(
+    projectConfigPath(root),
+    JSON.stringify({ help_language: "en", backgroundModels: { help: null } }),
+  );
+  mkdirSync(dirname(taskConfigPath(state)), {
+    recursive: true,
+  });
+  writeFileSync(taskConfigPath(state), JSON.stringify({ help_language: "ru" }));
+  const effective = config.effectiveConfig(state);
+  assert.equal(effective.help_language, "ru");
+  assert.equal(effective.backgroundModels?.help, null);
+
+  writeFileSync(
+    projectConfigPath(root),
+    JSON.stringify({ help_language: "fr" }),
+  );
+  assert.throws(
+    () => config.effectiveConfig(state),
+    /help_language must be en or ru/,
+  );
+});
+
 test("unset or empty selector skips profiles; unknown names and invalid selectors fail", (t) => {
   withSettings(t, {
     "task-workflow": { mode: "manual" },

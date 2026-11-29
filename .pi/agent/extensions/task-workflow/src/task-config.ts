@@ -25,6 +25,7 @@ const BACKGROUND_MODEL_OPERATIONS = [
   "openQuestionsCheck",
   "commitMessage",
   "decisionExtraction",
+  "help",
 ] as const;
 
 /** Background requests that can use a model other than the session model. */
@@ -34,6 +35,7 @@ export type BackgroundModelOperation =
 /** Settings as stored at any supported scope; values may be omitted. */
 export type Config = {
   mode?: "manual" | "semi-auto";
+  help_language?: "en" | "ru";
   deleteMode?: DeleteMode;
   autoCommit?: boolean;
   manualReview?: boolean;
@@ -221,6 +223,11 @@ export function createTaskConfig<Color>(
       !["manual", "semi-auto"].includes(String(values.mode))
     )
       throw new Error(`mode must be manual or semi-auto: ${path}`);
+    if (
+      values.help_language !== undefined &&
+      !["en", "ru"].includes(String(values.help_language))
+    )
+      throw new Error(`help_language must be en or ru: ${path}`);
     if (
       values.autoCommit !== undefined &&
       typeof values.autoCommit !== "boolean"

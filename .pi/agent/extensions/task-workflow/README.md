@@ -223,7 +223,15 @@ run.
 | `/task show [FILE.md]`      | Select an existing Markdown artifact or show the named file without adding it to the conversation. File names have completion.                                                                                                                                   |
 | `/task next`                | Advance after checking the current discussion. In implementation preparation, finalize the design and begin work. Manual-review findings return to implementation; an empty review proceeds to commit. In commit, verify files or retry Git detection. |
 | `/task accept [NOTE]`       | Agree to pending proposals and advance. In semi-auto manual review, accept the proposed solution; accepted findings return to implementation, otherwise proceed to commit. In Commit, accept differences from review if all reviewed paths are clean, or skip the commit if Git is unavailable. Interactive Pi offers a choice when `/task next` detects one of these cases. |
-| `/task help`                | Show a short command summary outside the conversation.                                                                                                                                                                                                           |
+| `/task help`                | Explain the active task's current stopping point and the specific user input needed, using recent session context. Supports `en` and `ru` via the scoped `help_language` setting. |
+| `/task about`               | Show the static command and workflow reference. |
+
+`/task help` summarizes the active workflow state and uses a bounded conversation excerpt to explain
+why progress stopped and what input is needed next. It includes relevant workflow warnings, and it
+uses the configured `help_language` (`en` by default). Without an attached task, it directs the user to
+`/task TASK-ID`. The optional `backgroundModels.help` setting selects a separate model for the
+explanation; if omitted, the current session model is used. `/task about` shows the static command
+reference.
 
 `/task status` shows up to three lines of the task description, tools for the current phase,
 and workflow settings, starting with Git information. The roadmap checklist appears from step
@@ -281,8 +289,8 @@ unquoted ID ends at a space; quote an ID with internal spaces: `/task "TASK 1005
 `/task 'TASK 100500'`. `/task TASK 100500` is invalid. IDs may contain ASCII letters,
 digits, dots, underscores, hyphens, and internal spaces. They must begin with a letter or
 digit and have no leading or trailing spaces. Slashes and quote characters are invalid.
-The unquoted command words `help`, `list`, `browse`, `new`, `delete`, `status`, `log`, `abort`,
-`next`, `accept`, `show`, `start`, `config`, and `resume` are reserved; quote one to use it as an
+The unquoted command words `help`, `about`, `list`, `browse`, `new`, `delete`, `status`, `log`,
+`abort`, `next`, `accept`, `show`, `start`, `config`, and `resume` are reserved; quote one to use it as an
 ID. The retired word `skip-commit` is rejected; quote it if you want to use it as a task
 ID. Task storage paths are fixed.
 
@@ -876,6 +884,7 @@ The model IDs above are examples. Use a provider and model available in your Pi 
 | Property              | Type and default                                                                     | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | --------------------- | ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `mode`                | `manual` or `semi-auto`; `manual`                                                    | Workflow transition policy. `manual` requires `/task next` or `/task accept`; the user can perform manual code review during each Review phase. In `semi-auto`, when an agent turn settles, implementation advances to review and a saved review advances to repair or acceptance if the transition check finds no open questions or unapproved proposals. It pauses on uncertainty. Configure globally, per project, or per task; more local values override broader ones. |
+| `help_language`       | `en` or `ru`; `en`                                                                  | Language used by contextual `/task help`; resolves task → project → global → English default. |
 | `manualReview`        | Boolean; `true`                                                                      | In `semi-auto`, pause for manual review after a clear automated review. Set to `false` to enter commit directly. Has no effect in `manual` mode. |
 | `autoCommit`          | Boolean; `false`                                                                     | After a clear review in a Git project, `false` prepares an English commit title and body; `true` commits the reviewed code files when the step reaches commit. Automatic commit requires a clean code working tree when implementation starts. With no Git repository, neither mode creates a commit. It can be overridden per project and task.                                                                                                                                                                                                                      |
 | `deleteMode`          | `trash` or `permanent`; `trash`                                                      | Controls how selected task data is deleted. `trash` moves it to the OS trash; `permanent` removes it without using the trash and cannot be undone. The value resolves task → project → global → built-in default. A trash failure stops deletion; Pi asks separately before saving `permanent` for the task and retrying remaining paths. |
@@ -920,6 +929,7 @@ used produces an error rather than silently falling back.
 | `openQuestionsCheck` | Look for unanswered questions or pending proposals after an assistant turn settles. |
 | `commitMessage`      | Draft the commit message from the reviewed changes. |
 | `decisionExtraction` | Extract and verify agreed Research decisions; finalize the roadmap and step design. |
+| `help` | Generate contextual `/task help` explanations without changing the interactive session model. An omitted override uses the session model. |
 
 ```json
 {
@@ -927,7 +937,8 @@ used produces an error rather than silently falling back.
     "transitionCheck": { "provider": "my-provider", "model": "reasoning-model" },
     "openQuestionsCheck": { "provider": "my-provider", "model": "fast-model" },
     "commitMessage": { "provider": "my-provider", "model": "fast-model" },
-    "decisionExtraction": { "provider": "my-provider", "model": "reasoning-model" }
+    "decisionExtraction": { "provider": "my-provider", "model": "reasoning-model" },
+    "help": { "provider": "my-provider", "model": "reasoning-model" }
   }
 }
 ```

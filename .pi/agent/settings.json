@@ -46,6 +46,12 @@
   },
   "task-workflow": {
     "mode": "semi-auto",
+    "help_language": "ru",
+    "backgroundModels": {
+      "help": {
+        "model": "gpt-6-luna"
+      }
+    },
     "skills": {
       "implement": "public-api-docs",
       "review": "task-review",

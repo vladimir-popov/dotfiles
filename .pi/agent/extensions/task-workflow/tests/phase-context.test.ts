@@ -166,6 +166,7 @@ function fixture(
     options?: unknown;
   }[] = [];
   let commitDraft = "Update example value\n\nUse the new value.";
+  let failHelpCall = false;
   let session = join(temp, "unlinked.jsonl");
   let cancelNextSwitch = false;
   let name: string | undefined;
@@ -462,6 +463,13 @@ function fixture(
       getSessionFile: () => session,
       getBranch: () => branch,
       getEntries: () => entries,
+      appendCustomMessageEntry(
+        customType: string,
+        content: string,
+        display: boolean,
+      ) {
+        appendEntry({ type: "custom_message", customType, content, display });
+      },
     },
     async switchSession(
       file: string,
@@ -513,6 +521,11 @@ function fixture(
         options?: unknown,
       ) {
         const { systemPrompt } = request;
+        if (
+          failHelpCall &&
+          systemPrompt.startsWith("Explain the user's current task-workflow")
+        )
+          return { stopReason: "error", content: [] };
         modelCalls.push({
           systemPrompt,
           input: request.messages[0].content[0].text,
@@ -554,9 +567,13 @@ function fixture(
                         "Draft an English Git commit message",
                       )
                     ? commitDraft
-                    : assert.fail(
-                        `Unexpected model call: ${systemPrompt.slice(0, 80)}`,
-                      );
+                    : systemPrompt.startsWith(
+                          "Explain the user's current task-workflow",
+                        )
+                      ? "The review is paused. Run /task next to choose how to proceed."
+                      : assert.fail(
+                          `Unexpected model call: ${systemPrompt.slice(0, 80)}`,
+                        );
         return { stopReason: "stop", content: [{ type: "text", text }] };
       },
     },
@@ -644,6 +661,9 @@ function fixture(
     configPath,
     writeGlobalConfig: (config: unknown) =>
       writeFileSync(configPath, JSON.stringify({ "task-workflow": config })),
+    setHelpFailure: (value: boolean) => {
+      failHelpCall = value;
+    },
     activeTools: () => [...activeTools],
     toolModeDenial() {
       let denial: string | undefined;
@@ -1830,6 +1850,12 @@ it("allows confirmed index-only cleanup of a missing local task in the local lis
 it("does not give active-task guidance to unlinked, missing-state, or archived sessions", async (t) => {
   const f = fixture(t);
   assert.equal(f.prompt().text, undefined);
+  await f.run("help");
+  assert.match(
+    f.notices.at(-1) ?? "",
+    /Warning: No task is attached.*\/task TASK-ID/,
+  );
+  assert.deepEqual(f.modelCalls, []);
   const old = f.savedPhase("research");
   await f.open(old);
   rmSync(f.statePath);
@@ -3224,7 +3250,25 @@ it("keeps headless review paused, advertises interactive recovery, and removes t
     assert.deepEqual(f.state(), paused);
     await f.run("help");
     assert.match(f.notices.at(-1) ?? "", /Task help/);
+    assert.match(f.notices.at(-1) ?? "", /review is paused/i);
     assert.doesNotMatch(f.notices.at(-1) ?? "", /review-checkpoint/);
+    assert.deepEqual(f.modelCalls.at(-1)?.model, {
+      contextWindow: 128_000,
+      maxTokens: 4096,
+    });
+    f.writeGlobalConfig({
+      backgroundModels: { help: { provider: "fixture", model: "help-model" } },
+    });
+    await f.run("help");
+    assert.equal(
+      (f.modelCalls.at(-1)?.model as { id?: string }).id,
+      "help-model",
+    );
+    await f.run("about");
+    assert.match(f.notices.at(-1) ?? "", /\/task help/);
+    f.setHelpFailure(true);
+    await f.run("help");
+    assert.match(f.notices.at(-1) ?? "", /Task help generation failed/);
     assert.equal(f.completeArguments("review-checkpoint"), null);
   } finally {
     stderr.mock.restore();
