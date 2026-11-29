@@ -617,7 +617,7 @@ review proceeds to commit.
 
 **Session message.** Manual review has no separate hidden kickoff. It starts in its own session with
 a visible phase message directing the user to inspect the implementation diff and changed files;
-when available, the message also lists the changed file paths.
+when available, it lists the reviewed step's changed files one per line, relative to the project root.
 
 **Tools and artifacts.** By default, the phase provides `read`, `grep`, `find`, `ls`,
 `task_write_artifact`, and configured `reviewTools`. `phaseTools` can replace the default list, but
@@ -690,10 +690,13 @@ implementation knowledge is retained in `step-result-N.md`.
 `task_write_artifact`. `phaseTools` can replace the default tools and `additionalPhaseTools` can
 extend them, but the artifact tool remains available. Commit does not allow project-code edits.
 
-**Transition and completion.** If Git is unavailable, the phase remains open. `/task next` retries
-Git detection and commit-message generation; if Git is still unavailable, the phase remains open.
-`/task accept` (without a note) intentionally skips the commit and continues. Commit does not
-accept approval notes. If message generation fails, `/task next` retries it. If an older saved
+**Transition and completion.** If Git is unavailable when entering Commit, interactive Pi offers
+**Retry** and **Skip commit**. The first option leaves Commit open so you can run
+`git init` and then `/task next`. Dismissing the chooser also leaves Commit open. `/task next`
+checks for Git again and offers the same choice if it is still unavailable. Without a UI,
+`/task next` checks for Git and leaves Commit open if it is unavailable. `/task accept` (without a
+note) intentionally skips the commit and continues. Commit does not accept approval notes.
+If message generation fails, `/task next` retries it. If an older saved
 snapshot does not distinguish file types, auto-commit
 waits and `/task next` starts a fresh automated review using the original baseline. For a manual
 commit, `/task next` verifies the reviewed file contents and entry types for new snapshots before

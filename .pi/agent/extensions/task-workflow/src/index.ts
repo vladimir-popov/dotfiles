@@ -3391,6 +3391,19 @@ async function chooseWorkflowAction(
   return ctx.ui.select(`${title}\n\n${description}`, choices);
 }
 
+async function confirmSkipCommit(
+  ctx: ExtensionContext,
+  step: number,
+): Promise<boolean> {
+  const choice = await chooseWorkflowAction(
+    ctx,
+    `Commit — step ${step}`,
+    "This project has no Git repository. Run git init in the project, then use /task next to retry.",
+    ["Retry", "Skip commit"],
+  );
+  return choice === "Skip commit";
+}
+
 async function resolvePendingProposal(
   ctx: ExtensionContext,
   command: "next" | "accept",
@@ -3420,13 +3433,7 @@ async function promptForTransitionInput(
   if (state.phase === "complete" || state.phase === "review") return false;
 
   if (state.phase === "commit" && !hasGitRepository(state.projectRoot)) {
-    const choice = await chooseWorkflowAction(
-      ctx,
-      `Commit — step ${state.currentStep}`,
-      "This project has no Git repository.",
-      ["Keep task in Commit", "Skip commit"],
-    );
-    if (choice === "Skip commit")
+    if (await confirmSkipCommit(ctx, state.currentStep))
       await pi.sendUserMessage("/task accept", {
         expandPromptTemplates: true,
       });
@@ -3641,14 +3648,19 @@ async function completeReviewedStep(
 
   const diffPath = join(taskDir(state), `implementation-${step}.diff`);
   const files = state.pendingFiles?.length
-    ? `Files changed: ${state.pendingFiles.join(", ")}. `
+    ? `\n\nFiles to review (relative to the project root):\n\n${[
+        ...state.pendingFiles,
+      ]
+        .sort()
+        .map((file) => `- ${file}`)
+        .join("\n")}`
     : "";
   return openReviewedDestination(
     ctx,
     state,
     "manual-review",
     step,
-    `Automated review found no remaining issues. This is the manual review phase for step ${step}. Inspect ${diffPath} and the changed project files. ${files}Use /task next when the discussion is settled; use /task accept to approve a proposed solution. Findings return to implementation; an empty review proceeds to commit.`,
+    `Automated review found no remaining issues. This is the manual review phase for step ${step}. Inspect ${diffPath} and the changed project files.${files}\n\nUse /task next when the discussion is settled; use /task accept to approve a proposed solution. Findings return to implementation; an empty review proceeds to commit.`,
     async (fresh) => setPhaseWidget(appVersion, fresh, state, true),
     checkpointExit,
   );
@@ -4015,12 +4027,23 @@ function beginCommitPhase(
     `Review accepted for step ${step}. This is the separate commit phase. The commit result will appear here; use /task next to generate or retry it if needed.`,
     async (fresh) => {
       try {
-        await prepareCommitPhase(appVersion, fresh, state, (content) =>
-          fresh.sendMessage(
-            { customType: "task-commit", content, display: true },
-            { triggerTurn: false },
-          ),
+        const outcome = await prepareCommitPhase(
+          appVersion,
+          fresh,
+          state,
+          (content) =>
+            fresh.sendMessage(
+              { customType: "task-commit", content, display: true },
+              { triggerTurn: false },
+            ),
         );
+        if (outcome === "no-git") {
+          if (await confirmSkipCommit(fresh, step))
+            await fresh.sendUserMessage("/task accept", {
+              expandPromptTemplates: true,
+            });
+          return;
+        }
         if (
           effectiveSetting(state, "mode") === "semi-auto" &&
           effectiveSetting(state, "autoCommit") &&
@@ -4060,7 +4083,7 @@ async function prepareCommitPhase(
   ctx: ExtensionCommandContext,
   state: TaskState,
   sendResult: (content: string) => Promise<void> | void,
-): Promise<void> {
+): Promise<"no-git" | void> {
   if (state.phase !== "commit" || state.commitReady) return;
   const n = state.currentStep;
   let result: string;
@@ -4071,7 +4094,7 @@ async function prepareCommitPhase(
       `Git repository not detected. The commit phase remains open. Run /task next to retry Git detection and commit-message generation; if Git is still unavailable, the phase remains open. Run /task accept to skip this commit and continue. The step will be recorded as intentionally skipped.`,
     );
     setPhaseWidget(appVersion, ctx, state, true);
-    return;
+    return "no-git";
   } else if (!state.pendingFiles?.length) {
     result =
       "No code changes were produced, so there is no commit message to propose.";
@@ -6588,13 +6611,7 @@ export default function taskExtension(
               !state.commitReady &&
               !hasGitRepository(state.projectRoot)
             ) {
-              const choice = await chooseWorkflowAction(
-                ctx,
-                `Commit — step ${state.currentStep}`,
-                "This project has no Git repository.",
-                ["Keep task in Commit", "Skip commit"],
-              );
-              if (choice !== "Skip commit") return;
+              if (!(await confirmSkipCommit(ctx, state.currentStep))) return;
               skipCommit = true;
             }
             if (skipCommit) {

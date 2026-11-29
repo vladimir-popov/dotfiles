@@ -310,11 +310,15 @@ function fixture(
           },
         };
         if (options.overlay && options.blocked?.kind === "permission") {
-          assert.ok(
-            renderOpenList,
-            "Delete confirmation must leave the list open",
-          );
-          confirmationBackgrounds.push(renderOpenList());
+          const title = options.blocked.message;
+          const commitChooser = title.startsWith("Commit — step ");
+          if (!commitChooser) {
+            assert.ok(
+              renderOpenList,
+              "Delete confirmation must leave the list open",
+            );
+            confirmationBackgrounds.push(renderOpenList());
+          }
           let choice: unknown;
           const highlights: string[] = [];
           const dialog = factory(
@@ -337,7 +341,13 @@ function fixture(
             },
           );
           const lines = dialog.render(300);
-          const title = options.blocked.message;
+          if (commitChooser) {
+            listScreens.push(lines);
+            const inputs = listInputs.shift();
+            assert.ok(inputs, "Unscripted Commit chooser");
+            for (const input of inputs) dialog.handleInput(input);
+            return choice;
+          }
           if (title !== "Broken task index entry:") {
             confirmations.push({
               title,
@@ -474,9 +484,9 @@ function fixture(
         ) {
           assert.equal(session, file);
           assert.equal(options.expandPromptTemplates, true);
-          assert.equal(command, "/task next");
+          assert.ok(command === "/task next" || command === "/task accept");
           dispatchedCommands.push(command);
-          await run("next");
+          await run(command.slice("/task ".length));
         },
       });
       return { cancelled: false };
@@ -2137,6 +2147,46 @@ it(
   },
 );
 
+for (const [choice, input] of [
+  ["keep", ["confirm"]],
+  ["skip", ["right", "confirm"]],
+  ["cancel", ["cancel"]],
+  ["headless", undefined],
+] as const) {
+  it(`handles ${choice} when Manual review enters Commit without Git`, async (t) => {
+    const f = fixture(t);
+    await f.open(f.savedPhase("manual-review", { completedSteps: [1] }));
+    const diff = join(dirname(f.contextPath), "implementation-1.diff");
+    writeFileSync(diff, "# example.ts\n");
+    if (input) f.setListInputs([...input]);
+    else f.setUiMode("print");
+
+    await f.run("next");
+
+    if (input) {
+      assert.equal(f.listScreens.length, 1);
+      const screen = f.listScreens[0].join("\n");
+      assert.match(screen, /Commit — step 1/);
+      assert.match(
+        screen,
+        /Run git init in the project, then use \/task next to retry\./,
+      );
+      assert.match(screen, /\[ Retry \] +\[ Skip commit \]/);
+    } else {
+      assert.deepEqual(f.listScreens, []);
+    }
+    assert.ok(
+      f.messages.some(({ content }) =>
+        content.includes("Git repository not detected"),
+      ),
+    );
+    const skipped = choice === "skip";
+    assert.deepEqual(f.dispatchedCommands, skipped ? ["/task accept"] : []);
+    assert.equal(f.state().phase, skipped ? "complete" : "commit");
+    assert.equal(existsSync(diff), !skipped);
+  });
+}
+
 it("retains Commit evidence on a no-Git retry and cleans up only after explicit skip", async (t) => {
   const f = fixture(t);
   const baseline = join(dirname(f.statePath), "baseline");
@@ -2191,6 +2241,48 @@ function initGit(f: Fixture) {
   git("commit", "-qm", "Baseline");
   return git;
 }
+
+it("lists only the reviewed step's files in the saved Manual review message", async (t) => {
+  const f = fixture(t);
+  await f.open(f.savedPhase("prepare"));
+  initGit(f);
+  writeFileSync(
+    f.configPath,
+    JSON.stringify({
+      mode: "semi-auto",
+      manualReview: true,
+      autoCommit: false,
+    }),
+  );
+  writeFileSync(join(f.cwd, "pre-existing.ts"), "export {};\n");
+  await f.run("next");
+  assert.equal(f.state().phase, "implement", f.notices.join("\n"));
+  writeFileSync(f.source, "export const value = 2;\n");
+  writeFileSync(join(f.cwd, "new, file.ts"), "export {};\n");
+  await f.run("next");
+  assert.equal(f.state().phase, "review", f.notices.join("\n"));
+  await f.editArtifact({
+    artifact: "review",
+    operation: "create",
+    content: "# Review\n\n## Findings\n\nNo findings.\n",
+  });
+  await f.run("next");
+  assert.equal(f.state().phase, "manual-review", f.notices.join("\n"));
+
+  const session = f.session();
+  assert.ok(session);
+  await f.open(session);
+  const message = f
+    .entryMessages()
+    .find(({ customType }) => customType === "task-manual-review");
+  assert.ok(message?.display);
+  assert.match(message.content, /implementation-1\.diff/);
+  assert.match(
+    message.content,
+    /Files to review \(relative to the project root\):\n\n- example\.ts\n- new, file\.ts\n\nUse \/task next/,
+  );
+  assert.doesNotMatch(message.content, /pre-existing\.ts/);
+});
 
 for (const destination of ["review", "manual-review", "commit"] as const) {
   it(`preserves caller effects when the switch to ${destination} is cancelled`, async (t) => {
