@@ -97,11 +97,14 @@ function fixture(
   const artifacts = join(runtime, "context");
   const statePath = join(runtime, "state.json");
   const contextPath = join(artifacts, "context.md");
-  const configPath = join(temp, "task-workflow.json");
+  const configPath = join(temp, "settings.json");
   const source = join(cwd, "example.ts");
   if (startup) {
     mkdirSync(runtime, { recursive: true });
-    writeFileSync(configPath, JSON.stringify(startup.global));
+    writeFileSync(
+      configPath,
+      JSON.stringify({ "task-workflow": startup.global }),
+    );
     writeFileSync(
       join(dirname(runtime), "config.json"),
       JSON.stringify(startup.project),
@@ -613,6 +616,8 @@ function fixture(
     cwd,
     contextPath,
     configPath,
+    writeGlobalConfig: (config: unknown) =>
+      writeFileSync(configPath, JSON.stringify({ "task-workflow": config })),
     activeTools: () => [...activeTools],
     toolModeDenial() {
       let denial: string | undefined;
@@ -1461,7 +1466,7 @@ it("continues deleting from the refreshed list after leaving the deleted task's 
   const active = f.savedPhase("research");
   await f.open(active);
   const base = dirname(dirname(f.statePath));
-  writeFileSync(f.configPath, '{"deleteMode":"permanent"}');
+  f.writeGlobalConfig({ deleteMode: "permanent" });
   const other = join(base, "second-task");
   mkdirSync(other);
   writeFileSync(
@@ -2016,7 +2021,7 @@ it("supports independent preparation skills and preserves the legacy tool defaul
     additionalPhaseTools: { implement: ["find"] },
     skills: { implement: "coding-skill" },
   };
-  writeFileSync(f.configPath, JSON.stringify(legacy));
+  f.writeGlobalConfig(legacy);
   assert.deepEqual(f.prompt().tools, ["grep", "task_write_artifact", "find"]);
   assert.match(f.prompt().text, /configured phase skill "task-prepare"/);
   writeFileSync(
@@ -2070,7 +2075,7 @@ it("uses task-scoped snapshot filters, including null overriding an inherited in
 it("keeps preparation read-only and does not dispatch coding on baseline failure", async (t) => {
   const f = fixture(t);
   await f.open(f.savedPhase("prepare"));
-  writeFileSync(f.configPath, JSON.stringify({ snapshotMaxFiles: 1 }));
+  f.writeGlobalConfig({ snapshotMaxFiles: 1 });
   writeFileSync(f.source, baselineSource);
   writeFileSync(join(f.cwd, "other.ts"), baselineSource);
   await f.run("next");
@@ -2086,7 +2091,7 @@ it("uses the discovered layout's scoped deletion mode at confirmation", async (t
   f.savedPhase("research");
   const runtime = dirname(f.statePath);
   const projectConfig = join(dirname(runtime), "config.json");
-  writeFileSync(f.configPath, JSON.stringify({ deleteMode: "trash" }));
+  f.writeGlobalConfig({ deleteMode: "trash" });
   writeFileSync(projectConfig, JSON.stringify({ deleteMode: "permanent" }));
   await f.run(`delete ${id}`);
   assert.equal(f.confirmations.at(-1)?.title, `Permanently delete task ${id}?`);
@@ -2452,7 +2457,7 @@ it("pauses after two repair returns and requires an explicit decision after resu
     messages,
     "resume must not restart a paused run",
   );
-  writeFileSync(f.configPath, JSON.stringify({ reviewCyclesBeforePause: 20 }));
+  f.writeGlobalConfig({ reviewCyclesBeforePause: 20 });
   await f.run("accept");
   assert.equal(f.checkpointPrompts.length, 1);
   assert.equal(f.state().reviewPaused, true);

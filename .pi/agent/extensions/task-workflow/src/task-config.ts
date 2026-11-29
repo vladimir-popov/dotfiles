@@ -361,13 +361,14 @@ export function createTaskConfig<Color>(
   function readConfig(): Config {
     const path = join(
       process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent"),
-      "task-workflow.json",
+      "settings.json",
     );
     if (!existsSync(path)) return {};
-    const validated = validateConfig(
-      JSON.parse(readFileSync(path, "utf8")),
-      path,
-    );
+    const settings = JSON.parse(readFileSync(path, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    const validated = validateConfig(settings["task-workflow"] ?? {}, path);
     const values = validated as Record<string, unknown>;
     if (values.implementModel !== undefined || values.reviewModel !== undefined)
       throw new Error(

@@ -5,7 +5,7 @@
   "defaultModel": "gpt-6.2-sol",
   "fullscreenExitOutput": "resume-hint",
   "pi-fast": {
-    "enabledByDefault": true
+    "enabledByDefault": false
   },
   "pi-modes": {
     "readOnlyTools": [
@@ -43,5 +43,35 @@
   "extensionChangelogVersions": {
     "{\"source\":\"npm:pi-web-access\",\"scope\":\"user\"}": "0.48.0",
     "{\"source\":\"npm:pi-fast\",\"scope\":\"user\"}": "0.4.3"
+  },
+  "task-workflow": {
+    "mode": "semi-auto",
+    "skills": {
+      "implement": "public-api-docs",
+      "review": "task-review",
+      "commit": "commit-message"
+    },
+    "additionalPhaseTools": {
+      "research": [
+        "list_buffers",
+        "open_file"
+      ],
+      "roadmap": [
+        "list_buffers",
+        "open_file"
+      ],
+      "implement": [
+        "list_buffers",
+        "open_file"
+      ],
+      "review": [
+        "list_buffers",
+        "open_file"
+      ],
+      "commit": [
+        "list_buffers",
+        "open_file"
+      ]
+    }
   }
 }
