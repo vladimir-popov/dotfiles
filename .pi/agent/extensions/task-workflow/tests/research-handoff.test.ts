@@ -40,6 +40,7 @@ function fixture(
   const readContext = () => readFileSync(path, "utf8");
   const options: HandoffOptions = {
     handoff,
+    command: acceptedProposal || clarificationNote ? "accept" : "next",
     context: initialContext,
     required: { acceptedProposal, clarificationNote },
     readContext,

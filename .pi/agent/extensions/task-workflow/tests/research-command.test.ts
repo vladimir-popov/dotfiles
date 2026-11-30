@@ -100,6 +100,7 @@ function fixture(
     }),
   );
   const notices: string[] = [];
+  const noticeLevels: (string | undefined)[] = [];
   const calls: string[] = [];
   const helpInputs: string[] = [];
   const savedNotices: { type: string; customType: string; content: string }[] =
@@ -121,8 +122,9 @@ function fixture(
     model,
     ui: {
       setStatus() {},
-      notify(message: string) {
+      notify(message: string, level?: string) {
         notices.push(message);
+        noticeLevels.push(level);
       },
     },
     sessionManager: {
@@ -244,6 +246,7 @@ function fixture(
     switchContexts,
     helpInputs,
     notices,
+    noticeLevels,
     phase: () => JSON.parse(readFileSync(statePath, "utf8")).phase,
     context: () => readFileSync(contextPath, "utf8"),
     inode: () => statSync(contextPath).ino,
@@ -292,6 +295,74 @@ for (const [command, result, notice] of [
     assert.equal(f.phase(), "research");
     assert.equal(f.context(), initial);
     assert.equal(f.inode(), inode);
+  });
+}
+
+it("asks what to approve without extracting or writing a Research handoff", async (t) => {
+  const question = "Which export format should we use: JSON or CSV?";
+  const f = fixture(
+    t,
+    ({ command }, { systemPrompt }) => {
+      assert.equal(command, "/task accept");
+      assert.match(
+        systemPrompt,
+        /include approvalQuestion only if the intended approval cannot be identified/,
+      );
+      return { ...ready, approvalQuestion: question };
+    },
+    { discussion: [{ assistant: "Should we use JSON or CSV?" }] },
+  );
+  const inode = f.inode();
+  await f.run("accept");
+  const notice = f.notices.at(-1) ?? "";
+  assert.match(notice, /\/task accept needs a more explicit answer/);
+  assert.ok(notice.includes(question));
+  assert.match(notice, /\/task accept \[NOTE\]/);
+  assert.deepEqual(f.noticeLevels, ["info"]);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.phase(), "research");
+  assert.equal(f.context(), initial);
+  assert.equal(f.inode(), inode);
+  assert.deepEqual(f.switchContexts, []);
+});
+
+it("accepts an explicit answer after asking which option the user approves", async (t) => {
+  const note = "Use CSV.";
+  const candidate = { append: note };
+  const f = fixture(
+    t,
+    (input) =>
+      input.note
+        ? {
+            ...ready,
+            researchHandoff: { ...noChange, clarification: candidate },
+          }
+        : { ...ready, approvalQuestion: "Which export format: JSON or CSV?" },
+    {
+      discussion: [{ assistant: "Should we use JSON or CSV?" }],
+      verify(input) {
+        assert.equal(input.note, note);
+        assert.deepEqual(input.candidate, candidate);
+        return "true";
+      },
+    },
+  );
+  await f.run("accept");
+  assert.equal(f.phase(), "research");
+  await f.run(`accept ${note}`);
+  assert.equal(f.phase(), "roadmap");
+  assert.match(f.context(), /- Use CSV\./);
+});
+
+for (const command of ["next", "accept"] as const) {
+  it(`advances with /task ${command} when there is nothing to approve`, async (t) => {
+    const f = fixture(t, () => ({ ...ready, researchHandoff: noChange }));
+    const inode = f.inode();
+    await f.run(command);
+    assert.equal(f.phase(), "roadmap");
+    assert.deepEqual(f.switchContexts, [initial]);
+    assert.equal(f.inode(), inode);
+    assert.equal(f.calls.length, 2);
   });
 }
 
@@ -483,7 +554,8 @@ for (const [command, evidenceBytes, mode] of [
   ["accept", 100, "partial"],
 ] as const) {
   it(`handles ${evidenceBytes} readiness evidence bytes for /task ${command} (${mode})`, async (t) => {
-    const model = { contextWindow: 8192, maxTokens: 1024 };
+    // Padding below sets the boundary; leave room for the prompt before calibrating.
+    const model = { contextWindow: 12_000, maxTokens: 1024 };
     const readyHandoff = { ...ready, researchHandoff: noChange };
     let baseBudget: number | undefined;
     const baseline = fixture(
@@ -1378,18 +1450,88 @@ it("rejects a matching summary that omits a condition from the actual approval",
           originalDiscussion: [{ role: "assistant", body: original }],
           context: initial,
         });
-        return "false";
+        return '{"reject":"incomplete"}';
       },
     },
   );
   await f.run("accept");
+  const notice = f.notices.at(-1) ?? "";
+  assert.match(notice, /Invalid Research handoff.*accepted proposal/);
+  assert.match(notice, /The verifier found a missing or unclear part/);
   assert.match(
-    f.notices.join("\n"),
-    /Invalid Research handoff.*accepted proposal/,
+    notice,
+    /\/task accept — retry approval with your original note/,
   );
+  assert.doesNotMatch(notice, /\/task next — retry the handoff/);
   assert.equal(f.calls.length, 2);
   assert.equal(f.context(), initial);
   assert.equal(f.phase(), "research");
+});
+
+it("keeps a deferred choice in the approved proposal without turning it into a decision", async (t) => {
+  const context = `${initial}\n- Handling insufficient party evidence remains a design question.\n`;
+  const proposal =
+    "Test destination extraction with AllScenarios first. Only if a concrete case has no identifiable destination, choose between skipping the snapshot and marking the destination unknown.";
+  const candidate = { append: proposal };
+  const f = fixture(
+    t,
+    (_input, { systemPrompt }) => {
+      assert.match(
+        systemPrompt,
+        /Preserve the trigger and any explicitly deferred choice/,
+      );
+      return {
+        ...ready,
+        pendingProposal: proposal,
+        researchHandoff: { ...noChange, proposal: candidate },
+      };
+    },
+    {
+      discussion: [{ assistant: proposal }],
+      context,
+      verify(input, systemPrompt) {
+        assert.equal(input.proposal, proposal);
+        assert.deepEqual(input.candidate, candidate);
+        assert.match(systemPrompt, /\/task accept is the approval/);
+        assert.match(
+          systemPrompt,
+          /A compatible refinement of an open design note is not a conflict/,
+        );
+        return "true";
+      },
+    },
+  );
+  await f.run("accept");
+  assert.equal(f.phase(), "roadmap");
+  assert.equal(
+    f.context(),
+    `${context}\n## Research handoff decisions\n\n- ${proposal}\n`,
+  );
+});
+
+it("reports an invalid verifier response without trusting its text or writing context", async (t) => {
+  const proposal = "Use CSV for export.";
+  const f = fixture(
+    t,
+    () => ({
+      ...ready,
+      pendingProposal: proposal,
+      researchHandoff: { ...noChange, proposal: { append: proposal } },
+    }),
+    {
+      discussion: [{ assistant: proposal }],
+      verify() {
+        return '{"reject":"arbitrary diagnostic"}';
+      },
+    },
+  );
+  await f.run("accept");
+  const notice = f.notices.at(-1) ?? "";
+  assert.match(notice, /The verifier returned an invalid response/);
+  assert.doesNotMatch(notice, /arbitrary diagnostic/);
+  assert.equal(f.phase(), "research");
+  assert.equal(f.context(), initial);
+  assert.deepEqual(f.switchContexts, []);
 });
 
 it("cannot substitute an old format for the approved proposal", async (t) => {
@@ -1662,7 +1804,7 @@ it("rejects an unmarked replacement before changing context or switching phase",
         });
         assert.match(
           systemPrompt,
-          /return false unless the append itself explicitly identifies the old decision and states that it is replaced/,
+          /reject as conflict unless the append itself explicitly identifies the old decision and states that it is replaced/,
         );
         return "false";
       },
@@ -1699,7 +1841,7 @@ it("records an explicit supersession once when the clarification only repeats th
       verify(input, systemPrompt) {
         assert.match(
           systemPrompt,
-          /return false unless the append itself explicitly identifies the old decision and states that it is replaced/,
+          /reject as conflict unless the append itself explicitly identifies the old decision and states that it is replaced/,
         );
         assert.deepEqual(
           input,

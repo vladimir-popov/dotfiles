@@ -8,6 +8,7 @@ export type HandoffCandidate =
 
 type HandoffOptions = {
   handoff: unknown;
+  command: "next" | "accept";
   context: string;
   required: { acceptedProposal: string; clarificationNote: string };
   readContext: () => string;
@@ -17,7 +18,9 @@ type HandoffOptions = {
     proposal: string | undefined,
     staged: readonly string[],
     settled: boolean,
-  ) => Promise<boolean | { existing: string } | { staged: string[] }>;
+  ) => Promise<
+    boolean | { existing: string } | { staged: string[] } | { rejected: string }
+  >;
   appendContext: (content: string) => void;
   openRoadmap: () => Promise<unknown>;
 };
@@ -242,11 +245,12 @@ function renderAddition(append: string | CodeAddition): string {
  * Completes a ready Research handoff. Validate additions and exact references against the
  * assessed snapshot, verify decisions and skip entries covered by context or a staged addition.
  * Persist the batch only after all checks pass and before opening Roadmap. A stale snapshot or
- * failed check prevents the switch. A verification rejection reports a short preview of the
- * rejected entry. Reject an append whose heading would not be top-level; a no-op never writes.
+ * failed check prevents the switch. A verification rejection reports a short entry preview,
+ * the available reason, and how to retry. An append requires a top-level heading; a no-op never writes.
  */
 export async function completeResearchHandoff({
   handoff,
+  command,
   context,
   required,
   readContext,
@@ -328,16 +332,22 @@ export async function completeResearchHandoff({
       .replace(/\s+/g, " ")
       .trim();
     const preview = clean.length > 400 ? `${clean.slice(0, 400)}…` : clean;
+    const reason =
+      verdict && "rejected" in verdict
+        ? verdict.rejected
+        : verdict
+          ? "The verifier returned a reference that could not be used to confirm the entry."
+          : "The verifier did not provide a reason.";
     throw new Error(
       [
         `Invalid Research handoff: the proposed text does not verify the ${label}. The phase is unchanged.`,
         `${"existing" in entry ? "Referenced passage" : "Proposed addition"}: ${preview}${"append" in entry && typeof entry.append !== "string" ? " (code not shown)" : ""}`,
-        "No handoff entries were written to context.md. The verifier did not provide a reason.",
+        `No handoff entries were written to context.md. ${reason}`,
         "",
-        "If the decision is already clear in the discussion, retry the same command.",
-        "Otherwise, restate the agreed decision and its conditions in the discussion. If it replaces an earlier decision, say which one.",
-        "",
-        "/task next — retry the handoff after clarifying the decision",
+        command === "accept"
+          ? "/task accept — retry approval with your original note, if any"
+          : "/task next — retry the handoff after clarifying the decision",
+        "If needed, state the agreement and its conditions in the discussion, identify any decision it replaces, then use /task next.",
         "/task help — explain the last failure in context",
       ].join("\n"),
     );

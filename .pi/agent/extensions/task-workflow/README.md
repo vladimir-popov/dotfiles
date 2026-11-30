@@ -406,6 +406,11 @@ and explicit clarifications to `context.md`. It preserves existing text and link
 supporting notes, and skips the write when nothing is missing. If the update cannot be validated or
 saved, the task stays in Research.
 
+If `/task accept` cannot identify what you are agreeing to, it asks a specific question and
+keeps the phase unchanged. Answer in the discussion and use `/task next`, or specify the choice
+with `/task accept [NOTE]`. With no proposal to approve, `/task accept` without a note behaves
+like `/task next`.
+
 Research treats everything after `/task accept` as free-form text, without requiring quotes.
 When the note contains multiline code, use matching Markdown fences with the closing fence on
 its own line. Pi trims whitespace at the start and
