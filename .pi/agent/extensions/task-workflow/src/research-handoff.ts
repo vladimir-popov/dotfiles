@@ -242,8 +242,8 @@ function renderAddition(append: string | CodeAddition): string {
  * Completes a ready Research handoff. Validate additions and exact references against the
  * assessed snapshot, verify decisions and skip entries covered by context or a staged addition.
  * Persist the batch only after all checks pass and before opening Roadmap. A stale snapshot or
- * failed check prevents the switch. Reject an append whose heading would not be top-level;
- * a no-op never invokes the writer.
+ * failed check prevents the switch. A verification rejection reports a short preview of the
+ * rejected entry. Reject an append whose heading would not be top-level; a no-op never writes.
  */
 export async function completeResearchHandoff({
   handoff,
@@ -317,7 +317,30 @@ export async function completeResearchHandoff({
       )
         return;
     }
-    invalidHandoff(`the proposed text does not verify the ${label}`);
+    const text =
+      "existing" in entry
+        ? entry.existing
+        : typeof entry.append === "string"
+          ? entry.append
+          : entry.append.summary;
+    const clean = text
+      .replace(/[\x00-\x1f\x7f-\x9f]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const preview = clean.length > 400 ? `${clean.slice(0, 400)}…` : clean;
+    throw new Error(
+      [
+        `Invalid Research handoff: the proposed text does not verify the ${label}. The phase is unchanged.`,
+        `${"existing" in entry ? "Referenced passage" : "Proposed addition"}: ${preview}${"append" in entry && typeof entry.append !== "string" ? " (code not shown)" : ""}`,
+        "No handoff entries were written to context.md. The verifier did not provide a reason.",
+        "",
+        "If the decision is already clear in the discussion, retry the same command.",
+        "Otherwise, restate the agreed decision and its conditions in the discussion. If it replaces an earlier decision, say which one.",
+        "",
+        "/task next — retry the handoff after clarifying the decision",
+        "/task help — explain the last failure in context",
+      ].join("\n"),
+    );
   };
   for (const entry of settled)
     await verify(entry, "accepted decision", { settled: true });

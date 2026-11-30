@@ -167,6 +167,8 @@ function fixture(
   }[] = [];
   let commitDraft = "Update example value\n\nUse the new value.";
   let failHelpCall = false;
+  let transitionFailure:
+    { stopReason: "error" | "aborted"; errorMessage?: string } | undefined;
   let session = join(temp, "unlinked.jsonl");
   let cancelNextSwitch = false;
   let name: string | undefined;
@@ -518,6 +520,8 @@ function fixture(
           model,
           options,
         });
+        if (transitionFailure && systemPrompt.startsWith("You decide whether"))
+          return { ...transitionFailure, content: [] };
         const text = systemPrompt.startsWith("You decide whether")
           ? JSON.stringify({
               openQuestions: transitionQuestions,
@@ -669,6 +673,9 @@ function fixture(
       uiMode = mode;
     },
     completeArguments: (prefix: string) => completeArguments?.(prefix),
+    setTransitionFailure: (failure: NonNullable<typeof transitionFailure>) => {
+      transitionFailure = failure;
+    },
     setTransition: (
       questions: string[],
       proposal: typeof transitionProposal = "",
@@ -2227,7 +2234,7 @@ it("enters Commit without Git and waits for an explicit command without opening 
 
   assert.match(
     f.messages.at(-1)?.content ?? "",
-    /Git repository not detected.*\/task next.*\/task accept/,
+    /Git repository not detected[^\n]*\n\n- `\/task next` — [^\n]+\n- `\/task accept` — [^\n]+$/,
   );
   assert.deepEqual(f.notices, []);
   assert.deepEqual(f.dispatchedCommands, []);
@@ -2418,6 +2425,37 @@ for (const destination of ["review", "manual-review", "commit"] as const) {
   });
 }
 
+it("explains failed and interrupted transition checks without advancing", async (t) => {
+  const f = fixture(t);
+  await f.open(f.savedPhase("roadmap"));
+  writeFileSync(
+    join(dirname(f.statePath), "config.json"),
+    JSON.stringify({
+      backgroundModels: {
+        transitionCheck: { provider: "fixture", model: "transition" },
+      },
+    }),
+  );
+
+  f.setTransitionFailure({
+    stopReason: "error",
+    errorMessage: "HTTP 429\nRate limit exceeded",
+  });
+  await f.run("next");
+  assert.match(
+    f.notices.at(-1) ?? "",
+    /Background request failed\. The phase is unchanged\.\nCheck: transitionCheck\nModel: fixture\/transition\nDetails: HTTP 429 Rate limit exceeded\n\n\/task next — retry the check$/,
+  );
+
+  f.setTransitionFailure({ stopReason: "aborted" });
+  await f.run('accept "Use CSV"');
+  assert.match(
+    f.notices.at(-1) ?? "",
+    /Background request was interrupted[\s\S]*Details: No error details were returned\.\n\n\/task next +— [^\n]+\n\/task accept \[NOTE\] — retry approval with your original note$/,
+  );
+  assert.equal(f.state().phase, "roadmap");
+});
+
 it("shows unresolved questions as soon as an assistant turn settles", async (t) => {
   const f = fixture(t);
   const roadmap = f.savedPhase("roadmap");
@@ -2430,12 +2468,35 @@ it("shows unresolved questions as soon as an assistant turn settles", async (t) 
 
   assert.match(
     f.notices.at(-1) ?? "",
-    /Resolve these open questions first:\n- Which export format should be used\?/,
+    /Open questions:\n- Which export format should be used\?\n\nAnswer these questions in the discussion before advancing\.$/,
   );
   for (const command of ["next", "accept"]) {
     await f.run(command);
-    assert.match(f.notices.at(-1) ?? "", /Resolve these open questions first:/);
+    assert.match(f.notices.at(-1) ?? "", /Open questions:/);
+    assert.doesNotMatch(f.notices.at(-1) ?? "", /\/task (next|accept)/);
   }
+  assert.equal(f.state().phase, "roadmap");
+});
+
+it("introduces a draft roadmap without reporting a failed transition", async (t) => {
+  const f = fixture(t);
+  await f.open(f.savedPhase("roadmap"));
+  f.setUiMode("tui");
+  f.saveAssistantSummary("I propose starting with export validation.");
+  f.setTransition([], "Start with export validation.");
+
+  await f.settle();
+  assert.match(
+    f.notices.at(-1) ?? "",
+    /^A draft roadmap is ready[^\n]*\nStart with export validation\.\n\n\/task next +— [^\n]+\n\/task accept — approve the roadmap and start preparing the first step$/,
+  );
+  assert.deepEqual(f.dispatchedCommands, []);
+
+  await f.run("next");
+  assert.match(
+    f.notices.at(-1) ?? "",
+    /^The phase is unchanged\.[^\n]*\n[\s\S]*\n\/task next +— [^\n]+\n\/task accept —/,
+  );
   assert.equal(f.state().phase, "roadmap");
 });
 
@@ -2456,7 +2517,7 @@ it("pauses semi-auto implementation for a pending proposal until explicitly acce
   await f.settle();
   assert.match(
     f.notices.at(-1) ?? "",
-    /still needs approval: Keep the current value.*\/task accept/,
+    /^A proposal is ready for discussion:\nKeep the current value\n\n\/task next +— [^\n]+\n\/task accept — approve the proposal and continue$/,
   );
   assert.deepEqual(f.dispatchedCommands, []);
   await f.run("next");
@@ -3171,7 +3232,7 @@ for (const cleanByDeferral of [false, true]) {
         f.notices.at(-1) ?? "",
         blocker === "question"
           ? /Which value is supported\?/
-          : /still needs approval.*\/task accept/,
+          : /still needs approval:\nKeep the current value\n\n\/task next +— [^\n]+\n\/task accept —/,
       );
       assert.deepEqual(
         f.state().reviewDeferredFindings,
@@ -3715,7 +3776,7 @@ it("finishes a saved manual Commit with a legacy symlink hash", async (t) => {
   assert.equal(f.state().phase, "commit");
   assert.match(
     f.notices.at(-1)!,
-    /Clean paths that differ from review: reviewed-link/,
+    /Clean paths that differ from review:\n- reviewed-link/,
   );
   f.writeState({
     ...f.state(),
@@ -3819,9 +3880,9 @@ it("accepts omitted reviewed files only after the reviewed paths are clean", asy
   );
   assert.match(
     f.notices.at(-1)!,
-    /Clean paths that differ from review: omitted\.ts/,
+    /Clean paths that differ from review:\n- omitted\.ts/,
   );
-  assert.doesNotMatch(f.notices.at(-1)!, /Use \/task accept/);
+  assert.doesNotMatch(f.notices.at(-1)!, /\/task (next|accept)/);
 
   git("commit", "-qm", "Commit without the omitted file");
   git("mv", "example.ts", "renamed.ts");
@@ -3839,11 +3900,7 @@ it("accepts omitted reviewed files only after the reviewed paths are clean", asy
   assert.equal(f.state().phase, "commit");
   assert.match(
     f.notices.at(-1)!,
-    /Clean paths that differ from review: omitted\.ts/,
-  );
-  assert.match(
-    f.notices.at(-1)!,
-    /Use \/task accept to keep the current result/,
+    /Clean paths that differ from review:\n- omitted\.ts\n\n\/task next +— [^\n]+\n\/task accept — [^\n]+$/,
   );
   const artifacts = dirname(f.contextPath);
   const diff = join(artifacts, "implementation-1.diff");
@@ -3909,7 +3966,7 @@ it("rejects a committed symlink in place of a newly reviewed regular file", asyn
   assert.equal(f.state().phase, "commit", f.notices.join("\n"));
   assert.match(
     f.notices.at(-1)!,
-    /Clean paths that differ from review: reviewed\.ts/,
+    /Clean paths that differ from review:\n- reviewed\.ts/,
   );
   const artifacts = readdirSync(dirname(f.contextPath));
   assert.ok(
@@ -3955,7 +4012,7 @@ it("rejects a committed gitlink in place of a reviewed deletion", async (t) => {
   assert.equal(f.state().phase, "commit", f.notices.join("\n"));
   assert.match(
     f.notices.at(-1)!,
-    /Clean paths that differ from review: example\.ts/,
+    /Clean paths that differ from review:\n- example\.ts/,
   );
   assert.ok(readdirSync(artifacts).includes(report));
   assert.match(readFileSync(diff, "utf8"), /^deleted file mode /m);

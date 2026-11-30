@@ -2136,11 +2136,33 @@ An open question is a material uncertainty that still needs user input after app
     };
     const parseAssessment = (
       response: Awaited<ReturnType<typeof ctx.modelRegistry.complete>>,
+      requestModel = model,
+      requestOperation: BackgroundModelOperation = operation,
     ) => {
-      if (response.stopReason === "error" || response.stopReason === "aborted")
+      if (
+        response.stopReason === "error" ||
+        response.stopReason === "aborted"
+      ) {
+        const outcome =
+          response.stopReason === "aborted" ? "was interrupted" : "failed";
+        const detail = stripTerminalSequences(response.errorMessage ?? "")
+          .replace(/\s+/g, " ")
+          .replace(/[\x00-\x1f\x7f-\x9f]/g, "")
+          .trim();
         throw new Error(
-          "Could not check whether the task is ready to advance. The phase is unchanged.",
+          [
+            `Background request ${outcome}.${operation === "transitionCheck" ? " The phase is unchanged." : ""}`,
+            `Check: ${requestOperation}`,
+            `Model: ${requestModel.provider}/${requestModel.id}`,
+            `Details: ${detail ? truncateToWidth(detail, 500) : "No error details were returned."}`,
+            "",
+            ...(command === "accept"
+              ? ["/task next   — check readiness without approving a proposal"]
+              : []),
+            `/task ${command}${note ? " [NOTE]" : ""} — ${command === "accept" ? "retry approval" : "retry the check"}${note ? " with your original note" : ""}`,
+          ].join("\n"),
         );
+      }
       const answer = response.content
         .filter((part) => part.type === "text")
         .map((part) => part.text)
@@ -2270,7 +2292,11 @@ An open question is a material uncertainty that still needs user input after app
           ...backgroundThinkingOptions(config, "decisionExtraction"),
         } as never,
       );
-      researchHandoff = parseAssessment(extraction).result.researchHandoff;
+      researchHandoff = parseAssessment(
+        extraction,
+        decisionModel,
+        "decisionExtraction",
+      ).result.researchHandoff;
       if (
         !isRecordValue(researchHandoff) ||
         !Array.isArray(researchHandoff.decisions)
@@ -2326,9 +2352,22 @@ async function showContextualHelp(ctx: ExtensionContext): Promise<void> {
   const language = config.help_language ?? "en";
   const model = backgroundModel(ctx, config, "help");
   if (!model) throw new Error("Select a model before using /task help.");
-  const excerpt = buildHelpContext(
-    ctx.sessionManager.getBranch() as unknown as HelpSessionEntry[],
+  const branch =
+    ctx.sessionManager.getBranch() as unknown as HelpSessionEntry[];
+  const excerpt = buildHelpContext(branch);
+  const lastDiscussion = branch.findLastIndex(
+    (entry) =>
+      entry.type === "message" &&
+      (entry.message?.role === "user" || entry.message?.role === "assistant"),
   );
+  const lastFailure = branch
+    .slice(lastDiscussion + 1)
+    .findLast(
+      (entry) =>
+        entry.type === "custom_message" &&
+        entry.customType === "task-workflow-transition-error",
+    )?.content;
+  const failure = typeof lastFailure === "string" ? lastFailure : "";
   let stepContext = "";
   if (state.currentStep > 0 && existsSync(roadmapPath(state))) {
     const roadmap = readFileSync(roadmapPath(state), "utf8");
@@ -2343,11 +2382,11 @@ async function showContextualHelp(ctx: ExtensionContext): Promise<void> {
   const result = await ctx.modelRegistry.complete(
     model,
     {
-      systemPrompt: `Explain the user's current task-workflow stopping point and exactly what input or decision they need next. Use authoritative workflow facts as truth and conversation only as context. Mention relevant warnings or errors found in the conversation. If no user input is needed, reassure lightly and humorously that /task next is next. Reply in ${language === "ru" ? "Russian" : "English"}. Be concise and concrete.`,
+      systemPrompt: `Explain the user's current task-workflow stopping point and exactly what input or decision they need next. Use authoritative workflow facts as truth and conversation only as context. If a recent transition error is supplied, explain what it means and how to recover without guessing an unreported cause. Otherwise, mention relevant warnings or errors found in the conversation. Reassure lightly and humorously that /task next is next only if there is no reported blocker and no user input is needed. Reply in ${language === "ru" ? "Russian" : "English"}. Be concise and concrete.`,
       messages: [
         {
           role: "user",
-          content: `Authoritative workflow facts:\n${facts}\n\nRecent session conversation:\n${excerpt}`,
+          content: `Authoritative workflow facts:\n${facts}${failure ? `\n\nRecent transition error:\n${failure}` : ""}\n\nRecent session conversation:\n${excerpt}`,
           timestamp: Date.now(),
         },
       ],
@@ -2367,7 +2406,18 @@ async function showContextualHelp(ctx: ExtensionContext): Promise<void> {
     .trim();
   if (!explanation)
     throw new Error("Task help generation returned no explanation.");
-  await showArtifact(ctx, "Task help", explanation);
+  const failureHeading =
+    language === "ru" ? "Последняя ошибка перехода" : "Last transition error";
+  await showArtifact(
+    ctx,
+    "Task help",
+    failure
+      ? `## ${failureHeading}\n\n${failure
+          .split("\n")
+          .map((line) => `    ${line}`)
+          .join("\n")}\n\n${explanation}`
+      : explanation,
+  );
 }
 
 async function showArtifact(
@@ -3593,25 +3643,49 @@ async function transitionNeedsInput(
     researchContext,
     "openQuestionsCheck",
   );
-  return !transitionIsReady(ctx, "next", assessment);
+  return !transitionIsReady(ctx, "next", assessment, state.phase);
 }
 
 function transitionIsReady(
   ctx: ExtensionContext,
   command: "next" | "accept",
   assessment: TransitionAssessment,
+  afterTurnInPhase?: Phase,
 ): boolean {
+  const automatic = afterTurnInPhase !== undefined;
+  const level = automatic ? "info" : "warning";
   if (assessment.openQuestions.length) {
     ctx.ui.notify(
-      `The phase is unchanged. Resolve these open questions first:\n${assessment.openQuestions.map((question) => `- ${question}`).join("\n")}`,
-      "warning",
+      [
+        automatic
+          ? "Open questions:"
+          : "The phase is unchanged. Open questions:",
+        ...assessment.openQuestions.map((question) => `- ${question}`),
+        "",
+        "Answer these questions in the discussion before advancing.",
+      ].join("\n"),
+      level,
     );
     return false;
   }
   if (command === "next" && assessment.pendingProposal.trim()) {
+    const roadmapDraft = afterTurnInPhase === "roadmap";
+    const heading = roadmapDraft
+      ? "A draft roadmap is ready. You can discuss and refine it:"
+      : automatic
+        ? "A proposal is ready for discussion:"
+        : "The phase is unchanged. A proposal still needs approval:";
     ctx.ui.notify(
-      `⚠️ The phase is unchanged. A proposal still needs approval: ${assessment.pendingProposal}. Use /task accept if you agree.`,
-      "warning",
+      [
+        heading,
+        assessment.pendingProposal.trim(),
+        "",
+        "/task next   — check readiness after agreeing in the discussion",
+        roadmapDraft
+          ? "/task accept — approve the roadmap and start preparing the first step"
+          : "/task accept — approve the proposal and continue",
+      ].join("\n"),
+      level,
     );
     return false;
   }
@@ -4184,7 +4258,12 @@ async function prepareCommitPhase(
   let commitPendingHashes: Record<string, string | null> | undefined;
   if (!hasGitRepository(state.projectRoot)) {
     await sendResult(
-      `Git repository not detected. The commit phase remains open. Run /task next to retry Git detection and commit-message generation; if Git is still unavailable, the phase remains open. Run /task accept to skip this commit and continue. The step will be recorded as intentionally skipped.`,
+      [
+        "Git repository not detected. The commit phase remains open.",
+        "",
+        "- `/task next` — check again for a Git repository",
+        "- `/task accept` — skip the commit and continue",
+      ].join("\n"),
     );
     setPhaseWidget(appVersion, ctx, state, true);
     return;
@@ -4366,11 +4445,14 @@ async function finishCommitPhase(
         );
       if (mismatched.length) {
         problems.push(
-          `Clean paths that differ from review: ${mismatched.join(", ")}.`,
+          "Clean paths that differ from review:",
+          ...mismatched.map((file) => `- ${file}`),
         );
         if (!stillChanged.length)
           problems.push(
-            "Use /task accept to keep the current result and continue, or commit the reviewed versions and use /task next.",
+            "",
+            "/task next   — verify again after committing the reviewed versions",
+            "/task accept — accept the current versions and continue",
           );
       }
       throw new Error(problems.join("\n"));
@@ -5909,7 +5991,7 @@ export default function taskExtension(
       return filtered.length ? filtered : null;
     },
     handler: async (rawArgs, ctx) => {
-      let transitionStatus = false;
+      let transitionCommand: "next" | "accept" | undefined;
       let sessionReplaced = false;
       try {
         // Research approval notes are free-form text, not task-ID arguments.
@@ -6734,7 +6816,7 @@ export default function taskExtension(
         }
         const state = acceptState ?? requireTask(ctx);
         if (command === "next" || command === "accept") {
-          transitionStatus = true;
+          transitionCommand = command;
           ctx.ui.setStatus(
             "task-transition",
             "Transitioning to the next task phase…",
@@ -6878,12 +6960,26 @@ export default function taskExtension(
         }
         throw new Error(`Unknown subcommand: ${command}. Use /task help.`);
       } catch (error) {
-        ctx.ui.notify(
-          error instanceof Error ? error.message : String(error),
-          "error",
-        );
+        const message = error instanceof Error ? error.message : String(error);
+        if (transitionCommand && !sessionReplaced) {
+          try {
+            // Provider diagnostics can include sensitive data; keep them out of session history.
+            const summary = message.replace(
+              /^Details: .*$/m,
+              "Details: see the original notification.",
+            );
+            ctx.sessionManager.appendCustomMessageEntry(
+              "task-workflow-transition-error",
+              `/task ${transitionCommand}: ${summary.slice(0, 2000)}`,
+              false,
+            );
+          } catch {
+            // Failure to save help context must not hide the original error.
+          }
+        }
+        ctx.ui.notify(message, "error");
       } finally {
-        if (transitionStatus && !sessionReplaced)
+        if (transitionCommand && !sessionReplaced)
           ctx.ui.setStatus("task-transition", undefined);
       }
     },

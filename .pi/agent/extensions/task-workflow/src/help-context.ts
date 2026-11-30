@@ -16,7 +16,8 @@ type FormattedEntry = {
   pinned: boolean;
 };
 
-const HIDDEN_KICKOFFS = new Set([
+const EXCLUDED_NOTICES = new Set([
+  "task-workflow-transition-error", // Passed separately as structured help context.
   "task-workflow-kickoff",
   "task-workflow-repair",
   "task-workflow-stale-review",
@@ -45,7 +46,7 @@ function textContent(value: unknown): string {
 
 function formatEntry(entry: HelpSessionEntry): FormattedEntry | undefined {
   if (entry.type === "custom_message") {
-    if (HIDDEN_KICKOFFS.has(entry.customType ?? "")) return undefined;
+    if (EXCLUDED_NOTICES.has(entry.customType ?? "")) return undefined;
     const text = textContent(entry.content);
     return {
       role: "workflow notice",

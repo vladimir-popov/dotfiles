@@ -81,6 +81,10 @@ function fixture(
   const contextPath = join(task, "context", "context.md");
   const session = join(task, "research.jsonl");
   mkdirSync(join(task, "context"), { recursive: true });
+  writeFileSync(
+    join(task, "config.json"),
+    JSON.stringify({ backgroundModels: { help: null }, help_language: "en" }),
+  );
   writeFileSync(contextPath, context);
   writeFileSync(
     statePath,
@@ -97,6 +101,9 @@ function fixture(
   );
   const notices: string[] = [];
   const calls: string[] = [];
+  const helpInputs: string[] = [];
+  const savedNotices: { type: string; customType: string; content: string }[] =
+    [];
   const switchContexts: string[] = [];
   let assessedWindows: DiscussionWindows | undefined;
   let handler: Command["handler"] | undefined;
@@ -146,7 +153,16 @@ function fixture(
                       : "Start Research.",
                 },
         ),
+        ...savedNotices,
       ],
+      appendCustomMessageEntry(
+        customType: string,
+        content: string,
+        display: boolean,
+      ) {
+        assert.equal(display, false);
+        savedNotices.push({ type: "custom_message", customType, content });
+      },
     },
     modelRegistry: {
       async complete(
@@ -155,12 +171,27 @@ function fixture(
           messages,
           systemPrompt,
         }: {
-          messages: { content: { text: string }[] }[];
+          messages: { content: string | { text: string }[] }[];
           systemPrompt: string;
         },
         options: { maxTokens?: number },
       ) {
-        const input = messages[0].content[0].text;
+        const content = messages[0].content;
+        const input = typeof content === "string" ? content : content[0].text;
+        if (
+          systemPrompt.startsWith("Explain the user's current task-workflow")
+        ) {
+          helpInputs.push(input);
+          return {
+            stopReason: "stop",
+            content: [
+              {
+                type: "text",
+                text: "Check whether the proposed handoff missed a condition.",
+              },
+            ],
+          };
+        }
         calls.push(input);
         const isVerifier = systemPrompt.startsWith(
           "Verify a Research handoff entry.",
@@ -211,6 +242,7 @@ function fixture(
     },
     calls,
     switchContexts,
+    helpInputs,
     notices,
     phase: () => JSON.parse(readFileSync(statePath, "utf8")).phase,
     context: () => readFileSync(contextPath, "utf8"),
@@ -1432,13 +1464,40 @@ it("rejects a settled addition that broadens the agreement before a Research res
   const inode = f.inode();
   await f.run("next");
   assert.match(
-    f.notices.join("\n"),
+    f.notices.at(-1) ?? "",
     /Invalid Research handoff.*accepted decision/,
+  );
+  assert.match(
+    f.notices.at(-1) ?? "",
+    /Proposed addition: Use CSV for exports\./,
+  );
+  assert.match(
+    f.notices.at(-1) ?? "",
+    /No handoff entries were written to context\.md/,
+  );
+  assert.match(
+    f.notices.at(-1) ?? "",
+    /\/task next — retry the handoff after clarifying/,
   );
   assert.equal(f.calls.length, 2);
   assert.equal(f.phase(), "research");
   assert.equal(f.context(), initial);
   assert.equal(f.inode(), inode);
+
+  await f.run("help");
+  assert.match(
+    f.helpInputs.at(-1) ?? "",
+    /Recent transition error:\n\/task next: Invalid Research handoff/,
+    f.notices.at(-1),
+  );
+  assert.match(
+    f.notices.at(-1) ?? "",
+    /Last transition error[\s\S]*Proposed addition: Use CSV for exports\./,
+  );
+  assert.match(
+    f.notices.at(-1) ?? "",
+    /Check whether the proposed handoff missed a condition\./,
+  );
 });
 
 for (const matchesAgreement of [false, true]) {
