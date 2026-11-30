@@ -15,18 +15,25 @@ A [Pi](https://pi.dev/) extension for LLM-assisted coding tasks with phase-speci
 - Added per-operation background models with optional thinking levels for transition checks,
   open-question checks, Research decision extraction, commit-message drafting, and contextual
   help. Omitting the provider uses the current session model's provider.
-- Made `/task help` explain where the active task stopped and what input is needed, in English
-  or Russian. Use `/task about` for the static command reference.
-- Added notifications for open questions and pending proposals after assistant turns. Use
-  `/task next` or `/task accept` to act instead of choosing in a dialog. At an automated-review
-  checkpoint, the chooser still lets you inspect findings, continue repair, revisit the design,
-  or defer a named nonblocking finding. Dismiss it to stay paused or reopen it with `/task next`.
-- Manual Review now lists the changed files. If Git is unavailable when Commit opens, use
-  `/task next` to retry or `/task accept` to skip. Review evidence is preserved until you continue.
+- Added contextual `/task help` in English and Russian. It explains what is blocking progress
+  and shows recent transition errors separately. Use `/task about` for the command reference.
+- Added notifications for open questions, pending proposals, and draft roadmaps after assistant
+  turns. Messages list available commands on separate lines, with `/task next` before
+  `/task accept` when both are offered. Open questions still block advancement.
+- When repeated automated review and repair rounds reach the configured limit, the checkpoint
+  chooser lets you inspect findings, return to repair, revisit the design, or defer a named
+  nonblocking finding. Dismiss it to stay paused or reopen it with `/task next`.
+- Made failed background checks report the operation, model, and available error details.
+  When a Research handoff entry fails verification, the message previews the rejected entry
+  and explains how to retry without losing the current phase or changing `context.md`.
+- Manual Review now lists changed files. In Commit, `/task next` retries Git detection or
+  verifies the reviewed versions; `/task accept` skips the commit if Git is unavailable or
+  accepts differences if the reviewed paths are clean. Review evidence is kept until the
+  step advances.
 - Added task directory sizes to terminal lists and status, in-place deletion confirmation,
   and renaming for current local tasks without losing progress, sessions, or artifacts.
   Status now shows effective configuration as syntax-highlighted JSON.
-- Remove leftover baseline snapshots when the task completes, while keeping saved sessions
+- Removed leftover baseline snapshots when the task completes, while keeping saved sessions
   and durable artifacts.
 
 ### 2.11.0
