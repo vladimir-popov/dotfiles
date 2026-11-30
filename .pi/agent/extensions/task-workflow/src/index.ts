@@ -2836,7 +2836,9 @@ function phaseHint(state: TaskState): string {
       ? "Review paused; use /task next in interactive Pi to check or reopen it."
       : state.reviewPending
         ? "Review is pending; use /task resume or save the review before /task next."
-        : "Discuss findings; when ready, use /task next.";
+        : state.reviewDiscussionPaused
+          ? "Review discussion paused auto-advance; use /task next or /task accept when ready."
+          : "Discuss findings; when ready, use /task next.";
   if (state.phase === "manual-review")
     return "Discuss manual-review findings; /task next advances when settled, /task accept approves a proposal.";
   if (state.phase === "commit")
@@ -3488,6 +3490,7 @@ async function beginReview(
     );
     const updates: Partial<TaskState> = {
       reviewRound: (state.reviewRound ?? -1) + 1,
+      reviewDiscussionPaused: undefined,
       reviewApprovals: undefined,
       reviewPending: true,
       reviewSnapshot: basename(snapshot),
@@ -3658,6 +3661,23 @@ async function reviewedDiffChanged(
   return current.diff.trimEnd() !== reviewed.trimEnd();
 }
 
+function pauseReviewDiscussion(
+  appVersion: string,
+  ctx: ExtensionContext,
+  state: TaskState,
+): void {
+  if (
+    state.phase !== "review" ||
+    state.reviewPaused ||
+    state.reviewDiscussionPaused ||
+    effectiveSetting(state, "mode") !== "semi-auto"
+  )
+    return;
+  state.reviewDiscussionPaused = true;
+  saveState(state);
+  setPhaseWidget(appVersion, ctx, state, true);
+}
+
 async function transitionNeedsInput(
   ctx: ExtensionContext,
   state: TaskState,
@@ -3820,7 +3840,10 @@ async function advanceReview(
     }
   }
   const assessment = await assessTransition(ctx, state, command, note);
-  if (!transitionIsReady(ctx, command, assessment)) return false;
+  if (!transitionIsReady(ctx, command, assessment)) {
+    pauseReviewDiscussion(appVersion, ctx, state);
+    return false;
+  }
   if (pausedReview) {
     const outcome = await verifyCheckpoint(ctx, pausedReview);
     if ("switched" in outcome) return outcome.switched;
@@ -3869,6 +3892,7 @@ async function completeReviewedStep(
     awaitingReview: undefined,
     reviewPending: undefined,
     reviewPaused: undefined,
+    reviewDiscussionPaused: undefined,
     reviewApprovals: undefined,
     interruptedSession: undefined,
     commitPendingFiles: undefined,
@@ -3925,6 +3949,7 @@ function returnForAutomatedRepair(
     undefined,
     {
       reviewPaused: undefined,
+      reviewDiscussionPaused: undefined,
       reviewRepairReturns: (state.reviewRepairReturns ?? 0) + 1,
     },
   );
@@ -4162,6 +4187,7 @@ async function chooseReviewCheckpoint(
           undefined,
           {
             reviewPaused: undefined,
+            reviewDiscussionPaused: undefined,
             reviewNeedsFull: true,
             reviewRepairReturns: 0,
           },
@@ -4388,6 +4414,7 @@ async function advanceSemiAutomatically(
     state.phase === "implement" ||
     (state.phase === "review" &&
       !state.reviewPaused &&
+      !state.reviewDiscussionPaused &&
       !state.reviewPending &&
       existsSync(reviewPath(state, state.currentStep))) ||
     (state.phase === "commit" &&
@@ -4558,6 +4585,7 @@ async function finishCommitPhase(
   delete state.reviewFocused;
   delete state.reviewRepairReturns;
   delete state.reviewPaused;
+  delete state.reviewDiscussionPaused;
   delete state.reviewDeferredFindings;
   delete state.reviewApprovals;
   delete state.reviewNeedsFull;

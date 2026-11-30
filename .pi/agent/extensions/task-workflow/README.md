@@ -602,6 +602,11 @@ acceptance checks. Carry forward unresolved findings. A new unrelated finding mu
 concrete, and reproducible. The full `implementation-N.diff` remains available. A revised design
 or missing prior evidence requires a full review instead.
 
+In `semi-auto`, a ready review still advances automatically. If the transition check finds an
+open question or a proposal awaiting approval, the current review stays paused for discussion,
+even after later replies or a session reopen. Use `/task next` when the discussion is settled or
+`/task accept` to approve a proposal. This pause is separate from the repair-limit checkpoint.
+
 **Checkpoint.** `reviewCyclesBeforePause` defaults to `2`. After two returns for automated-review
 findings, the next report with open findings pauses before a third return. Set it to `0` to pause
 before the first automatic return. Interactive Pi opens a chooser when the review first pauses,

@@ -56,6 +56,8 @@ export type TaskState = {
   reviewRepairReturns?: number;
   /** A saved checkpoint; exit only through an explicit action or a verified clean review. */
   reviewPaused?: boolean;
+  /** Review discussion blocks automatic advancement until an explicit transition succeeds. */
+  reviewDiscussionPaused?: boolean;
   /** Explicit /task accept decisions for the current review round, separate from report text. */
   reviewApprovals?: string[];
   /** Exact finding headings the user explicitly deferred on this step. */

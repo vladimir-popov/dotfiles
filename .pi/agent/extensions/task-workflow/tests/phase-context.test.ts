@@ -68,6 +68,7 @@ type State = {
   reviewSnapshot?: string;
   reviewFocused?: boolean;
   reviewPaused?: boolean;
+  reviewDiscussionPaused?: boolean;
   reviewRepairReturns?: number;
   reviewApprovals?: string[];
   reviewDeferredFindings?: string[];
@@ -2527,6 +2528,55 @@ it("pauses semi-auto implementation for a pending proposal until explicitly acce
   await f.run("accept");
   assert.equal(f.state().phase, "review", f.notices.join("\n"));
 });
+
+for (const command of ["next", "accept"] as const) {
+  it(`keeps semi-auto Review in discussion until explicit /task ${command}`, async (t) => {
+    const f = fixture(t);
+    await f.open(f.savedPhase("prepare"));
+    writeFileSync(
+      join(dirname(f.statePath), "config.json"),
+      JSON.stringify({ mode: "semi-auto" }),
+    );
+    await f.run("next");
+    writeFileSync(f.source, "export const value = 2;\n");
+    await f.run("next");
+    assert.equal(f.state().phase, "review");
+    f.setUiMode("tui");
+    await f.editArtifact({
+      artifact: "review",
+      operation: "create",
+      content:
+        "### [Important] First\nStatus: open\n\n### [Minor] Second\nStatus: open\n",
+    });
+    const review = f.switches.at(-1)!;
+    f.saveAssistantSummary("Both findings remain open pending agreement.");
+    f.setTransition([], "Fix both findings.");
+    await f.settle();
+    assert.deepEqual(f.dispatchedCommands, ["/task next"]);
+    assert.equal(f.state().phase, "review");
+    assert.equal(f.state().reviewDiscussionPaused, true);
+    assert.equal(f.state().reviewPaused, undefined);
+    assert.match(f.notices.at(-1) ?? "", /still needs approval/);
+
+    await f.open(review);
+    f.saveAssistantSummary(
+      "Here is a more detailed explanation of each finding.",
+    );
+    f.setTransition([]);
+    await f.settle();
+    assert.deepEqual(f.dispatchedCommands, ["/task next"]);
+    assert.equal(f.state().phase, "review");
+    assert.equal(f.state().reviewDiscussionPaused, true);
+    assert.equal(f.state().reviewRepairReturns ?? 0, 0);
+    assert.equal(f.switches.at(-1), review);
+
+    if (command === "accept") f.setTransition([], "Fix both findings.");
+    await f.run(command);
+    assert.equal(f.state().phase, "implement", f.notices.join("\n"));
+    assert.equal(f.state().reviewDiscussionPaused, undefined);
+    assert.equal(f.state().reviewRepairReturns, 1);
+  });
+}
 
 it("routes background Research checks and handoff requests independently", async (t) => {
   const f = fixture(t);
