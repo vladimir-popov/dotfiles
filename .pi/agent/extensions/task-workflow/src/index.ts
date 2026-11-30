@@ -3568,66 +3568,7 @@ async function reviewedDiffChanged(
   return current.diff.trimEnd() !== reviewed.trimEnd();
 }
 
-async function chooseWorkflowAction(
-  ctx: ExtensionContext,
-  title: string,
-  description: string,
-  choices: string[],
-): Promise<string | undefined> {
-  if (!ctx.hasUI) return undefined;
-  if (ctx.mode === "tui")
-    return taskListDeleteDialog(
-      ctx,
-      title,
-      description,
-      choices,
-      "horizontal",
-      choices.map((choice) =>
-        choice === "Retry"
-          ? "(/task next)"
-          : choice === "Accept proposal" || choice === "Skip commit"
-            ? "(/task accept)"
-            : "",
-      ),
-    );
-  return ctx.ui.select(`${title}\n\n${description}`, choices);
-}
-
-async function confirmSkipCommit(
-  ctx: ExtensionContext,
-  step: number,
-): Promise<boolean> {
-  const choice = await chooseWorkflowAction(
-    ctx,
-    `Commit — step ${step}`,
-    "This project has no Git repository. Run git init in the project, then use /task next to retry.",
-    ["Retry", "Skip commit"],
-  );
-  return choice === "Skip commit";
-}
-
-async function resolvePendingProposal(
-  ctx: ExtensionContext,
-  command: "next" | "accept",
-  assessment: TransitionAssessment,
-): Promise<"next" | "accept" | undefined> {
-  if (
-    command !== "next" ||
-    assessment.openQuestions.length ||
-    !assessment.pendingProposal.trim()
-  )
-    return command;
-  const choice = await chooseWorkflowAction(
-    ctx,
-    "Proposal needs your approval",
-    `${assessment.pendingProposal}\n\nContinue discussing, or accept this proposal to advance?`,
-    ["Continue discussion", "Accept proposal"],
-  );
-  return choice === "Accept proposal" ? "accept" : undefined;
-}
-
-async function promptForTransitionInput(
-  pi: ExtensionAPI,
+async function transitionNeedsInput(
   ctx: ExtensionContext,
   state: TaskState,
 ): Promise<boolean> {
@@ -3639,13 +3580,8 @@ async function promptForTransitionInput(
   )
     return false;
 
-  if (state.phase === "commit" && !hasGitRepository(state.projectRoot)) {
-    if (await confirmSkipCommit(ctx, state.currentStep))
-      await pi.sendUserMessage("/task accept", {
-        expandPromptTemplates: true,
-      });
+  if (state.phase === "commit" && !hasGitRepository(state.projectRoot))
     return true;
-  }
 
   const researchContext =
     state.phase === "research" ? readResearchContext(state) : undefined;
@@ -3657,47 +3593,19 @@ async function promptForTransitionInput(
     researchContext,
     "openQuestionsCheck",
   );
-  if (assessment.openQuestions.length) {
-    await chooseWorkflowAction(
-      ctx,
-      `Input needed — ${state.phase}`,
-      `Resolve these questions in the discussion before advancing:\n${assessment.openQuestions.map((question) => `- ${question}`).join("\n")}`,
-      ["Continue discussion"],
-    );
-    return true;
-  }
-  if (assessment.pendingProposal.trim()) {
-    const command = await resolvePendingProposal(ctx, "next", assessment);
-    if (command === "accept")
-      await pi.sendUserMessage("/task accept", {
-        expandPromptTemplates: true,
-      });
-    return true;
-  }
-  return false;
+  return !transitionIsReady(ctx, "next", assessment);
 }
 
-async function transitionIsReady(
+function transitionIsReady(
   ctx: ExtensionContext,
   command: "next" | "accept",
   assessment: TransitionAssessment,
-): Promise<boolean> {
+): boolean {
   if (assessment.openQuestions.length) {
-    if (ctx.hasUI) {
-      await chooseWorkflowAction(
-        ctx,
-        "Input needed before advancing",
-        `Resolve these questions in the discussion before advancing:\n${assessment.openQuestions.map((question) => `- ${question}`).join("\n")}`,
-        ["Continue discussion"],
-      );
-    } else {
-      ctx.ui.notify(
-        "The phase is unchanged. Resolve these open questions first:",
-        "warning",
-      );
-      for (const question of assessment.openQuestions)
-        ctx.ui.notify(`❔ ${question}`, "info");
-    }
+    ctx.ui.notify(
+      `The phase is unchanged. Resolve these open questions first:\n${assessment.openQuestions.map((question) => `- ${question}`).join("\n")}`,
+      "warning",
+    );
     return false;
   }
   if (command === "next" && assessment.pendingProposal.trim()) {
@@ -3775,20 +3683,8 @@ async function advanceReview(
       if (!pausedReview) return false;
     }
   }
-  let transitionCommand = command;
-  let assessment = await assessTransition(ctx, state, transitionCommand, note);
-  transitionCommand =
-    (await resolvePendingProposal(ctx, transitionCommand, assessment)) ??
-    undefined;
-  if (!transitionCommand) {
-    if (command === "next" && assessment.pendingProposal.trim() && !ctx.hasUI)
-      await transitionIsReady(ctx, command, assessment);
-    return false;
-  }
-  if (transitionCommand !== command)
-    assessment = await assessTransition(ctx, state, transitionCommand, note);
-  if (!(await transitionIsReady(ctx, transitionCommand, assessment)))
-    return false;
+  const assessment = await assessTransition(ctx, state, command, note);
+  if (!transitionIsReady(ctx, command, assessment)) return false;
   if (pausedReview) {
     const outcome = await verifyCheckpoint(ctx, pausedReview);
     if ("switched" in outcome) return outcome.switched;
@@ -3796,7 +3692,7 @@ async function advanceReview(
   } else if (await reviewedDiffChanged(state, step)) {
     return recoverStaleReview(ctx, state, step);
   }
-  const approval = transitionApproval(transitionCommand, assessment, note);
+  const approval = transitionApproval(command, assessment, note);
   if (approval && !state.reviewApprovals?.includes(approval)) {
     state.reviewApprovals = [...(state.reviewApprovals ?? []), approval];
     writeArtifact(
@@ -4235,23 +4131,12 @@ function beginCommitPhase(
     `Review accepted for step ${step}. This is the separate commit phase. The commit result will appear here; use /task next to generate or retry it if needed.`,
     async (fresh) => {
       try {
-        const outcome = await prepareCommitPhase(
-          appVersion,
-          fresh,
-          state,
-          (content) =>
-            fresh.sendMessage(
-              { customType: "task-commit", content, display: true },
-              { triggerTurn: false },
-            ),
+        await prepareCommitPhase(appVersion, fresh, state, (content) =>
+          fresh.sendMessage(
+            { customType: "task-commit", content, display: true },
+            { triggerTurn: false },
+          ),
         );
-        if (outcome === "no-git") {
-          if (await confirmSkipCommit(fresh, step))
-            await fresh.sendUserMessage("/task accept", {
-              expandPromptTemplates: true,
-            });
-          return;
-        }
         if (
           effectiveSetting(state, "mode") === "semi-auto" &&
           effectiveSetting(state, "autoCommit") &&
@@ -4291,7 +4176,7 @@ async function prepareCommitPhase(
   ctx: ExtensionCommandContext,
   state: TaskState,
   sendResult: (content: string) => Promise<void> | void,
-): Promise<"no-git" | void> {
+): Promise<void> {
   if (state.phase !== "commit" || state.commitReady) return;
   const n = state.currentStep;
   let result: string;
@@ -4302,7 +4187,7 @@ async function prepareCommitPhase(
       `Git repository not detected. The commit phase remains open. Run /task next to retry Git detection and commit-message generation; if Git is still unavailable, the phase remains open. Run /task accept to skip this commit and continue. The step will be recorded as intentionally skipped.`,
     );
     setPhaseWidget(appVersion, ctx, state, true);
-    return "no-git";
+    return;
   } else if (!state.pendingFiles?.length) {
     result =
       "No code changes were produced, so there is no commit message to propose.";
@@ -4470,27 +4355,6 @@ async function finishCommitPhase(
           state.commitPendingHashes?.[file],
         ),
     );
-    if (
-      mismatched.length &&
-      !stillChanged.length &&
-      !acceptReviewDifferences &&
-      ctx.hasUI
-    ) {
-      const choice = await chooseWorkflowAction(
-        ctx,
-        `Commit — step ${n}`,
-        `Some files differ from the reviewed version:\n${mismatched.map((file) => `- ${file}`).join("\n")}`,
-        ["Commit the reviewed version", "Accept current files"],
-      );
-      if (choice === "Accept current files") acceptReviewDifferences = true;
-      else {
-        ctx.ui.notify(
-          "Commit is still paused. Restore the reviewed versions and run /task next, or accept the current files.",
-          "info",
-        );
-        return false;
-      }
-    }
     if (
       stillChanged.length ||
       (mismatched.length && !acceptReviewDifferences)
@@ -4748,7 +4612,6 @@ async function taskListDeleteDialog(
   description: string,
   choices: string[],
   layout: "vertical" | "horizontal" = "vertical",
-  commands: string[] = [],
 ): Promise<string | undefined> {
   return ctx.ui.custom<string | undefined>(
     (tui, theme, keybindings, done) => {
@@ -4788,27 +4651,11 @@ async function taskListDeleteDialog(
               return choiceStyle(index)?.(label) ?? label;
             });
             const buttonLine = labels.join("   ");
-            const commandLine = choices
-              .map((_, index) => commands[index] ?? "")
-              .join("   ");
             const padding = Math.max(
               0,
               Math.floor((inner - visibleWidth(buttonLine)) / 2),
             );
-            const commandPadding = Math.max(
-              0,
-              Math.floor((inner - visibleWidth(commandLine)) / 2),
-            );
-            return [
-              line(" ".repeat(padding) + buttonLine),
-              ...(commands.some(Boolean)
-                ? [
-                    line(" ".repeat(commandPadding) + commandLine, (value) =>
-                      theme.fg("dim", value),
-                    ),
-                  ]
-                : []),
-            ];
+            return [line(" ".repeat(padding) + buttonLine)];
           };
           renderedLines = [
             frame(`╭${"─".repeat(width - 2)}╮`),
@@ -5905,7 +5752,7 @@ export default function taskExtension(
     if (state) updatePhaseUi(appVersion, pi, ctx, state, true);
     if (!event.aborted && state && sessionMatches(ctx, state)) {
       try {
-        if (await promptForTransitionInput(pi, ctx, state)) return;
+        if (await transitionNeedsInput(ctx, state)) return;
       } catch (error) {
         const warning = `Could not check the next task action: ${error instanceof Error ? error.message : String(error)}`;
         ctx.sessionManager.appendCustomMessageEntry(
@@ -6922,18 +6769,7 @@ export default function taskExtension(
               throw new Error(
                 "The commit phase does not accept approval notes.",
               );
-            let skipCommit =
-              command === "accept" && !hasGitRepository(state.projectRoot);
-            if (
-              command === "next" &&
-              ctx.hasUI &&
-              !state.commitReady &&
-              !hasGitRepository(state.projectRoot)
-            ) {
-              if (!(await confirmSkipCommit(ctx, state.currentStep))) return;
-              skipCommit = true;
-            }
-            if (skipCommit) {
+            if (command === "accept" && !hasGitRepository(state.projectRoot)) {
               state.commitPendingFiles = undefined;
               state.commitPendingHashes = undefined;
               state.commitReady = true;
@@ -6951,38 +6787,14 @@ export default function taskExtension(
           }
           const researchContext =
             state.phase === "research" ? readResearchContext(state) : undefined;
-          const requestedCommand = command as "next" | "accept";
-          let transitionCommand: "next" | "accept" | undefined =
-            requestedCommand;
-          let assessment = await assessTransition(
+          const assessment = await assessTransition(
             ctx,
             state,
-            requestedCommand,
+            command,
             note,
             researchContext,
           );
-          transitionCommand =
-            (await resolvePendingProposal(ctx, requestedCommand, assessment)) ??
-            undefined;
-          if (!transitionCommand) {
-            if (
-              command === "next" &&
-              assessment.pendingProposal.trim() &&
-              !ctx.hasUI
-            )
-              await transitionIsReady(ctx, command, assessment);
-            return;
-          }
-          if (transitionCommand !== command)
-            assessment = await assessTransition(
-              ctx,
-              state,
-              transitionCommand,
-              note,
-              researchContext,
-            );
-          if (!(await transitionIsReady(ctx, transitionCommand, assessment)))
-            return;
+          if (!transitionIsReady(ctx, command, assessment)) return;
           if (state.phase === "manual-review") {
             const findings = assessment.manualReviewFindings ?? [];
             if (findings.length) {
@@ -6997,11 +6809,7 @@ export default function taskExtension(
             sessionReplaced = true;
             return;
           }
-          const approval = transitionApproval(
-            transitionCommand,
-            assessment,
-            note,
-          );
+          const approval = transitionApproval(command, assessment, note);
           if (state.phase === "prepare") {
             await finalizeArtifact(ctx, state, "step", approval);
             sessionReplaced = await beginImplementation(ctx, state);

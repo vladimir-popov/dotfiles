@@ -269,10 +269,6 @@ function fixture(
       async select(title: string, options: string[]) {
         if (
           title.startsWith("Review paused — step ") ||
-          title.startsWith("Input needed — ") ||
-          title.startsWith("Input needed before advancing") ||
-          title.startsWith("Proposal needs your approval") ||
-          title.startsWith("Commit — step ") ||
           title === "Defer which finding?"
         ) {
           checkpointPrompts.push({ title, options });
@@ -320,14 +316,11 @@ function fixture(
         };
         if (options.overlay && options.blocked?.kind === "permission") {
           const title = options.blocked.message;
-          const commitChooser = title.startsWith("Commit — step ");
-          if (!commitChooser) {
-            assert.ok(
-              renderOpenList,
-              "Delete confirmation must leave the list open",
-            );
-            confirmationBackgrounds.push(renderOpenList());
-          }
+          assert.ok(
+            renderOpenList,
+            "Delete confirmation must leave the list open",
+          );
+          confirmationBackgrounds.push(renderOpenList());
           let choice: unknown;
           const highlights: string[] = [];
           const dialog = factory(
@@ -350,13 +343,6 @@ function fixture(
             },
           );
           const lines = dialog.render(300);
-          if (commitChooser) {
-            listScreens.push(lines);
-            const inputs = listInputs.shift();
-            assert.ok(inputs, "Unscripted Commit chooser");
-            for (const input of inputs) dialog.handleInput(input);
-            return choice;
-          }
           if (title !== "Broken task index entry:") {
             confirmations.push({
               title,
@@ -2230,48 +2216,28 @@ it(
   },
 );
 
-for (const [choice, input] of [
-  ["keep", ["confirm"]],
-  ["skip", ["right", "confirm"]],
-  ["cancel", ["cancel"]],
-  ["headless", undefined],
-] as const) {
-  it(`handles ${choice} when Manual review enters Commit without Git`, async (t) => {
-    const f = fixture(t);
-    await f.open(f.savedPhase("manual-review", { completedSteps: [1] }));
-    const diff = join(dirname(f.contextPath), "implementation-1.diff");
-    writeFileSync(diff, "# example.ts\n");
-    if (input) f.setListInputs([...input]);
-    else f.setUiMode("print");
+it("enters Commit without Git and waits for an explicit command without opening a dialog", async (t) => {
+  const f = fixture(t);
+  await f.open(f.savedPhase("manual-review", { completedSteps: [1] }));
+  f.setUiMode("tui");
+  const diff = join(dirname(f.contextPath), "implementation-1.diff");
+  writeFileSync(diff, "# example.ts\n");
 
-    await f.run("next");
+  await f.run("next");
 
-    if (input) {
-      assert.equal(f.listScreens.length, 1);
-      const screen = f.listScreens[0].join("\n");
-      assert.match(screen, /Commit — step 1/);
-      assert.match(
-        screen,
-        /Run git init in the project, then use \/task next to retry\./,
-      );
-      assert.match(screen, /\[ Retry \] +\[ Skip commit \]/);
-    } else {
-      assert.deepEqual(f.listScreens, []);
-    }
-    assert.ok(
-      f.messages.some(({ content }) =>
-        content.includes("Git repository not detected"),
-      ),
-    );
-    const skipped = choice === "skip";
-    assert.deepEqual(f.dispatchedCommands, skipped ? ["/task accept"] : []);
-    assert.equal(f.state().phase, skipped ? "complete" : "commit");
-    assert.equal(existsSync(diff), !skipped);
-  });
-}
+  assert.match(
+    f.messages.at(-1)?.content ?? "",
+    /Git repository not detected.*\/task next.*\/task accept/,
+  );
+  assert.deepEqual(f.notices, []);
+  assert.deepEqual(f.dispatchedCommands, []);
+  assert.equal(f.state().phase, "commit");
+  assert.ok(existsSync(diff));
+});
 
 it("retains Commit evidence on a no-Git retry and cleans up only after explicit skip", async (t) => {
   const f = fixture(t);
+  f.setUiMode("tui");
   const baseline = join(dirname(f.statePath), "baseline");
   await f.open(
     f.savedPhase("commit", {
@@ -2459,14 +2425,46 @@ it("shows unresolved questions as soon as an assistant turn settles", async (t) 
   f.setUiMode("rpc");
   f.setTransition(["Which export format should be used?"]);
   f.saveAssistantSummary("Which export format should be used?");
-  f.checkpointAnswers.push("Continue discussion");
 
   await f.settle();
 
-  assert.equal(f.checkpointPrompts.length, 1);
-  assert.match(f.checkpointPrompts[0].title, /Input needed — roadmap/);
-  assert.deepEqual(f.checkpointPrompts[0].options, ["Continue discussion"]);
+  assert.match(
+    f.notices.at(-1) ?? "",
+    /Resolve these open questions first:\n- Which export format should be used\?/,
+  );
+  for (const command of ["next", "accept"]) {
+    await f.run(command);
+    assert.match(f.notices.at(-1) ?? "", /Resolve these open questions first:/);
+  }
   assert.equal(f.state().phase, "roadmap");
+});
+
+it("pauses semi-auto implementation for a pending proposal until explicitly accepted", async (t) => {
+  const f = fixture(t);
+  await f.open(f.savedPhase("prepare"));
+  writeFileSync(
+    join(dirname(f.statePath), "config.json"),
+    JSON.stringify({ mode: "semi-auto" }),
+  );
+  await f.run("next");
+  assert.equal(f.state().phase, "implement", f.notices.join("\n"));
+  f.setUiMode("tui");
+  writeFileSync(f.source, "export const value = 2;\n");
+  f.saveAssistantSummary("I propose keeping the current value.");
+  f.setTransition([], "Keep the current value");
+
+  await f.settle();
+  assert.match(
+    f.notices.at(-1) ?? "",
+    /still needs approval: Keep the current value.*\/task accept/,
+  );
+  assert.deepEqual(f.dispatchedCommands, []);
+  await f.run("next");
+  assert.match(f.notices.at(-1) ?? "", /still needs approval/);
+  assert.equal(f.state().phase, "implement");
+
+  await f.run("accept");
+  assert.equal(f.state().phase, "review", f.notices.join("\n"));
 });
 
 it("routes background Research checks and handoff requests independently", async (t) => {
@@ -3162,27 +3160,19 @@ for (const cleanByDeferral of [false, true]) {
       if (cleanByDeferral)
         f.checkpointAnswers.push(deferReviewIssue, "#1 [P3] Optional cleanup");
       else await saveCheckpointReport(f, "No findings.\n", "replace");
-      if (blocker === "question") {
+      if (blocker === "question")
         f.setTransition(["Which value is supported?"]);
-        f.checkpointAnswers.push("Continue discussion");
-      } else {
-        f.setTransition([], "Keep the current value");
-        f.checkpointAnswers.push("Continue discussion");
-      }
+      else f.setTransition([], "Keep the current value");
       await f.run("next");
       assert.equal(f.state().phase, "review");
       assert.equal(f.state().reviewPaused, true);
-      assert.equal(f.checkpointPrompts.length, (cleanByDeferral ? 3 : 1) + 1);
-      if (blocker === "question") {
-        assert.match(f.checkpointPrompts.at(-1)?.title ?? "", /Input needed/);
-        assert.deepEqual(f.checkpointPrompts.at(-1)?.options, [
-          "Continue discussion",
-        ]);
-      } else
-        assert.deepEqual(f.checkpointPrompts.at(-1)?.options, [
-          "Continue discussion",
-          "Accept proposal",
-        ]);
+      assert.equal(f.checkpointPrompts.length, cleanByDeferral ? 3 : 1);
+      assert.match(
+        f.notices.at(-1) ?? "",
+        blocker === "question"
+          ? /Which value is supported\?/
+          : /still needs approval.*\/task accept/,
+      );
       assert.deepEqual(
         f.state().reviewDeferredFindings,
         cleanByDeferral ? ["[P3] Optional cleanup"] : undefined,
@@ -3794,6 +3784,7 @@ it("requires fresh Review before auto-committing a legacy symlink snapshot", asy
 
 it("accepts omitted reviewed files only after the reviewed paths are clean", async (t) => {
   const f = fixture(t);
+  f.setUiMode("tui");
   await f.open(f.savedPhase("prepare"));
   const git = initGit(f);
   writeFileSync(

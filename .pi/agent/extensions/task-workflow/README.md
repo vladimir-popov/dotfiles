@@ -17,12 +17,12 @@ A [Pi](https://pi.dev/) extension for LLM-assisted coding tasks with phase-speci
   help. Omitting the provider uses the current session model's provider.
 - Made `/task help` explain where the active task stopped and what input is needed, in English
   or Russian. Use `/task about` for the static command reference.
-- Added interactive prompts for open questions and pending proposals after assistant turns.
-  At an automated-review checkpoint, inspect findings, continue repair, revisit the design,
-  or defer a named nonblocking finding. Dismiss the chooser to stay paused or reopen it with
-  `/task next`.
-- Manual Review now lists the changed files. If Git is unavailable when Commit opens, the
-  terminal UI offers to retry or skip while preserving review evidence until you choose.
+- Added notifications for open questions and pending proposals after assistant turns. Use
+  `/task next` or `/task accept` to act instead of choosing in a dialog. At an automated-review
+  checkpoint, the chooser still lets you inspect findings, continue repair, revisit the design,
+  or defer a named nonblocking finding. Dismiss it to stay paused or reopen it with `/task next`.
+- Manual Review now lists the changed files. If Git is unavailable when Commit opens, use
+  `/task next` to retry or `/task accept` to skip. Review evidence is preserved until you continue.
 - Added task directory sizes to terminal lists and status, in-place deletion confirmation,
   and renaming for current local tasks without losing progress, sessions, or artifacts.
   Status now shows effective configuration as syntax-highlighted JSON.
@@ -215,8 +215,8 @@ The extension shows the current phase in a small header above the editor when a 
 Phase kickoffs are hidden extension messages. They guide Pi and start its work without appearing in the editor's ↑ history. After a session switch, ↑ browses the new session's history; the `/task next` command entered in the previous session may therefore not be the first item.
 
 Describe the task over ordinary messages. In interactive Pi, after an assistant response settles,
-the workflow prompts when it detects open questions or a pending proposal. Answer open questions
-in the discussion; for a proposal, choose whether to continue discussing it or accept it and advance.
+the workflow notifies you if it detects open questions or a pending proposal. Answer open questions
+in the discussion. For a proposal, continue the discussion or use `/task accept` to advance.
 Use `/task next` when the discussion is settled. Use `/task accept` to agree directly to pending
 proposals; agreement is implied by the command, with no extra note needed. If Pi proposes a version
 and asks whether to keep it or add an optional feature, `/task accept` keeps the proposed version.
@@ -245,7 +245,7 @@ run.
 | `/task resume`              | Return to the active task in this project. If multiple tasks are available, choose one in the terminal UI; outside it, use `/task TASK-ID` to select. An interrupted run or pending review resumes automatically; otherwise the saved task session simply opens. |
 | `/task show [FILE.md]`      | Select an existing Markdown artifact or show the named file without adding it to the conversation. File names have completion.                                                                                                                                   |
 | `/task next`                | Advance after checking the current discussion. In implementation preparation, finalize the design and begin work. Manual-review findings return to implementation; an empty review proceeds to commit. In commit, verify files or retry Git detection. |
-| `/task accept [NOTE]`       | Agree to pending proposals and advance. In semi-auto manual review, accept the proposed solution; accepted findings return to implementation, otherwise proceed to commit. In Commit, accept differences from review if all reviewed paths are clean, or skip the commit if Git is unavailable. Interactive Pi offers a choice when `/task next` detects one of these cases. |
+| `/task accept [NOTE]`       | Agree to pending proposals and advance. In semi-auto manual review, accept the proposed solution; accepted findings return to implementation, otherwise proceed to commit. In Commit, accept differences from review if all reviewed paths are clean, or skip the commit if Git is unavailable. |
 | `/task help`                | Explain the active task's current stopping point and the specific user input needed, using recent session context. Supports `en` and `ru` via the scoped `help_language` setting. |
 | `/task about`               | Show the static command and workflow reference. |
 
@@ -721,12 +721,10 @@ implementation knowledge is retained in `step-result-N.md`.
 `task_write_artifact`. `phaseTools` can replace the default tools and `additionalPhaseTools` can
 extend them, but the artifact tool remains available. Commit does not allow project-code edits.
 
-**Transition and completion.** If Git is unavailable when entering Commit, interactive Pi offers
-**Retry** and **Skip commit**. The first option leaves Commit open so you can run
-`git init` and then `/task next`. Dismissing the chooser also leaves Commit open. `/task next`
-checks for Git again and offers the same choice if it is still unavailable. Without a UI,
-`/task next` checks for Git and leaves Commit open if it is unavailable. `/task accept` (without a
-note) intentionally skips the commit and continues. Commit does not accept approval notes.
+**Transition and completion.** If Git is unavailable when entering Commit, the phase stays open
+and the session message explains how to continue. `/task next` checks for Git again and leaves
+Commit open if it is still unavailable. `/task accept` (without a note) intentionally skips the
+commit and continues. Commit does not accept approval notes.
 If message generation fails, `/task next` retries it. If an older saved
 snapshot does not distinguish file types, auto-commit
 waits and `/task next` starts a fresh automated review using the original baseline. For a manual
