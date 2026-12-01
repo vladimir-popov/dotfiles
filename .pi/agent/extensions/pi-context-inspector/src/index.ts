@@ -1,71 +1,176 @@
-import { estimateTokens } from "@earendil-works/pi-coding-agent";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { CodemodeKnowledge } from "./codemode-knowledge.ts";
+import {
+  isBreakdown,
+  mergeBreakdown,
+  observe,
+  summarizeContext,
+  type Breakdown,
+} from "./breakdown.ts";
+import { mkdir, readFile, realpath, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import type {
-  AttemptStatus,
-  ContextSourceCategory,
-  LogicalContextSummary,
-  ProviderAttempt,
-} from "./model.ts";
+import type { LogicalContextSummary, ProviderAttempt } from "./model.ts";
+
+type Aggregate = ReturnType<typeof aggregate>;
+type SavedAggregate = Aggregate &
+  ({ schemaVersion: 1 | 2 } | { schemaVersion: 3; breakdown: Breakdown });
+
+const views = [
+  {
+    value: "overview",
+    description:
+      "Observed call counts, peak context, and saved totals (default)",
+  },
+  {
+    value: "sources",
+    description: "What fills the context and where it grew most",
+  },
+  {
+    value: "history",
+    description:
+      "Provider attempts observed since this session was opened or reloaded",
+  },
+  {
+    value: "help",
+    description: "Commands, output fields, and measurement limits",
+  },
+];
+
+const usage = `/context [${views.map(({ value }) => value).join("|")}]`;
+
+function helpText(): string {
+  return [
+    "Context Inspector — command guide",
+    "",
+    `Usage: ${usage}`,
+    "Type /context followed by a space, then press Tab to complete a view.",
+    "Observations are collected automatically. These commands only display results.",
+    "",
+    "/context or /context overview — Current runtime and saved session totals. The saved totals already include recorded observations from this runtime: do not add the two together.",
+    "/context sources — Start here to diagnose context growth. Bars show each source's share of all estimated context tokens across observed calls. The report also shows average tokens per call, including calls where the source was absent. Peak is the largest single observed context. Up to five increases compare consecutive comparable calls; their listed sources grew, but may not explain the entire change.",
+    "/context history — One row per observed provider attempt: sequence, time (UTC), model, estimate, and status. Individual attempts are kept only in memory; a reload or reopen starts a new history. Outcomes and usage are unknown when they cannot be linked reliably.",
+    "/context help — Show this guide.",
+    "",
+    "A logical call is one context observation before provider serialization; provider attempt counts may differ. Estimates are not provider usage, cache accounting, or wire size. Older activity without observations cannot be reconstructed.",
+    "Knowledge base counts successful read results from ~/.pi/agent/knowledge_db/ each time they appear in observed context, including exact, unambiguous copies in codemode output. Transformed or omitted output and older reads are not attributed.",
+    "For a task-workflow report across phases, use /task statistic.",
+  ].join("\n");
+}
 
 /** Register best-effort, in-memory observation of provider attempts. */
 export default function (pi: ExtensionAPI): void {
   const attempts: ProviderAttempt[] = [];
+  // No paths or attribution metadata go into the aggregate snapshot.
+  const knowledgeReads = new Set<string>();
+  const codemodeKnowledge = new CodemodeKnowledge();
   let sequence = 0;
-  let context: LogicalContextSummary = emptyContext();
-  let sessionId: string | undefined;
-  let persistedBase: ReturnType<typeof aggregate> | undefined;
+  let context: LogicalContextSummary | undefined;
+  const breakdown: Breakdown = { calls: 0, sources: {}, peak: 0, jumps: [] };
+  let persistedBase: (Aggregate & { breakdown?: Breakdown }) | undefined;
   let writing = Promise.resolve();
 
-  const persist = (ctx: { sessionManager: { getSessionId(): string | undefined }; ui: { notify(message: string, level: "warning"): void } }) => {
+  const persist = (ctx: {
+    sessionManager: { getSessionId(): string | undefined };
+    ui: { notify(message: string, level: "warning"): void };
+  }) => {
+    const sessionId = ctx.sessionManager.getSessionId();
     writing = writing.then(async () => {
       try {
-        sessionId ??= ctx.sessionManager.getSessionId();
-        if (!sessionId) {
-          ctx.ui.notify("Context Inspector: session ID unavailable; statistics were not saved.", "warning");
+        if (!sessionId || !/^[A-Za-z0-9_-]{1,128}$/.test(sessionId)) {
+          ctx.ui.notify(
+            "Context Inspector: session ID unavailable; statistics were not saved.",
+            "warning",
+          );
           return;
         }
         const directory = join(homedir(), ".pi", "agent", "context-inspector");
         const file = join(directory, `${sessionId}.json`);
         await mkdir(directory, { recursive: true, mode: 0o700 });
-        let existing: any;
-        let fileExists = true;
+        let existing: SavedAggregate | undefined;
         try {
-          existing = JSON.parse(await readFile(file, "utf8"));
-        } catch (error: any) {
-          if (error?.code === "ENOENT") {
-            fileExists = false;
-          } else {
-            ctx.ui.notify("Context Inspector: invalid statistics file preserved; save skipped.", "warning");
+          const data: unknown = JSON.parse(await readFile(file, "utf8"));
+          if (!isSupportedAggregate(data)) {
+            ctx.ui.notify(
+              "Context Inspector: unsupported statistics schema preserved; save skipped.",
+              "warning",
+            );
+            return;
+          }
+          existing = data;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+            ctx.ui.notify(
+              "Context Inspector: invalid statistics file preserved; save skipped.",
+              "warning",
+            );
             return;
           }
         }
-        if (fileExists && (!isSupportedAggregate(existing))) {
-          ctx.ui.notify("Context Inspector: unsupported statistics schema preserved; save skipped.", "warning");
-          return;
-        }
         // Load the previous session aggregate once; repeated saves add only new observations.
-        if (!persistedBase) persistedBase = normalizeAggregate(existing);
-        // Schema 1 had the same aggregate fields; normalize it before writing schema 2.
-        const data = { schemaVersion: 2, ...combine(persistedBase, aggregate(attempts)) };
-        const temp = `${file}.${process.pid}.tmp`;
+        persistedBase ??= {
+          ...(existing ?? emptyAggregate()),
+          breakdown:
+            existing?.schemaVersion === 3 ? existing.breakdown : undefined,
+        };
+        const data = {
+          schemaVersion: 3,
+          ...combine(persistedBase, aggregate(attempts)),
+          breakdown: mergeBreakdown(persistedBase.breakdown, breakdown),
+        };
+        const temp = `${file}.${randomUUID()}.tmp`;
         await writeFile(temp, JSON.stringify(data), { mode: 0o600 });
         await rename(temp, file);
       } catch {
-        ctx.ui.notify("Context Inspector: statistics could not be saved.", "warning");
+        ctx.ui.notify(
+          "Context Inspector: statistics could not be saved.",
+          "warning",
+        );
       }
     });
   };
 
   // Every observer is isolated: diagnostics must never alter agent execution.
-  pi.on("context_with_system", (event) => {
-    try {
-      context = summarizeContext(event.messages);
-    } catch {
-      context = emptyContext();
+  pi.on("tool_result", async (event, ctx) => {
+    if (event.toolName === "codemode") {
+      codemodeKnowledge.finish(event.toolCallId, event.content);
+      return;
     }
+    if (event.toolName !== "read") return;
+    const parent = event.parentToolCallId;
+    if (!parent) knowledgeReads.delete(event.toolCallId);
+    if (event.isError) return;
+    const knowledge =
+      typeof event.input.path === "string" &&
+      (await isKnowledgePath(event.input.path, ctx.cwd));
+    if (parent) codemodeKnowledge.recordRead(parent, event.content, knowledge);
+    else if (knowledge) knowledgeReads.add(event.toolCallId);
+  });
+
+  pi.on("context_with_system", (event, ctx) => {
+    try {
+      const next = summarizeContext(
+        event.messages,
+        knowledgeReads,
+        codemodeKnowledge,
+      );
+      observe(breakdown, next, context);
+      context = next;
+      void persist(ctx);
+    } catch {
+      context = undefined;
+    }
+  });
+
+  pi.on("session_tree", (event) => {
+    if (event.newLeafId !== event.oldLeafId) context = undefined;
+  });
+
+  pi.on("session_shutdown", async () => {
+    codemodeKnowledge.clearPending();
+    await writing;
   });
 
   pi.on("before_provider_request", (event, ctx) => {
@@ -77,7 +182,11 @@ export default function (pi: ExtensionAPI): void {
         provider: model?.provider,
         model: model?.id,
         status: "observed",
-        logicalContext: context,
+        logicalContext: context ?? {
+          estimatedTokens: 0,
+          unattributedTokens: 0,
+          sources: [],
+        },
         correlation: {},
       };
       attempts.push(attempt);
@@ -91,66 +200,246 @@ export default function (pi: ExtensionAPI): void {
   // Response and assistant-message hooks expose no stable attempt identifier.
   // Leave their outcomes and usage unattached rather than correlating by order.
   pi.on("agent_end", (_event, ctx) => {
+    codemodeKnowledge.clearPending();
     try {
       for (const attempt of attempts) {
         if (attempt.status === "observed") attempt.status = "outcome unknown";
       }
-      void persist(ctx);
+      if (attempts.length || breakdown.calls) void persist(ctx);
     } catch {
       // Ignore diagnostic bookkeeping failures.
     }
   });
 
+  pi.on("session_start", (_event, ctx) => {
+    if (ctx.mode !== "tui") return;
+    // Pi 1.7 routes Tab after a command argument separator to file completion.
+    // Route this one argument back through Pi's registered slash-command provider.
+    ctx.ui.addAutocompleteProvider((current) => ({
+      triggerCharacters: current.triggerCharacters,
+      getSuggestions(lines, line, col, options) {
+        return current.getSuggestions(
+          lines,
+          line,
+          col,
+          options.force && isContextArgument(lines, line, col)
+            ? { ...options, force: false }
+            : options,
+        );
+      },
+      shouldTriggerFileCompletion(lines, line, col) {
+        return (
+          isContextArgument(lines, line, col) ||
+          (current.shouldTriggerFileCompletion?.(lines, line, col) ?? true)
+        );
+      },
+      applyCompletion(lines, line, col, item, prefix) {
+        return current.applyCompletion(lines, line, col, item, prefix);
+      },
+    }));
+  });
+
   pi.registerCommand("context", {
-    description: "Inspect observed context estimates and provider attempts",
+    description:
+      "Inspect context size and growth; use /context help for the guide",
+    getArgumentCompletions: (prefix) => {
+      const items = views
+        .filter(({ value }) => value.startsWith(prefix.trimStart()))
+        .map((item) => ({ ...item, label: item.value }));
+      return items.length ? items : null;
+    },
     handler: async (args, ctx) => {
       const view = args.trim() || "overview";
-      if (!["overview", "sources", "history"].includes(view)) {
-        ctx.ui.notify("Usage: /context [overview|sources|history]", "warning");
+      if (!views.some(({ value }) => value === view)) {
+        ctx.ui.notify(
+          `Usage: ${usage}\nSee /context help for what each view shows.`,
+          "warning",
+        );
+        return;
+      }
+      if (view === "help") {
+        ctx.ui.notify(helpText(), "info");
         return;
       }
       const lines = ["Context Inspector — read-only diagnostics"];
-      if (view === "overview") {
-        const totals = aggregate(attempts);
-        let persisted: any;
+      let persisted: SavedAggregate | undefined;
+      if (view !== "history") {
+        await writing;
         try {
           const id = ctx.sessionManager.getSessionId();
-          if (id) persisted = JSON.parse(await readFile(join(homedir(), ".pi", "agent", "context-inspector", `${id}.json`), "utf8"));
-        } catch { /* Missing or invalid snapshots are simply unavailable. */ }
-        lines.push("", "Current session — heuristic logical-context estimates (not provider tokenization)");
-        lines.push(`Attempts: ${totals.attemptCount}`);
-        lines.push(...Object.entries(totals.statusCounts).map(([status, count]) => `${status}: ${count}`));
-        lines.push(`Summed estimated logical-context tokens: ${totals.estimatedContextTokens}`);
-        lines.push("", "Current session — provider-reported usage (unreported fields omitted)");
-        lines.push(...formatUsage(totals.reportedUsage));
-        if (persisted) {
-          lines.push("", "Persisted aggregate totals (current session; aggregate-only)");
-          lines.push(`Attempts: ${persisted.attemptCount ?? "unknown"}`);
-          lines.push(`Summed estimated logical-context tokens: ${persisted.estimatedContextTokens ?? "unknown"}`);
-          lines.push(...formatUsage(persisted.reportedUsage ?? {}));
-        }
-      } else if (view === "sources") {
-        const totals = new Map<ContextSourceCategory, number>();
-        for (const attempt of attempts) for (const source of attempt.logicalContext.sources) {
-          totals.set(source.category, (totals.get(source.category) ?? 0) + source.estimatedTokens);
-        }
-        lines.push("Heuristic logical-context token estimates by source (not provider accounting or wire size)");
-        if (totals.size) lines.push(...[...totals].map(([category, value]) => `${category}: ~${value} tokens`));
-        else lines.push("No observed source estimates.");
-        lines.push("Values are estimates; unidentified includes opaque or unattributed provenance.");
-      } else {
-        lines.push("Current-session observed provider attempts (not reconstructed from persisted aggregates)");
-        if (!attempts.length) lines.push("No observed attempts.");
-        for (const attempt of attempts) {
-          lines.push(`#${attempt.sequence} ${new Date(attempt.timestamp).toISOString()} | ${attempt.provider ?? "unknown provider"}/${attempt.model ?? "unknown model"} | ~${attempt.logicalContext.estimatedTokens} estimated logical-context tokens | ${attempt.status}`);
-          lines.push(`  Usage: ${formatUsageLine(attempt.usage)}`);
-          lines.push(`  Correlation: ${Object.keys(attempt.correlation).length ? JSON.stringify(attempt.correlation) : "unknown / not linked"}`);
+          if (id && /^[A-Za-z0-9_-]{1,128}$/.test(id)) {
+            const snapshot: unknown = JSON.parse(
+              await readFile(
+                join(
+                  homedir(),
+                  ".pi",
+                  "agent",
+                  "context-inspector",
+                  `${id}.json`,
+                ),
+                "utf8",
+              ),
+            );
+            if (isSupportedAggregate(snapshot)) persisted = snapshot;
+          }
+        } catch {
+          /* Missing or invalid snapshots are simply unavailable. */
         }
       }
-      lines.push("", "Limits: estimates are heuristic; provider usage is reported separately. Transport payload size is not measured. No request or context text is shown.");
+      if (view === "overview") {
+        const totals = aggregate(attempts);
+        lines.push(
+          "",
+          "Current runtime (since opening this session or reloading)",
+          logicalTotals(breakdown),
+        );
+        lines.push(`Observed provider attempts: ${totals.attemptCount}`);
+        lines.push(
+          ...Object.entries(totals.statusCounts).map(
+            ([status, count]) => `${status}: ${count}`,
+          ),
+        );
+        lines.push(
+          `Estimated context summed over provider attempts: ~${totals.estimatedContextTokens} tokens`,
+        );
+        lines.push("", "Provider-reported usage (unreported fields omitted)");
+        lines.push(...formatUsage(totals.reportedUsage));
+        if (persisted) {
+          lines.push(
+            "",
+            "Saved session totals (already include recorded observations above)",
+            persisted.schemaVersion === 3
+              ? logicalTotals(persisted.breakdown)
+              : "Legacy snapshot: no logical-call breakdown or peak.",
+            `Observed provider attempts: ${persisted.attemptCount}`,
+            `Estimated context summed over provider attempts: ~${persisted.estimatedContextTokens} tokens`,
+            ...formatUsage(persisted.reportedUsage),
+          );
+        } else lines.push("", "No saved session snapshot is available.");
+        lines.push(
+          "",
+          "To see what fills or grows the context, use /context sources.",
+        );
+      } else if (view === "sources") {
+        const saved =
+          persisted?.schemaVersion === 3 ? persisted.breakdown : undefined;
+        const data = saved ?? breakdown;
+        lines.push(
+          `Heuristic context breakdown (${saved ? "saved session snapshot" : "current runtime"})`,
+        );
+        if (data.calls) {
+          lines.push(logicalTotals(data), ...sourceChart(data));
+          lines.push(
+            "",
+            "Largest increases between comparable calls (with top positive source changes):",
+          );
+          if (!data.jumps.length) lines.push("No positive changes observed.");
+          for (const jump of data.jumps) {
+            const contributors = Object.entries(jump.contributors)
+              .map(([source, delta]) => `${displaySource(source)} +${delta}`)
+              .join(", ");
+            lines.push(
+              `Call ${jump.call}: +${jump.increase} tokens (${contributors})`,
+            );
+          }
+        } else
+          lines.push(
+            "No observed source estimates. Run a model turn and try again; older calls are not reconstructed.",
+          );
+      } else {
+        lines.push(
+          "Provider attempts observed since opening this session or reloading (not restored from disk)",
+        );
+        if (!attempts.length) lines.push("No observed attempts.");
+        for (const attempt of attempts) {
+          lines.push(
+            `#${attempt.sequence} ${new Date(attempt.timestamp).toISOString()} | ${attempt.provider ?? "unknown provider"}/${attempt.model ?? "unknown model"} | ~${attempt.logicalContext.estimatedTokens} estimated logical-context tokens | ${attempt.status}`,
+          );
+          lines.push(`  Usage: ${formatUsageLine(attempt.usage)}`);
+          lines.push(
+            `  Correlation: ${Object.keys(attempt.correlation).length ? JSON.stringify(attempt.correlation) : "unknown / not linked"}`,
+          );
+        }
+      }
+      lines.push(
+        "",
+        "Estimates are not provider token counts or payload size. See /context help for field definitions.",
+      );
       ctx.ui.notify(lines.join("\n"));
     },
   });
+}
+
+function isContextArgument(
+  lines: string[],
+  line: number,
+  col: number,
+): boolean {
+  return /^\s*\/context +[a-z]*$/.test((lines[line] ?? "").slice(0, col));
+}
+
+async function isKnowledgePath(path: string, cwd: string): Promise<boolean> {
+  try {
+    const home = homedir();
+    let input = path
+      .replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ")
+      .replace(/^@/, "");
+    if (
+      input.startsWith("~/") ||
+      (process.platform === "win32" && input.startsWith("~\\"))
+    ) {
+      input = join(home, input.slice(2));
+    } else if (input.startsWith("file://")) input = fileURLToPath(input);
+    if (!input) return false;
+    const [root, file] = await Promise.all([
+      realpath(join(home, ".pi", "agent", "knowledge_db")),
+      realpath(resolve(cwd, input)),
+    ]);
+    const fromRoot = relative(root, file);
+    return (
+      !!fromRoot &&
+      fromRoot !== ".." &&
+      !fromRoot.startsWith(`..${sep}`) &&
+      !isAbsolute(fromRoot)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function logicalTotals(data: Breakdown): string {
+  return `${data.calls} observed logical calls${data.calls ? ` · peak ~${data.peak} tokens` : ""}`;
+}
+
+function sourceChart(data: Breakdown): string[] {
+  const sources = Object.entries(data.sources).filter(([, sum]) => sum > 0);
+  const total = sources.reduce((sum, [, tokens]) => sum + tokens, 0);
+  if (!total) return ["No source contribution to plot (0 estimated tokens)."];
+
+  const width = 16;
+  const partialBlocks = " ▏▎▍▌▋▊▉";
+  return [
+    "Share of estimated context across observed calls (full bar = 100%):",
+    ...sources
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([source, sum]) => {
+        const share = sum / total;
+        const percent = share * 100;
+        const label = percent < 0.05 ? "<0.1%" : `${percent.toFixed(1)}%`;
+        const eighths = Math.round(share * width * 8);
+        const whole = Math.floor(eighths / 8);
+        const rest = eighths % 8;
+        const bar =
+          "█".repeat(whole) +
+          (rest ? partialBlocks[rest] : "") +
+          "░".repeat(width - whole - Number(rest > 0));
+        return `${bar} ${label.padStart(6)}  ${displaySource(source)}: ~${Math.round(sum / data.calls)} tokens/call`;
+      }),
+  ];
+}
+
+function displaySource(source: string): string {
+  return source === "knowledge-base" ? "Knowledge base" : source;
 }
 
 function aggregate(attempts: ProviderAttempt[]) {
@@ -169,48 +458,55 @@ function aggregate(attempts: ProviderAttempt[]) {
       counts[attempt.status] = (counts[attempt.status] ?? 0) + 1;
       return counts;
     }, {}),
-    estimatedContextTokens: attempts.reduce((sum, attempt) => sum + attempt.logicalContext.estimatedTokens, 0),
+    estimatedContextTokens: attempts.reduce(
+      (sum, attempt) => sum + attempt.logicalContext.estimatedTokens,
+      0,
+    ),
     reportedUsage: usage,
   };
 }
 
-function isSupportedAggregate(value: any): boolean {
-  if (!value || typeof value !== "object" || Array.isArray(value) ||
-      (value.schemaVersion !== 1 && value.schemaVersion !== 2) ||
-      !Number.isFinite(value.attemptCount) || value.attemptCount < 0 ||
-      !Number.isFinite(value.estimatedContextTokens) || value.estimatedContextTokens < 0 ||
-      !isNumericRecord(value.statusCounts) || !isNumericRecord(value.reportedUsage)) {
-    return false;
-  }
-  return Object.values(value.statusCounts).every((count) => count >= 0);
+function isSupportedAggregate(value: unknown): value is SavedAggregate {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const data = value as Record<string, unknown>;
+  return (
+    (data.schemaVersion === 1 ||
+      data.schemaVersion === 2 ||
+      (data.schemaVersion === 3 && isBreakdown(data.breakdown))) &&
+    isAmount(data.attemptCount) &&
+    Number.isSafeInteger(data.attemptCount) &&
+    isAmount(data.estimatedContextTokens) &&
+    isNumericRecord(data.statusCounts) &&
+    isNumericRecord(data.reportedUsage)
+  );
 }
 
-function isNumericRecord(value: any): boolean {
-  return value !== null && typeof value === "object" && !Array.isArray(value) &&
-    Object.values(value).every((entry) => Number.isFinite(entry) && entry >= 0);
+function isAmount(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
 
-function normalizeAggregate(value: any): ReturnType<typeof aggregate> {
-  if (!value || typeof value !== "object") return emptyAggregate();
-  const statusCounts = value.statusCounts && typeof value.statusCounts === "object"
-    ? Object.fromEntries(Object.entries(value.statusCounts).filter((entry): entry is [string, number] => typeof entry[1] === "number"))
-    : {};
-  const reportedUsage = value.reportedUsage && typeof value.reportedUsage === "object"
-    ? Object.fromEntries(Object.entries(value.reportedUsage).filter((entry): entry is [string, number] => typeof entry[1] === "number"))
-    : {};
-  return {
-    attemptCount: typeof value.attemptCount === "number" ? value.attemptCount : 0,
-    statusCounts,
-    estimatedContextTokens: typeof value.estimatedContextTokens === "number" ? value.estimatedContextTokens : 0,
-    reportedUsage,
-  };
+function isNumericRecord(value: unknown): value is Record<string, number> {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    Object.values(value).every(isAmount)
+  );
 }
 
 function emptyAggregate(): ReturnType<typeof aggregate> {
-  return { attemptCount: 0, statusCounts: {}, estimatedContextTokens: 0, reportedUsage: {} };
+  return {
+    attemptCount: 0,
+    statusCounts: {},
+    estimatedContextTokens: 0,
+    reportedUsage: {},
+  };
 }
 
-function combine(base: ReturnType<typeof aggregate>, current: ReturnType<typeof aggregate>): ReturnType<typeof aggregate> {
+function combine(
+  base: ReturnType<typeof aggregate>,
+  current: ReturnType<typeof aggregate>,
+): ReturnType<typeof aggregate> {
   const statusCounts = { ...base.statusCounts };
   for (const [status, count] of Object.entries(current.statusCounts)) {
     statusCounts[status] = (statusCounts[status] ?? 0) + count;
@@ -222,14 +518,17 @@ function combine(base: ReturnType<typeof aggregate>, current: ReturnType<typeof 
   return {
     attemptCount: base.attemptCount + current.attemptCount,
     statusCounts,
-    estimatedContextTokens: base.estimatedContextTokens + current.estimatedContextTokens,
+    estimatedContextTokens:
+      base.estimatedContextTokens + current.estimatedContextTokens,
     reportedUsage,
   };
 }
 
 function formatUsage(usage: Record<string, number>): string[] {
   const entries = Object.entries(usage);
-  return entries.length ? entries.map(([key, value]) => `${key}: ${value} (provider-reported)`) : ["No provider-reported usage."];
+  return entries.length
+    ? entries.map(([key, value]) => `${key}: ${value} (provider-reported)`)
+    : ["No provider-reported usage."];
 }
 
 function formatUsageLine(usage: ProviderAttempt["usage"]): string {
@@ -238,39 +537,9 @@ function formatUsageLine(usage: ProviderAttempt["usage"]): string {
     if (key === "other" || typeof value !== "number") return [];
     return [`${key}=${value}`];
   });
-  for (const [key, value] of Object.entries(usage.other ?? {})) values.push(`${key}=${value}`);
-  return values.length ? `${values.join(", ")} (provider-reported)` : "unreported / unknown";
+  for (const [key, value] of Object.entries(usage.other ?? {}))
+    values.push(`${key}=${value}`);
+  return values.length
+    ? `${values.join(", ")} (provider-reported)`
+    : "unreported / unknown";
 }
-
-function emptyContext(): LogicalContextSummary {
-  return { estimatedTokens: 0, unattributedTokens: 0, sources: [] };
-}
-
-function summarizeContext(messages: readonly any[]): LogicalContextSummary {
-  const totals = new Map<ContextSourceCategory, number>();
-  let estimatedTokens = 0;
-  for (const message of messages) {
-    const tokens = estimateTokens(message);
-    estimatedTokens += tokens;
-    const category = sourceCategory(message);
-    totals.set(category, (totals.get(category) ?? 0) + tokens);
-  }
-  return {
-    estimatedTokens,
-    unattributedTokens: totals.get("unidentified") ?? 0,
-    sources: [...totals].map(([category, estimatedTokens]) => ({ category, estimatedTokens })),
-  };
-}
-
-function sourceCategory(message: any): ContextSourceCategory {
-  if (message.role === "system") return "system-instructions";
-  if (message.role === "user") return "conversation-user";
-  if (message.role === "toolResult") return "tool-result";
-  if (message.role === "assistant") {
-    return message.content?.some((part: any) => part.type === "toolCall")
-      ? "assistant-tool-call"
-      : "unidentified";
-  }
-  return "unidentified";
-}
-

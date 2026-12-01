@@ -245,6 +245,7 @@ run.
 | `/task delete [TASK-ID]`    | Delete a project-local task after a separate confirmation. Without an ID, choose from a selector in the terminal UI.                                                                                                                                              |
 | `/task delete --global [ID]` | Select and delete a task across indexed projects after a separate confirmation. An ID is required outside the terminal UI.                                                                                                                                    |
 | `/task status`              | Show the phase, tools, step checklist, usage, settings, and session paths without adding text to the conversation. The styled status window also shows task size. |
+| `/task statistic`           | Show what takes up context and where it grew across saved sessions of the attached task. Requires Context Inspector observations. |
 | `/task config`              | Show the full effective configuration for the active task without changing it.                                                                                                                                                                                  |
 | `/task config change`       | Edit mode, deletion mode, manual review, and auto-commit in the terminal UI and save them in the active task's `config.json`.                                                                                                                                                  |
 | `/task config init project` | Create `.agents/task-workflow/config.json` with inherited settings; refuses to overwrite an existing file.                                                                                                                                                      |
@@ -274,6 +275,21 @@ the workflow resumes; `Open Pi session` is shown only when it differs.
 cached tokens and abandoned branches without counting history copied by a fork twice. The dollar
 amount is Pi's recorded cost estimate, not an invoice or subscription charge. If known session
 data is missing or unreadable, the total is marked `(partial)`.
+
+`/task statistic` uses saved Context Inspector snapshots to chart each source's share of estimated
+context across observed calls, for the task and each phase. A full bar is 100%; each row also
+shows average estimated tokens per call. Tool results are grouped by tool name. `Knowledge base`
+is the context occupied by attributed reads from `~/.pi/agent/knowledge_db/`, including exact
+copies in `codemode` output. That contribution is not also counted under the original tool.
+Earlier observations are not reclassified. The report shows
+peak context and the five largest increases between consecutive comparable calls, with the
+largest positive source changes.
+
+`Sessions with source data: 3 of 23 identified` means three distinct sessions have recorded
+source observations. The other 20 are excluded, not treated as zero. The report distinguishes
+snapshots without a source breakdown from missing or unusable snapshots. A covered session can
+still lack older observations. Context Inspector collects data automatically; the chart is not
+provider usage or cost and excludes separate task-workflow background model calls.
 
 The styled status window, opened with `/task status` or by pressing **s** on a normal task row,
 shows `Task size` directly below `Total Usage`. It uses the same units and measurement scope as
@@ -319,7 +335,7 @@ unquoted ID ends at a space; quote an ID with internal spaces: `/task "TASK 1005
 `/task 'TASK 100500'`. `/task TASK 100500` is invalid. IDs may contain ASCII letters,
 digits, dots, underscores, hyphens, and internal spaces. They must begin with a letter or
 digit and have no leading or trailing spaces. Slashes and quote characters are invalid.
-The unquoted command words `help`, `about`, `list`, `browse`, `new`, `delete`, `status`, `log`,
+The unquoted command words `help`, `about`, `list`, `browse`, `new`, `delete`, `status`, `statistic`, `log`,
 `abort`, `next`, `accept`, `show`, `start`, `config`, and `resume` are reserved; quote one to use it as an
 ID. The retired word `skip-commit` is rejected; quote it if you want to use it as a task
 ID. Task storage paths are fixed.

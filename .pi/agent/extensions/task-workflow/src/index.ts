@@ -104,6 +104,7 @@ import {
   assertTaskIndexRecordsUnchanged,
 } from "./task-catalog.ts";
 import { parseArguments } from "./task-arguments.ts";
+import { formatTaskContextStats } from "./task-context-stats.ts";
 import { formatTaskUsage } from "./task-usage.ts";
 import { buildHelpContext, type HelpSessionEntry } from "./help-context.ts";
 import { formatTaskSize, measureDirectoryBytes } from "./task-size.ts";
@@ -281,6 +282,7 @@ const HELP = `Task workflow
 /task resume                Return to an active task; resume an interrupted run
 /task next                  Advance the current phase when it is ready
 /task accept [NOTE]         Agree to pending proposals and advance; otherwise act like /task next
+/task statistic             Inspect context sources and growth across saved task sessions
 /task show [FILE.md]        Select or view an existing Markdown artifact without adding it to the session
 /task help                  Explain the current task stopping point and next input
 /task about                 Show this command reference
@@ -6012,6 +6014,7 @@ export default function taskExtension(
         "new",
         "delete",
         "status",
+        "statistic",
         "resume",
         "next",
         "accept",
@@ -6107,6 +6110,7 @@ export default function taskExtension(
                   "new",
                   "delete",
                   "status",
+                  "statistic",
                   "config",
                   "resume",
                   "next",
@@ -6902,6 +6906,15 @@ export default function taskExtension(
         }
         if (command === "status" || command === "show") {
           await inspectTask(appVersion, pi, ctx, command, args);
+          return;
+        }
+        if (command === "statistic") {
+          if (args.length) throw new Error("Usage: /task statistic");
+          const report = await formatTaskContextStats(
+            requireTask(ctx, false),
+            ctx.sessionManager.getSessionFile(),
+          );
+          await showArtifact(ctx, "Task context statistics", report);
           return;
         }
         const state = acceptState ?? requireTask(ctx);

@@ -3,10 +3,19 @@
 /** A mutually exclusive source category for heuristic logical-context estimates. */
 export type ContextSourceCategory =
   | "system-instructions"
+  | "project-instructions"
+  | "skill-catalog"
+  | "phase-instructions"
+  | "tool-definitions"
   | "conversation-user"
+  | "conversation-assistant"
   | "assistant-tool-call"
+  | "knowledge-base"
   | "tool-result"
-  | "prompt-resource"
+  | `tool-result:${string}`
+  | "summary"
+  | "extension-message"
+  | "shell-execution"
   | "unidentified";
 
 /** Token estimates assigned to one logical-context source category. */
@@ -36,10 +45,7 @@ export interface ProviderUsage {
 }
 
 export type AttemptStatus =
-  | "observed"
-  | "response received"
-  | "error"
-  | "outcome unknown";
+  "observed" | "response received" | "error" | "outcome unknown";
 
 /** One record per outgoing request observation, including retries. */
 export interface ProviderAttempt {
