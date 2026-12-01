@@ -203,6 +203,10 @@ function fixture(
   let completeArguments: Command["getArgumentCompletions"];
   let artifactTool: ArtifactTool | undefined;
   let activeTools = ["read", "write"];
+  let registeredTools: Pick<
+    ReturnType<Host["getAllTools"]>[number],
+    "name" | "exposure"
+  >[] = [{ name: "read", exposure: "direct" }];
   let askToolModeChange:
     ((request: { deny(reason: string): void }) => void) | undefined;
   taskExtension({
@@ -232,7 +236,7 @@ function fixture(
     setActiveTools: (tools: string[]) => {
       activeTools = [...tools];
     },
-    getAllTools: () => [{ name: "read" }],
+    getAllTools: () => registeredTools,
     getSessionName: () => name,
     setSessionName: (value: string) => {
       name = value;
@@ -687,6 +691,9 @@ function fixture(
     overlays,
     overlayStyleCalls,
     statusScreens,
+    setRegisteredTools: (tools: typeof registeredTools) => {
+      registeredTools = tools;
+    },
     renderStatusOverlays({ scroll = false } = {}) {
       renderStatus = true;
       scrollStatus = scroll;
@@ -1047,6 +1054,7 @@ it("shows status and Markdown by command while busy without repairing task state
       "",
       "Open Pi session:",
       `  ${file}`,
+      "Available tools: read",
       "Task session:",
       "  none",
       "Task state:",
@@ -1065,6 +1073,36 @@ it("shows status and Markdown by command while busy without repairing task state
   assert.equal(readFileSync(f.statePath, "utf8"), state);
   assert.deepEqual(f.messages, []);
   assert.deepEqual(f.modelCalls, []);
+});
+
+it("lists available Pi tools separately from phase tools before the task session", async (t) => {
+  const f = fixture(t);
+  await f.open(f.savedPhase("roadmap"));
+  f.setRegisteredTools([
+    { name: "write", exposure: "direct" },
+    { name: "read", exposure: "direct" },
+    { name: "retired_tool", exposure: "hidden" },
+    { name: "mcp__example__lookup", exposure: "codemode" },
+  ]);
+
+  await f.run("status");
+  const plain = f.notices.at(-1) ?? "";
+  assert.match(
+    plain,
+    /Phase tools: read, grep, find, ls, task_write_artifact\n/,
+  );
+  const inventory =
+    /Available tools: mcp__example__lookup, read, write\nTask session:/;
+  assert.match(plain, inventory);
+
+  f.renderStatusOverlays({ scroll: true });
+  await f.run("status");
+  const screen = f.statusScreens.at(-1);
+  assert.ok(screen);
+  assert.match(
+    screen.map((row) => row.slice(2, -2).trimEnd()).join("\n"),
+    inventory,
+  );
 });
 
 it("renders the grouped and colored status for preparation", async (t) => {

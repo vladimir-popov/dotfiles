@@ -274,7 +274,7 @@ const HELP = `Task workflow
                             Enter continues, s shows status, x starts deletion
 /task delete [TASK-ID]      Delete a project-local task
 /task delete --global [ID]  Select and delete a task across projects
-/task status                Show task state, usage, current session, and artifact paths
+/task status                Show task state, tools, usage, and session and artifact paths
 /task config                Show effective settings for the current task
 /task config change         Change task mode, deletion, manual review, and auto-commit in the terminal UI
 /task config init project   Create a project config with inherited settings
@@ -1475,6 +1475,15 @@ async function taskStatus(
     if (currentSession || taskSession)
       pathLine("Open Pi session", currentSession || "ephemeral");
   }
+  const availableTools = pi
+    .getAllTools()
+    .filter(({ exposure }) => exposure !== "hidden")
+    .map(({ name }) => name)
+    .sort();
+  line(
+    part("Available tools:", section),
+    part(` ${availableTools.join(", ") || "none"}`, muted),
+  );
   pathLine("Task session", taskSession || "none");
   pathLine("Task state", stateFile);
   line();

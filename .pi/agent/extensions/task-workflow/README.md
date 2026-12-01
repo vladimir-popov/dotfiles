@@ -268,8 +268,8 @@ reference.
 and workflow settings, starting with Git information. The roadmap checklist appears from step
 preparation through commit, marking completed steps and highlighting the current step. Explicit
 phase skill assignments show the winning configuration scope (`global`, `project`, or `task`).
-`Task session` is where
-the workflow resumes; `Open Pi session` is shown only when it differs.
+`Available tools` lists the tools registered in Pi, excluding hidden tools, regardless of phase.
+`Task session` is where the workflow resumes; `Open Pi session` is shown only when it differs.
 
 `Total Usage` covers saved task sessions, for example `~ 1.2M tokens · $3.427`. It includes
 cached tokens and abandoned branches without counting history copied by a fork twice. The dollar
