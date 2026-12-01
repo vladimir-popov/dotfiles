@@ -3793,14 +3793,101 @@ for (const format of [
   });
 }
 
+it("blocks semi-auto Commit until the user adds every reviewed new path", async (t) => {
+  const f = fixture(t);
+  await f.open(f.savedPhase("prepare"));
+  const git = initGit(f);
+  const initialHead = git("rev-parse", "HEAD");
+  f.writeGlobalConfig({
+    mode: "semi-auto",
+    autoCommit: true,
+    manualReview: false,
+  });
+  await f.run("next");
+  writeFileSync(join(f.cwd, "new.ts"), baselineSource);
+  writeFileSync(join(f.cwd, "local[1].ts"), baselineSource);
+  rmSync(f.source);
+  await f.run("next");
+  assert.equal(f.state().phase, "review", f.notices.join("\n"));
+  f.writeArtifact(
+    "review-1-round-0.md",
+    "# Review: step 1\n\n## Findings\n\nNo findings.\n",
+  );
+  f.writeState({ ...f.state(), reviewPending: false });
+
+  await f.run("next");
+  assert.equal(f.state().phase, "commit", f.notices.join("\n"));
+  const waiting = f.state();
+  assert.ok(!waiting.commitReady);
+  const notice = f.notices.at(-1)!;
+  assert.match(notice, /not tracked by Git/);
+  assert.match(notice, /- "new\.ts"/);
+  assert.match(notice, /- "local\[1\]\.ts"/);
+  assert.match(notice, /\/task next to retry/);
+  assert.deepEqual(f.dispatchedCommands, []);
+  assert.ok(
+    !f.modelCalls.some(({ systemPrompt }) =>
+      systemPrompt?.startsWith("Draft an English Git commit message"),
+    ),
+  );
+  assert.equal(git("diff", "--cached", "--name-only"), "");
+  assert.equal(git("rev-parse", "HEAD"), initialHead);
+
+  git("add", "new.ts");
+  git("add", "-u", "--", "example.ts");
+  writeFileSync(
+    join(f.cwd, ".git", "info", "exclude"),
+    "/.agents/\n/local*.ts\n",
+  );
+  await f.run("next");
+  assert.deepEqual(f.state(), waiting);
+  assert.match(f.notices.at(-1)!, /- "local\[1\]\.ts"/);
+  assert.doesNotMatch(f.notices.at(-1)!, /new\.ts/);
+  assert.equal(git("rev-parse", "HEAD"), initialHead);
+
+  git("--literal-pathspecs", "add", "-f", "--", "local[1].ts");
+  await f.run("accept");
+  assert.deepEqual(f.state(), waiting);
+  assert.match(f.notices.at(-1)!, /Use \/task next to retry auto-commit/);
+  assert.equal(git("rev-parse", "HEAD"), initialHead);
+  await f.run("next");
+  assert.equal(f.state().phase, "complete", f.notices.join("\n"));
+  assert.equal(git("ls-tree", "--name-only", "HEAD"), "local[1].ts\nnew.ts");
+  assert.equal(git("status", "--porcelain"), "");
+});
+
+it("auto-commits a reviewed unstaged deletion", async (t) => {
+  const f = fixture(t);
+  await f.open(f.savedPhase("prepare"));
+  const git = initGit(f);
+  f.writeGlobalConfig({
+    mode: "semi-auto",
+    autoCommit: true,
+    manualReview: false,
+  });
+  await f.run("next");
+  rmSync(f.source);
+  await f.run("next");
+  assert.equal(f.state().phase, "review", f.notices.join("\n"));
+  f.writeArtifact(
+    "review-1-round-0.md",
+    "# Review: step 1\n\n## Findings\n\nNo findings.\n",
+  );
+  f.writeState({ ...f.state(), reviewPending: false });
+  await f.run("next");
+  assert.equal(f.state().phase, "complete", f.notices.join("\n"));
+  assert.equal(git("diff", "HEAD^", "HEAD", "--name-status"), "D\texample.ts");
+});
+
 it("reviews and commits a dangling symlink even when it is the only change", async (t) => {
   const f = fixture(t);
   await f.open(f.savedPhase("prepare"));
   const git = initGit(f);
-  writeFileSync(
-    f.configPath,
-    JSON.stringify({ mode: "semi-auto", autoCommit: true, manualReview: true }),
-  );
+  f.writeGlobalConfig({
+    mode: "semi-auto",
+    autoCommit: true,
+    manualReview: true,
+  });
   await f.run("next");
   const link = join(f.cwd, "dangling");
   symlinkSync("missing-target", link);
@@ -3826,6 +3913,7 @@ it("reviews and commits a dangling symlink even when it is the only change", asy
   f.writeState({ ...f.state(), reviewPending: false });
   await f.run("next");
   assert.equal(f.state().phase, "manual-review", f.notices.join("\n"));
+  git("add", "dangling");
   await f.run("next");
   assert.equal(f.state().phase, "complete", f.notices.join("\n"));
   assert.match(git("ls-tree", "HEAD", "dangling"), /^120000 blob /);
@@ -3879,14 +3967,11 @@ it("requires fresh Review before auto-committing a legacy symlink snapshot", asy
   await f.open(f.savedPhase("prepare"));
   const git = initGit(f);
   const baselineCommit = git("rev-parse", "HEAD");
-  writeFileSync(
-    f.configPath,
-    JSON.stringify({
-      mode: "semi-auto",
-      autoCommit: true,
-      manualReview: false,
-    }),
-  );
+  f.writeGlobalConfig({
+    mode: "semi-auto",
+    autoCommit: true,
+    manualReview: false,
+  });
   await f.run("next");
   const baseline = f.state().pendingBaselineDir;
   symlinkSync("example.ts", join(f.cwd, "reviewed-link"));
@@ -3917,6 +4002,7 @@ it("requires fresh Review before auto-committing a legacy symlink snapshot", asy
   assert.equal(readFileSync(diffPath, "utf8"), reviewedDiff);
   assert.equal(git("rev-parse", "HEAD"), baselineCommit);
 
+  git("add", "reviewed-link");
   await f.run("next");
   assert.equal(f.state().phase, "review", f.notices.join("\n"));
   assert.equal(f.state().reviewRound, 1);
@@ -4119,7 +4205,7 @@ it("does not auto-commit an empty model response", async (t) => {
   await f.open(f.savedPhase("prepare"));
   const git = initGit(f);
   const initialHead = git("rev-parse", "HEAD");
-  writeFileSync(f.configPath, JSON.stringify({ autoCommit: true }));
+  f.writeGlobalConfig({ autoCommit: true });
   f.setCommitDraft(" \n\n");
   await f.run("next");
   writeFileSync(f.source, "export const value = 6;\n");
@@ -4146,15 +4232,12 @@ it("finishes semi-auto Commit with a title-only message and no agent turn", asyn
     join(dirname(f.configPath), "commit-skill.md"),
     "Return only a title.",
   );
-  writeFileSync(
-    f.configPath,
-    JSON.stringify({
-      mode: "semi-auto",
-      autoCommit: true,
-      manualReview: false,
-      skills: { commit: "fixture-commit" },
-    }),
-  );
+  f.writeGlobalConfig({
+    mode: "semi-auto",
+    autoCommit: true,
+    manualReview: false,
+    skills: { commit: "fixture-commit" },
+  });
   const originalContext = readFileSync(f.contextPath, "utf8");
   const artifacts = dirname(f.contextPath);
   const durableFiles = readdirSync(artifacts).sort();

@@ -758,6 +758,10 @@ extend them, but the artifact tool remains available. Commit does not allow proj
 and the session message explains how to continue. `/task next` checks for Git again and leaves
 Commit open if it is still unavailable. `/task accept` (without a note) intentionally skips the
 commit and continues. Commit does not accept approval notes.
+Auto-commit stays in Commit and lists any reviewed paths that are not tracked by Git. It does
+not add new files on your behalf or commit a subset. Add the listed files to the index yourself
+with `git add`, then run `/task next` to retry. Deletions of tracked files do not require a
+separate `git add`. `/task accept` cannot bypass the tracking check.
 If message generation fails, `/task next` retries it. If an older saved
 snapshot does not distinguish file types, auto-commit
 waits and `/task next` starts a fresh automated review using the original baseline. For a manual

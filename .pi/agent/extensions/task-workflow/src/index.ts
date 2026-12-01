@@ -158,6 +158,7 @@ import {
   reviewFileHash,
   isLegacyReviewDigest,
   matchesManualCommitHash,
+  assertReviewedPathsTracked,
   commitStep,
 } from "./change-evidence.ts";
 import {
@@ -4374,6 +4375,14 @@ async function prepareCommitPhase(
       throw new Error(
         "Auto-commit cannot verify entry types from this older review. Use /task next to start a fresh automated review.",
       );
+    const autoCommit = effectiveSetting(state, "autoCommit");
+    if (autoCommit) {
+      assertReviewedPathsTracked(state);
+      if (!state.pendingAutoCommitEligible)
+        throw new Error(
+          "This step began with existing changes, so it cannot be committed automatically.",
+        );
+    }
     const message = await draftCommitMessage(
       ctx,
       state,
@@ -4383,14 +4392,10 @@ async function prepareCommitPhase(
     const commitText = message.body
       ? `${message.title}\n\n${message.body}`
       : message.title;
-    if (effectiveSetting(state, "autoCommit")) {
+    if (autoCommit) {
       if (message.fallback)
         throw new Error(
           "The model returned no commit title, so auto-commit was skipped. Use /task next to retry.",
-        );
-      if (!state.pendingAutoCommitEligible)
-        throw new Error(
-          "This step began with existing changes, so it cannot be committed automatically.",
         );
       const sha = commitStep(state, message.title, message.body);
       result = `Committed step ${n} as ${sha}:\n\n${commitText}`;
@@ -4516,7 +4521,12 @@ async function finishCommitPhase(
     await prepareCommitPhase(appVersion, ctx, state, (content) =>
       pi.sendMessage({ customType: "task-commit", content, display: true }),
     );
-    return false;
+    if (
+      !state.commitReady ||
+      effectiveSetting(state, "mode") !== "semi-auto" ||
+      !effectiveSetting(state, "autoCommit")
+    )
+      return false;
   }
   const n = state.currentStep;
   let acceptedDifferences: string[] = [];
@@ -6963,12 +6973,19 @@ export default function taskExtension(
               throw new Error(
                 "The commit phase does not accept approval notes.",
               );
-            if (command === "accept" && !hasGitRepository(state.projectRoot)) {
-              state.commitPendingFiles = undefined;
-              state.commitPendingHashes = undefined;
-              state.commitReady = true;
-              state.commitResult = `Commit intentionally skipped by user for step ${state.currentStep}.`;
-              saveState(state);
+            if (command === "accept") {
+              if (!hasGitRepository(state.projectRoot)) {
+                state.commitPendingFiles = undefined;
+                state.commitPendingHashes = undefined;
+                state.commitReady = true;
+                state.commitResult = `Commit intentionally skipped by user for step ${state.currentStep}.`;
+                saveState(state);
+              } else if (
+                !state.commitReady &&
+                effectiveSetting(state, "autoCommit")
+              ) {
+                throw new Error("Use /task next to retry auto-commit.");
+              }
             }
             sessionReplaced = await finishCommitPhase(
               appVersion,

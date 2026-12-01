@@ -456,7 +456,51 @@ export function matchesManualCommitHash(
   );
 }
 
-/** Verify the reviewed path set and digests before staging and committing those paths only. */
+/** Require each reviewed path to be in the index or be a reviewed, staged deletion. */
+export function assertReviewedPathsTracked(state: TaskState): void {
+  const files = state.pendingFiles || [];
+  if (!files.length) return;
+  const indexed = new Set(
+    git(state.projectRoot, [
+      "--literal-pathspecs",
+      "ls-files",
+      "--cached",
+      "-z",
+      "--",
+      ...files,
+    ]).split("\0"),
+  );
+  const absent = files.filter((file) => !indexed.has(file));
+  if (!absent.length) return;
+  const stagedDeletions = new Set(
+    git(state.projectRoot, [
+      "--literal-pathspecs",
+      "diff",
+      "--cached",
+      "--no-renames",
+      "--diff-filter=D",
+      "--name-only",
+      "-z",
+      "--",
+      ...absent,
+    ]).split("\0"),
+  );
+  const untracked = absent.filter(
+    (file) =>
+      state.pendingHashes?.[file] !== "missing" || !stagedDeletions.has(file),
+  );
+  if (untracked.length)
+    throw new Error(
+      [
+        "Auto-commit is blocked. These reviewed paths are not tracked by Git:",
+        ...untracked.map((file) => `- ${JSON.stringify(file)}`),
+        "",
+        "Add the listed files to Git yourself, then run /task next to retry.",
+      ].join("\n"),
+    );
+}
+
+/** Verify the reviewed paths and digests, then commit those tracked paths only. */
 export function commitStep(
   state: TaskState,
   title: string,
@@ -483,8 +527,9 @@ export function commitStep(
       );
     }
   }
-  git(state.projectRoot, ["add", "-A", "--", ...files]);
+  assertReviewedPathsTracked(state);
   git(state.projectRoot, [
+    "--literal-pathspecs",
     "commit",
     "--only",
     "-m",
