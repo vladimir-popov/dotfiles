@@ -219,6 +219,10 @@ the conversation or artifacts is not rewritten.
 
 The extension shows the current phase in a small header above the editor when a task session opens. Once Pi finishes a response, the second line tells you when `/task next` is useful; a pending proposal may instead need `/task accept`. The first line colors the task name, current settings (mode, auto-commit, manual review, and extension version), phase, and phase description separately. By default, the task name is bright green, settings are bright black, and the phase and description are blue. When the project is not inside a Git repository, the widget adds a red `⚠ No Git repository` warning. Configure the other colors with `statusColors` (see Configuration). Pi's built-in footer shows the session name. For implementation preparation, implementation, review, manual review, and commit, the extension adds a short title from the current numbered roadmap step to that name. These UI labels do not enter the model conversation.
 
+In Implementation and Review, the header also shows the round for the current step, starting at
+`round 1`. Implementation and its following Review show the same number. Returning to Implementation
+for fixes starts the next round; resuming the same phase keeps the current number.
+
 Phase kickoffs are hidden extension messages. They guide Pi and start its work without appearing in the editor's ↑ history. After a session switch, ↑ browses the new session's history; the `/task next` command entered in the previous session may therefore not be the first item.
 
 Describe the task over ordinary messages. In interactive Pi, after an assistant response settles,

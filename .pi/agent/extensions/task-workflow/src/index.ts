@@ -2818,7 +2818,14 @@ function phaseLabel(state: TaskState): string {
     /* The roadmap may still be a draft. */
   }
   const title = stepTitle(state);
-  return `${phase} ${state.currentStep}${total ? `/${total}` : ""}${title ? ` · ${title}` : ""}`;
+  // The stored round is the zero-based index of the last review opened.
+  const round =
+    state.phase === "implement"
+      ? (state.reviewRound ?? -1) + 2
+      : state.phase === "review"
+        ? (state.reviewRound ?? 0) + 1
+        : undefined;
+  return `${phase} ${state.currentStep}${total ? `/${total}` : ""}${round === undefined ? "" : ` · round ${round}`}${title ? ` · ${title}` : ""}`;
 }
 
 function sessionDisplayName(

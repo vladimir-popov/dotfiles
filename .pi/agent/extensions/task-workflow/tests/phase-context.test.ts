@@ -1937,8 +1937,13 @@ it("opens fresh Roadmap and Implementation preparation with focused kickoffs", a
 
 it("opens Step preparation for the next roadmap item after Commit", async (t) => {
   const f = fixture(t);
+  f.setUiMode("tui");
   await f.open(
-    f.savedPhase("commit", { commitReady: true, completedSteps: [1] }),
+    f.savedPhase("commit", {
+      commitReady: true,
+      completedSteps: [1],
+      reviewRound: 2,
+    }),
   );
   f.writeArtifact(
     "roadmap.md",
@@ -1958,6 +1963,9 @@ it("opens Step preparation for the next roadmap item after Commit", async (t) =>
     /preparation session for step 2 of 2.*Add coverage/,
   );
   assert.ok(f.checkWrite()?.block);
+  assert.doesNotMatch(f.widgetText(), /· round /);
+  await f.run("next");
+  assert.match(f.widgetText(), /Implementation 2\/2 · round 1 · Add coverage/);
 });
 
 it("resumes an interrupted saved phase after switching sessions, with just its existing kickoff", async (t) => {
@@ -2760,6 +2768,7 @@ const viewReviewIssues = "View open issues";
 
 it("pauses after two repair returns and requires an explicit decision after resume", async (t) => {
   const f = fixture(t);
+  f.setUiMode("tui");
   await f.open(f.savedPhase("prepare"));
   initGit(f);
   await f.run("next");
@@ -2769,11 +2778,14 @@ it("pauses after two repair returns and requires an explicit decision after resu
     content = "### [Major] Incorrect value\nStatus: open\n",
   ) => f.editArtifact({ artifact: "review", operation: "create", content });
   for (let round = 0; round <= 2; round++) {
+    const label = `1/1 · round ${round + 1} · Update value`;
+    assert.ok(f.widgetText().includes(`Implementation ${label}`));
     writeFileSync(f.source, `export const value = ${round + 2};\n`);
     await f.run("next");
     const state = f.state();
     assert.equal(state.phase, "review", f.notices.join("\n"));
     assert.equal(state.reviewRound, round);
+    assert.ok(f.widgetText().includes(`Review ${label}`));
     const kickoff = f.messages.at(-1)!.content;
     if (!round) {
       assert.match(kickoff, /full step diff/);
@@ -2812,8 +2824,11 @@ it("pauses after two repair returns and requires an explicit decision after resu
   const review = f.session();
   await f.open(implementation);
   const messages = f.messages.length;
+  f.setUiMode("tui");
   await f.run("resume");
   assert.equal(f.session(), review);
+  assert.match(f.widgetText(), /Review 1\/1 · round 3 · Update value/);
+  f.setUiMode("rpc");
   assert.equal(
     f.messages.length,
     messages,
