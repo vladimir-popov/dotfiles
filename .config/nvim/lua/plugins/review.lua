@@ -6,6 +6,7 @@ return {
         "MunifTanjim/nui.nvim",
     },
     event = "VeryLazy",
+    cmd = { "ReviewSendToPi" },
     keys = {
         { "<leader>rr", "<cmd>Review<cr>",         desc = "Review working tree" },
         { "<leader>rc", "<cmd>Review commits<cr>", desc = "Review commits" },
@@ -26,10 +27,9 @@ return {
     -- :ReviewClearComments command when you're done with the comments and want
     -- to archive them without sending anything to Pi.
     --
-    -- To send comments to Pi, open the preview with C or :Review export and
-    -- run :ReviewSendToPi there. It sends the Markdown you previewed and only
-    -- archives the comments once Pi accepts the prompt and the active review
-    -- still matches the snapshot. Both commands preserve reviewed-file marks.
+    -- :ReviewSendToPi works from any buffer. It focuses Pi and pastes the
+    -- current comments as a draft; edit them there and submit when ready.
+    -- Pasting does not clear comments or reviewed-file marks.
     config = function(_, opts)
         require("review").setup(opts)
         local export = require("review.export")
@@ -81,75 +81,36 @@ return {
             notify("Review comments archived; reviewed-file marks kept")
         end, { desc = "Archive review comments without clearing reviewed-file marks" })
 
-        -- C and :Review export both open the preview through to_clipboard().
-        -- Let the original function open it as usual, then add :ReviewSendToPi
-        -- only to the new preview buffer. The normal export behavior is unchanged.
-        -- on_export is not a preview-open hook: q also calls it before closing.
-        local to_clipboard = export.to_clipboard
-        export.to_clipboard = function()
-            local previous = vim.api.nvim_get_current_buf()
-            to_clipboard()
-            local buf = vim.api.nvim_get_current_buf()
-            if buf == previous or vim.bo[buf].bufhidden ~= "wipe" or store.count() == 0 then
+        vim.api.nvim_create_user_command("ReviewSendToPi", function()
+            if pending then
+                notify("Waiting for Pi to confirm the draft", vim.log.levels.WARN)
+                return
+            end
+            store.load()
+            if store.count() == 0 then
+                notify("No review comments to send")
+                return
+            end
+            if not storage.get_storage_path() or not vim.deep_equal(store.get_all_by_file(), storage.load()) then
+                notify("Active comments do not match the saved comments for this repository", vim.log.levels.WARN)
                 return
             end
             local loaded, pi = pcall(require, "pi-nvim")
-            if not loaded or type(pi.submit_prompt) ~= "function" then
+            if not loaded or type(pi.paste_prompt) ~= "function" then
+                notify("Pi draft integration is unavailable", vim.log.levels.ERROR)
                 return
             end
-            local function preview_text()
-                return table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n")
-            end
-            local path = storage.get_storage_path()
-            local comments = vim.deepcopy(store.get_all_by_file())
-            local markdown = preview_text()
-            if markdown ~= export.generate_markdown() then
-                return
-            end
-            local accepted = false
-            local function is_current()
-                return path
-                    and storage.get_storage_path() == path
-                    and vim.deep_equal(comments, store.get_all_by_file())
-                    and vim.deep_equal(comments, storage.load())
-            end
-            -- Preview-only command to send this Markdown to Pi. Archive the
-            -- comments only after Pi confirms receipt and the review still matches.
-            vim.api.nvim_buf_create_user_command(buf, "ReviewSendToPi", function()
-                if accepted or pending then
-                    notify(
-                        accepted and "Pi already accepted this preview" or "Waiting for Pi to confirm submission",
-                        vim.log.levels.WARN
-                    )
-                    return
+            pending = true
+            local ok, err = pcall(pi.paste_prompt, export.generate_markdown(), function(paste_err)
+                pending = false
+                if paste_err then
+                    notify(paste_err .. "; comments kept", vim.log.levels.ERROR)
                 end
-                if not is_current() or markdown ~= preview_text() or markdown ~= export.generate_markdown() then
-                    notify("Review preview is stale; reopen it with C", vim.log.levels.WARN)
-                    return
-                end
-                pending = true
-                pi.submit_prompt(markdown, function(err)
-                    pending = false
-                    if err then
-                        notify(err .. "; comments kept", vim.log.levels.ERROR)
-                        return
-                    end
-                    accepted = true
-                    if not is_current() then
-                        notify(
-                            "Pi accepted the comments, but the active review changed; nothing archived",
-                            vim.log.levels.WARN
-                        )
-                        return
-                    end
-                    local ok, archive_err = archive_comments(path)
-                    if not ok then
-                        notify("Pi accepted the comments, but cleanup failed: " .. archive_err, vim.log.levels.ERROR)
-                        return
-                    end
-                    notify("Pi accepted the comments; archived and reviewed-file marks kept")
-                end)
-            end, { desc = "Send this review preview to Pi and archive its comments on confirmation" })
-        end
+            end)
+            if not ok then
+                pending = false
+                notify(tostring(err) .. "; comments kept", vim.log.levels.ERROR)
+            end
+        end, { desc = "Open review comments in Pi as an editable draft" })
     end,
 }
