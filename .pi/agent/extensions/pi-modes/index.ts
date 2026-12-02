@@ -1,22 +1,32 @@
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type {
+  ExtensionAPI,
+  ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
 
 const USAGE = "Usage: /ro [on|off|toggle|status]";
+const DEFAULT_TOGGLE_SHORTCUT = "alt+r";
 
 type PiModesSettings = {
+  toggleShortcut?: unknown;
   readOnlyTools?: unknown;
   editingTools?: unknown;
 };
 
 function readToolList(value: unknown, settingName: string): string[] {
-  if (!Array.isArray(value) || !value.every((name) => typeof name === "string" && name.trim())) {
-    throw new Error(`pi-modes.${settingName} must be an array of non-empty tool names`);
+  if (
+    !Array.isArray(value) ||
+    !value.every((name) => typeof name === "string" && name.trim())
+  ) {
+    throw new Error(
+      `pi-modes.${settingName} must be an array of non-empty tool names`,
+    );
   }
   return value.map((name) => name.trim());
 }
 
 /**
- * Switches between the initial and read-only tool sets with `/ro` or Alt+R.
- * The shortcut leaves the editor draft untouched. Tool lists come from settings.json.
+ * Switches between the initial and read-only tool sets with `/ro` or a shortcut.
+ * The shortcut and tool lists come from settings.json. Toggling leaves the editor draft intact.
  */
 export default function readOnlyModeExtension(pi: ExtensionAPI): void {
   let readOnly = false;
@@ -28,11 +38,12 @@ export default function readOnlyModeExtension(pi: ExtensionAPI): void {
     const activeTools = pi.getActiveTools();
     const knownTools = new Set([...allowedTools, ...blockedTools]);
     const unknownTools = activeTools.filter((name) => !knownTools.has(name));
-    const indicator = unknownTools.length > 0
-      ? `⁉️ (${unknownTools.join(", ")})`
-      : activeTools.some((name) => blockedTools.has(name))
-        ? "🚀"
-        : "👀";
+    const indicator =
+      unknownTools.length > 0
+        ? `⁉️ (${unknownTools.join(", ")})`
+        : activeTools.some((name) => blockedTools.has(name))
+          ? "🚀"
+          : "👀";
     ctx.ui.setStatus("pi-modes", indicator);
   }
 
@@ -40,7 +51,9 @@ export default function readOnlyModeExtension(pi: ExtensionAPI): void {
     let reason: string | undefined;
     // Tool-set owners can veto synchronously without pi-modes knowing about them.
     pi.events.emit("tool-mode:before-change", {
-      deny: (message: string) => { reason ??= message; },
+      deny: (message: string) => {
+        reason ??= message;
+      },
     });
     return reason;
   }
@@ -54,7 +67,9 @@ export default function readOnlyModeExtension(pi: ExtensionAPI): void {
     readOnly = enabled;
     if (readOnly) {
       const knownTools = new Set(pi.getAllTools().map((tool) => tool.name));
-      pi.setActiveTools([...allowedTools].filter((name) => knownTools.has(name)));
+      pi.setActiveTools(
+        [...allowedTools].filter((name) => knownTools.has(name)),
+      );
     } else {
       pi.setActiveTools(defaultTools ?? pi.getActiveTools());
     }
@@ -69,11 +84,35 @@ export default function readOnlyModeExtension(pi: ExtensionAPI): void {
   pi.on("session_start", async (_event, ctx) => {
     const settings = pi.getSettings() as Record<string, unknown>;
     const modesSettings = (settings["pi-modes"] ?? {}) as PiModesSettings;
-    allowedTools = new Set(readToolList(modesSettings.readOnlyTools, "readOnlyTools"));
-    blockedTools = new Set(readToolList(modesSettings.editingTools, "editingTools"));
+    allowedTools = new Set(
+      readToolList(modesSettings.readOnlyTools, "readOnlyTools"),
+    );
+    blockedTools = new Set(
+      readToolList(modesSettings.editingTools, "editingTools"),
+    );
     readOnly = false;
     defaultTools = pi.getActiveTools();
     updateStatus(ctx);
+
+    const configuredShortcut = modesSettings.toggleShortcut;
+    const shortcut =
+      typeof configuredShortcut === "string" ? configuredShortcut.trim() : "";
+    if (configuredShortcut !== undefined && !shortcut) {
+      ctx.ui.notify(
+        "pi-modes.toggleShortcut must be a non-empty key string; using Alt+R.",
+        "warning",
+      );
+    }
+    // Settings are available here, before Pi installs the editor shortcuts.
+    pi.registerShortcut(
+      (shortcut || DEFAULT_TOGGLE_SHORTCUT) as Parameters<
+        ExtensionAPI["registerShortcut"]
+      >[0],
+      {
+        description: "Toggle read-only mode (/ro)",
+        handler: toggleMode,
+      },
+    );
   });
 
   // Pi dispatches resource discovery after all session_start handlers finish.
@@ -103,17 +142,16 @@ export default function readOnlyModeExtension(pi: ExtensionAPI): void {
           toggleMode(ctx);
           return;
         case "status":
-          ctx.ui.notify(modeChangeDenial() ?? `Read-only mode is ${readOnly ? "on" : "off"}.`, "info");
+          ctx.ui.notify(
+            modeChangeDenial() ??
+              `Read-only mode is ${readOnly ? "on" : "off"}.`,
+            "info",
+          );
           return;
         default:
           ctx.ui.notify(`${USAGE}\nUnknown argument: ${tokens[0]}`, "warning");
       }
     },
-  });
-
-  pi.registerShortcut("alt+r", {
-    description: "Toggle read-only mode (/ro)",
-    handler: toggleMode,
   });
 
   pi.on("tool_call", async (event, ctx) => {
@@ -124,7 +162,8 @@ export default function readOnlyModeExtension(pi: ExtensionAPI): void {
       if (typeof command !== "string" || !ctx.hasUI) {
         return {
           block: true,
-          reason: "Bash is blocked in read-only mode unless an interactive approval is available.",
+          reason:
+            "Bash is blocked in read-only mode unless an interactive approval is available.",
         };
       }
 
@@ -133,7 +172,10 @@ export default function readOnlyModeExtension(pi: ExtensionAPI): void {
         `Read-only mode blocks Bash by default. Allow this exact command once?\n\n${command}`,
       );
       if (!approved || event.input.command !== command) {
-        return { block: true, reason: "Bash command not approved in read-only mode." };
+        return {
+          block: true,
+          reason: "Bash command not approved in read-only mode.",
+        };
       }
       return;
     }

@@ -1072,7 +1072,8 @@ markers when present.
 
 The extension applies the phase's tool set when opening its session and selects it again in
 `before_agent_start`. A `tool_call` hook still checks calls against the phase's rules. The phase
-owns tool access in task sessions, so `pi-modes` refuses `/ro` and Alt+R mode changes with a warning.
+owns tool access in task sessions, so `pi-modes` refuses mode changes from `/ro` and its shortcut
+with a warning.
 The artifact tool is always retained in active task phases, including when
 `phaseTools` replaces the default list; Complete exposes only `read` and artifact editing. Research, Roadmap,
 Step preparation, Review, Manual review, and Commit use read-only tools by default. `/task next`

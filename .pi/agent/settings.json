@@ -8,6 +8,7 @@
     "enabledByDefault": false
   },
   "pi-modes": {
+    "toggleShortcut": "alt+p",
     "readOnlyTools": [
       "read",
       "grep",

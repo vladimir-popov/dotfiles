@@ -5,13 +5,16 @@ restricted research tool set. Mode state is session-runtime-local, starts off, a
 
 ## Commands
 
-- `/ro`, `/ro toggle`, or **Alt+R** toggles read-only mode.
+- `/ro`, `/ro toggle`, or the configured shortcut (**Alt+R** by default) toggles read-only mode.
 - `/ro on` enables it; `/ro off` disables it.
 - `/ro status` reports the current mode.
 
-**Alt+R** works while you are composing a prompt and while Pi is working. It does not edit or
-submit the editor draft. Switching does not cancel tool calls that have already been approved or
-started. On macOS, configure Option as Meta in your terminal if Alt shortcuts are not recognized.
+The shortcut works while you are composing a prompt and while Pi is working. It does not edit
+or submit the editor draft. Switching does not cancel tool calls that have already been approved
+or started. On macOS, configure Option as Meta in your terminal if Alt shortcuts are not recognized.
+
+To change the shortcut, set `pi-modes.toggleShortcut` in `~/.pi/agent/settings.json` to a Pi key
+string such as `"alt+o"`, then run `/reload`.
 
 If another extension owns the session's tool set, mode changes are refused with a warning and
 `/ro status` explains why. To opt in, listen for `tool-mode:before-change` on `pi.events` and
