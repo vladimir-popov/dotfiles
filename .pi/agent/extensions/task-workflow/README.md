@@ -1,10 +1,21 @@
 # Task workflow
 
-**Version: 2.12.0**
+**Version: 2.12.1**
 
 A [Pi](https://pi.dev/) extension for LLM-assisted coding tasks with phase-specific context and tool permissions. It guides tasks through research, planning, implementation, and review, using purpose-specific sessions and artifacts to manage context while limiting tool access at each stage.
 
 ## Changelog
+
+### 2.12.1
+
+- Show the current implementation and review round in the phase header.
+- Keep semi-auto review paused during discussion until an explicit `/task next` or `/task accept`.
+  Ask for clarification when approval is ambiguous and give clearer recovery guidance when a
+  transition fails.
+- Require all reviewed new paths to be tracked before auto-commit. The workflow does not stage
+  new files automatically.
+- List available Pi tools separately from phase tools in `/task status`, and report context
+  sources across task sessions with `/task statistic`.
 
 ### 2.12.0
 
