@@ -9,7 +9,7 @@
  *   - Parallel: { tasks: [{ agent: "name", task: "..." }, ...] }
  *   - Chain: { chain: [{ agent: "name", task: "... {previous} ..." }, ...] }
  *
- * Uses JSON mode to capture structured output from subagents.
+ * Uses JSON mode to capture structured output and record assistant usage in the parent session.
  */
 
 import { spawn } from "node:child_process";
@@ -360,6 +360,7 @@ function createUnstartedResult(
 }
 
 async function runSingleAgent(
+	pi: Pick<ExtensionAPI, "appendUsage">,
 	dispatchDefaults: DispatchDefaults,
 	resolvedAgent: ResolvedAgent,
 	agentName: string,
@@ -462,6 +463,17 @@ async function runSingleAgent(
 				const message = eventMessage as Message;
 				currentResult.messages.push(message);
 				if (message.role === "assistant") {
+					const { provider, model, usage } = message;
+					if (
+						usage.totalTokens ||
+						usage.input ||
+						usage.output ||
+						usage.cacheRead ||
+						usage.cacheWrite ||
+						usage.cost.total
+					) {
+						pi.appendUsage({ kind: "subagent", note: agentName, provider, model, usage });
+					}
 					currentResult.usage.turns++;
 					currentResult.usage.input += message.usage.input;
 					currentResult.usage.output += message.usage.output;
@@ -727,6 +739,7 @@ export default function (pi: ExtensionAPI) {
 						: undefined;
 
 					const result = await runSingleAgent(
+						pi,
 						dispatchDefaults,
 						resolvedChain[i],
 						step.agent,
@@ -812,6 +825,7 @@ export default function (pi: ExtensionAPI) {
 
 				const results = await mapWithConcurrencyLimit(params.tasks, MAX_CONCURRENCY, async (t, index) => {
 					const result = await runSingleAgent(
+						pi,
 						dispatchDefaults,
 						resolvedTasks[index],
 						t.agent,
@@ -854,6 +868,7 @@ export default function (pi: ExtensionAPI) {
 
 			if (params.agent && params.task && resolvedSingle) {
 				const result = await runSingleAgent(
+					pi,
 					dispatchDefaults,
 					resolvedSingle,
 					params.agent,
