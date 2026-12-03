@@ -24,6 +24,15 @@ export type SessionRefs = {
   commit?: Record<string, string>;
 };
 
+/** Provenance captured when the step diff is generated, not when review closes. */
+export type DiffRevision = {
+  /** Full Git commit used for clean paths; null without a resolvable HEAD. */
+  gitHeadAtDiff: string | null;
+  baselineKind: "git-clean" | "git-with-local-changes" | "non-git-snapshot";
+  /** Changed paths whose before state came from the local baseline manifest. */
+  baselinePaths: string[];
+};
+
 /** Version-1 project-local workflow record, independent of the host and catalog. */
 export type TaskState = {
   version: 1;
@@ -40,6 +49,8 @@ export type TaskState = {
   pendingAutoCommitEligible?: boolean;
   pendingGitRepository?: boolean;
   pendingBaselineDir?: string;
+  /** Provenance for the current implementation diff, absent for legacy rounds. */
+  pendingDiffRevision?: DiffRevision;
   commitPendingFiles?: string[];
   commitPendingHashes?: Record<string, string | null>;
   commitReady?: boolean;

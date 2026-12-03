@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import registerTaskWorkflow from "./src/index.ts";
 
-const APP_VERSION = "2.12.1";
+const APP_VERSION = "2.13.0";
 
 /** Register the task workflow extension from its stable Pi entry point. */
 export default function taskExtension(pi: ExtensionAPI): void {

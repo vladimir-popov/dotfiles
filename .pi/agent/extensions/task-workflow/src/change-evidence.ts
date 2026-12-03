@@ -13,9 +13,10 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { basename, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import picomatch from "picomatch";
-import type { TaskState } from "./phase-model.ts";
+import { MANUAL_REVIEW_HISTORY_DIR } from "./manual-review-history.ts";
+import type { DiffRevision, TaskState } from "./phase-model.ts";
 import {
   DEFAULT_SNAPSHOT_MAX_FILES,
   DEFAULT_SNAPSHOT_MAX_MIB,
@@ -26,12 +27,15 @@ import { runtimeDir, taskDir } from "./task-state.ts";
 
 function exclusions(state: TaskState): string[] {
   const paths = [taskDir(state), runtimeDir(state), state.contextPath];
-  return paths.flatMap((path) => {
-    const rel = relative(state.projectRoot, path);
-    return rel && rel !== ".." && !rel.startsWith(`..${sep}`)
-      ? [`:(exclude)${rel}`]
-      : [];
-  });
+  return [
+    ...paths.flatMap((path) => {
+      const rel = relative(state.projectRoot, path);
+      return rel && rel !== ".." && !rel.startsWith(`..${sep}`)
+        ? [`:(exclude)${rel}`]
+        : [];
+    }),
+    `:(glob,exclude).agents/task-workflow/*/${MANUAL_REVIEW_HISTORY_DIR}/**`,
+  ];
 }
 
 /** Local baseline manifest and snapshot paths used to reconstruct implementation changes. */
@@ -61,7 +65,11 @@ async function projectFiles(
       if (excludedDirectories.has(resolve(path)) || entry.isSymbolicLink())
         continue;
       if (entry.isDirectory()) {
-        if (entry.name !== ".git") stack.push(path);
+        const isHistory =
+          entry.name === MANUAL_REVIEW_HISTORY_DIR &&
+          dirname(directory) ===
+            join(state.projectRoot, ".agents", "task-workflow");
+        if (entry.name !== ".git" && !isHistory) stack.push(path);
       } else if (entry.isFile()) {
         files.add(relative(state.projectRoot, path));
         if (maxFiles && files.size > maxFiles)
@@ -239,13 +247,30 @@ function worktreeEntry(path: string) {
   }
 }
 
-/** Generate baseline-relative diff text and the corresponding changed paths. */
+function resolveGitHead(root: string): string | null {
+  try {
+    return git(root, ["rev-parse", "--verify", "HEAD^{commit}"]);
+  } catch {
+    // An unborn repository has no commit, but may still have untracked changes.
+    return null;
+  }
+}
+
+/** Generate a baseline-relative diff and identify the Git and local sources of its before state. */
 export async function implementationDiff(
   state: TaskState,
   baseline: Baseline,
   config: Config,
   onProgress?: (message: string) => void,
-): Promise<{ diff: string; files: string[]; patches: Map<string, string> }> {
+): Promise<{
+  diff: string;
+  files: string[];
+  patches: Map<string, string>;
+  revision: DiffRevision;
+}> {
+  const gitHeadAtDiff = baseline.gitRepository
+    ? resolveGitHead(state.projectRoot)
+    : null;
   const patches = new Map<string, string>();
   const includes = config.include?.length ? config.include : undefined;
   const excludes = config.exclude ?? [];
@@ -294,7 +319,13 @@ export async function implementationDiff(
     } else {
       const tracked = git(state.projectRoot, ["ls-files", "--", file]);
       patch = tracked
-        ? git(state.projectRoot, ["diff", "--binary", "HEAD", "--", file])
+        ? git(state.projectRoot, [
+            "diff",
+            "--binary",
+            gitHeadAtDiff ?? "HEAD",
+            "--",
+            file,
+          ])
         : diffNoIndex(state.projectRoot, null, current, file);
     }
     if (patch) patches.set(file, patch);
@@ -305,10 +336,20 @@ export async function implementationDiff(
       await new Promise<void>((done) => setImmediate(done));
     }
   }
+  const files = [...patches.keys()];
   return {
     diff: [...patches.values()].join("\n\n"),
-    files: [...patches.keys()],
+    files,
     patches,
+    revision: {
+      gitHeadAtDiff,
+      baselineKind: !baseline.gitRepository
+        ? "non-git-snapshot"
+        : baseline.paths.size
+          ? "git-with-local-changes"
+          : "git-clean",
+      baselinePaths: files.filter((file) => baseline.paths.has(file)).sort(),
+    },
   };
 }
 

@@ -1,13 +1,16 @@
 # Task workflow
 
-**Version: 2.12.1**
+**Version: 2.13.0**
 
 A [Pi](https://pi.dev/) extension for LLM-assisted coding tasks with phase-specific context and tool permissions. It guides tasks through research, planning, implementation, and review, using purpose-specific sessions and artifacts to manage context while limiting tool access at each stage.
 
 ## Changelog
 
-### 2.12.1
+### 2.13.0
 
+- Archive each completed Manual Review cycle with the reviewed diff, its Git and baseline
+  metadata, agreed findings, and explicit praise. The archive stays outside task context and
+  is not used by later workflow phases.
 - Show the current implementation and review round in the phase header.
 - Keep semi-auto review paused during discussion until an explicit `/task next` or `/task accept`.
   Ask for clarification when approval is ambiguous and give clearer recovery guidance when a
@@ -712,6 +715,21 @@ findings result proceeds to Commit. Manual review does not recompute the diff. I
 changed, explicitly ask in Manual review to return to Implementation for a fresh automated
 review before proceeding. After repair or an explicit re-review request, `/task next` in
 Implementation starts a new automated Review round.
+
+**History.** After a successful `/task next` or `/task accept` transition out of Manual review,
+the extension writes one new JSON record under
+`.agents/task-workflow/<task-id>/manual-review-history/`, next to `context/`. It keeps the exact
+reviewed implementation diff, the task, step and cycle identifiers, the transition destination,
+and model-extracted agreed findings and explicit praise about engineering decisions. Its
+`diffRevision` records the full Git commit at diff generation (`gitHeadAtDiff`, or `null` when
+unavailable), the kind of baseline (`git-clean`, `git-with-local-changes`, or `non-git-snapshot`),
+and changed paths whose before state was taken from the local baseline (`baselinePaths`).
+The original snapshots are not archived; older rounds without provenance use `diffRevision: null`.
+No extra command or confirmation is needed; a blocked or cancelled transition records nothing.
+Records are not loaded into task context or included in implementation snapshots or diffs.
+An excerpted discussion is marked in the record. Invalid feedback is stored as `null` rather than
+as empty lists. Archival errors are reported without preventing the transition. The history is
+part of the task directory and is removed if you delete the task.
 
 #### Commit
 

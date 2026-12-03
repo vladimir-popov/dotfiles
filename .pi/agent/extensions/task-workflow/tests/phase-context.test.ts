@@ -183,6 +183,10 @@ function fixture(
   let onStatus: (key: string, value?: string) => void = () => {};
   let onMessage: (message: Delivered) => void = () => {};
   let manualReviewFindings: string[] = [];
+  let manualReviewFeedback: unknown = {
+    agreedFindings: [],
+    positiveFeedback: [],
+  };
   let transitionQuestions: string[] = [];
   let transitionProposal: string | ((input: string) => string) = "";
   const deliver = (message: Message, options?: { triggerTurn?: boolean }) => {
@@ -535,6 +539,7 @@ function fixture(
                   ? transitionProposal(request.messages[0].content[0].text)
                   : transitionProposal,
               manualReviewFindings,
+              manualReviewFeedback,
               researchHandoff: {
                 decisions: [],
                 proposal: null,
@@ -775,6 +780,12 @@ function fixture(
     saveKickoff(message: Message) {
       appendEntry({ type: "custom_message", ...message });
     },
+    saveUserMessage(text: string) {
+      appendEntry({
+        type: "message",
+        message: { role: "user", content: text },
+      });
+    },
     saveAssistantSummary(text: string) {
       appendEntry({
         type: "message",
@@ -799,6 +810,9 @@ function fixture(
     },
     setManualFindings: (findings: string[]) => {
       manualReviewFindings = findings;
+    },
+    setManualReviewFeedback: (feedback: unknown) => {
+      manualReviewFeedback = feedback;
     },
     setCommitDraft: (text: string) => {
       commitDraft = text;
@@ -3490,15 +3504,12 @@ it("carries automated and manual repairs through verified Commit and preserves r
   const f = fixture(t);
   await f.open(f.savedPhase("prepare"));
   const git = initGit(f);
-  writeFileSync(
-    f.configPath,
-    JSON.stringify({
-      mode: "semi-auto",
-      autoCommit: false,
-      manualReview: true,
-      allowTreeNavigation: true,
-    }),
-  );
+  f.writeGlobalConfig({
+    mode: "semi-auto",
+    autoCommit: false,
+    manualReview: true,
+    allowTreeNavigation: true,
+  });
   const originalContext = readFileSync(f.contextPath, "utf8");
   await f.run("next");
   const file = f.session();
@@ -3608,6 +3619,15 @@ it("carries automated and manual repairs through verified Commit and preserves r
   assert.ok(f.checkWrite()?.block);
 
   const beforeManualRepair = readdirSync(artifacts).sort();
+  const history = join(dirname(f.statePath), "manual-review-history");
+  const firstDiff = readFileSync(diffPath, "utf8");
+  const firstFeedback = {
+    agreedFindings: ["Use the documented example value."],
+    positiveFeedback: [
+      "HISTORY_ONLY: Preserving the export avoids breaking consumers.",
+    ],
+  };
+  f.setManualReviewFeedback(firstFeedback);
   // Manual review forwards actionable findings without recomputing the diff.
   changeValue(5);
   f.setManualFindings([
@@ -3624,6 +3644,22 @@ it("carries automated and manual repairs through verified Commit and preserves r
     /Manual-review findings:\n- Use the documented example value\.\n- Keep the exported name\./,
   );
   assert.deepEqual(readdirSync(artifacts).sort(), beforeManualRepair);
+  const [firstArchive] = readdirSync(history);
+  const firstArchivePath = join(history, firstArchive);
+  const firstArchiveText = readFileSync(firstArchivePath, "utf8");
+  const firstRecord = JSON.parse(firstArchiveText);
+  assert.equal(firstRecord.taskId, id);
+  assert.equal(firstRecord.projectRoot, f.cwd);
+  assert.equal(firstRecord.step, 1);
+  assert.equal(firstRecord.manualReviewCycle, 1);
+  assert.equal(firstRecord.destination, "implement");
+  assert.equal(firstRecord.diff, firstDiff);
+  assert.deepEqual(firstRecord.diffRevision, {
+    gitHeadAtDiff: git("rev-parse", "HEAD"),
+    baselineKind: "git-clean",
+    baselinePaths: [],
+  });
+  assert.deepEqual(firstRecord.feedback, firstFeedback);
   const manualPrompt = assertContextEntry(f, manual).text;
   assert.match(manualPrompt, /Current repair handoff:/);
   assert.doesNotMatch(
@@ -3680,6 +3716,7 @@ it("carries automated and manual repairs through verified Commit and preserves r
   assert.match(reviewedDiff, /\+export const value = 7;/);
   await f.run("next");
   const beforeCommit = f.messages.length;
+  f.setManualReviewFeedback({ agreedFindings: [], positiveFeedback: [] });
   writeFileSync(
     join(dirname(f.configPath), "commit-skill.md"),
     "Fixture commit drafting guidance.",
@@ -3695,6 +3732,37 @@ it("carries automated and manual repairs through verified Commit and preserves r
   assert.equal(f.state().commitReady, true, f.notices.join("\n"));
   assert.ok(f.checkWrite()?.block);
   assertContextEntry(f);
+  const archives = readdirSync(history);
+  assert.equal(archives.length, 2);
+  assert.equal(readFileSync(firstArchivePath, "utf8"), firstArchiveText);
+  const secondRecord = JSON.parse(
+    readFileSync(
+      join(
+        history,
+        archives.find((name) => name !== firstArchive)!,
+      ),
+      "utf8",
+    ),
+  );
+  assert.equal(secondRecord.manualReviewCycle, 2);
+  assert.notEqual(
+    secondRecord.manualReviewSession,
+    firstRecord.manualReviewSession,
+  );
+  assert.equal(secondRecord.destination, "commit");
+  assert.equal(secondRecord.diff, reviewedDiff);
+  assert.deepEqual(secondRecord.feedback, {
+    agreedFindings: [],
+    positiveFeedback: [],
+  });
+  assert.doesNotMatch(
+    JSON.stringify({
+      calls: f.modelCalls,
+      messages: f.messages,
+      prompt: f.prompt(),
+    }),
+    /HISTORY_ONLY|manual-review-history/,
+  );
   assert.deepEqual(
     f.messages
       .slice(beforeCommit)
@@ -3758,6 +3826,8 @@ it("carries automated and manual repairs through verified Commit and preserves r
   );
   assert.equal(readFileSync(f.contextPath, "utf8"), indexedContext);
   assert.equal(readFileSync(resultPath, "utf8"), reusable);
+  assert.deepEqual(readdirSync(history).sort(), archives.sort());
+  assert.equal(readFileSync(firstArchivePath, "utf8"), firstArchiveText);
 });
 
 for (const format of [
@@ -3893,6 +3963,150 @@ it("auto-commits a reviewed unstaged deletion", async (t) => {
   assert.equal(f.state().phase, "complete", f.notices.join("\n"));
   assert.equal(git("diff", "HEAD^", "HEAD", "--name-status"), "D\texample.ts");
 });
+
+for (const destination of ["implement", "commit"] as const) {
+  it(`archives Manual Review to ${destination} only after a confirmed switch`, async (t) => {
+    const f = fixture(t);
+    const file = f.savedPhase("manual-review", { completedSteps: [1] });
+    f.writeArtifact("implementation-1.diff", "Reviewed implementation\n");
+    await f.open(file);
+    f.saveUserMessage(
+      "EARLY_PRAISE: Keeping the export avoids breaking consumers.",
+    );
+    f.writeState({ ...f.state(), interruptedSession: file });
+    await f.run("resume");
+    for (let i = 0; i < 17; i++)
+      f.saveAssistantSummary(`Review discussion ${i}`);
+    f.setManualFindings(
+      destination === "implement" ? ["Retain the old signature."] : [],
+    );
+    f.setManualReviewFeedback({
+      agreedFindings: [],
+      positiveFeedback: ["Keeping the export avoids breaking consumers."],
+    });
+    const history = join(dirname(f.statePath), "manual-review-history");
+
+    f.setTransition(["Which signature should be kept?"]);
+    await f.run("next");
+    assert.equal(f.state().phase, "manual-review");
+    assert.ok(!existsSync(history));
+    const assessment = f.modelCalls.at(-1)!;
+    assert.match(assessment.systemPrompt, /explicit praise by the user/);
+    assert.match(assessment.input, /Supplemental discussion.*\n.*EARLY_PRAISE/);
+
+    f.setTransition([]);
+    f.cancelNextSwitch();
+    await f.run("accept Keep the reviewed export.");
+    assert.equal(f.state().phase, "manual-review");
+    assert.deepEqual(f.state().completedSteps, [1]);
+    assert.equal(f.session(), file);
+    assert.ok(!existsSync(history));
+
+    await f.run("accept Keep the reviewed export.");
+    assert.equal(f.state().phase, destination, f.notices.join("\n"));
+    const archives = readdirSync(history);
+    assert.equal(archives.length, 1);
+    const record = JSON.parse(readFileSync(join(history, archives[0]), "utf8"));
+    assert.equal(record.command, "accept");
+    assert.equal(record.discussionExcerpted, false);
+    assert.equal(record.destination, destination);
+  });
+}
+
+it("archives the reviewed diff even if the feedback payload is invalid", async (t) => {
+  const f = fixture(t);
+  await f.open(f.savedPhase("manual-review", { completedSteps: [1] }));
+  f.writeArtifact("implementation-1.diff", "Reviewed implementation\n");
+  f.setManualReviewFeedback({
+    agreedFindings: [],
+    positiveFeedback: "Not an array",
+  });
+  await f.run("next");
+  assert.equal(f.state().phase, "commit", f.notices.join("\n"));
+  const history = join(dirname(f.statePath), "manual-review-history");
+  const [file] = readdirSync(history);
+  const record = JSON.parse(readFileSync(join(history, file), "utf8"));
+  assert.equal(record.diff, "Reviewed implementation\n");
+  assert.equal(
+    record.diffRevision,
+    null,
+    "legacy rounds have no known revision",
+  );
+  assert.equal(record.feedback, null);
+  assert.match(f.notices.join("\n"), /feedback extraction was incomplete/);
+});
+
+for (const gitRepository of [false, true]) {
+  it(`archives revision metadata for a local baseline (Git: ${gitRepository})`, async (t) => {
+    const f = fixture(t);
+    await f.open(f.savedPhase("prepare"));
+    const git = gitRepository ? initGit(f) : undefined;
+    f.writeGlobalConfig({
+      mode: "semi-auto",
+      autoCommit: false,
+      manualReview: true,
+    });
+    writeFileSync(f.source, "export const value = 2;\n");
+    await f.run("next");
+    assert.equal(f.state().phase, "implement", f.notices.join("\n"));
+    const reviewedHead = git?.("rev-parse", "HEAD") ?? null;
+    writeFileSync(f.source, "export const value = 3;\n");
+    writeFileSync(join(f.cwd, "new.ts"), "export const added = true;\n");
+    await f.run("next");
+    assert.equal(f.state().phase, "review", f.notices.join("\n"));
+    f.writeArtifact(
+      "review-1-round-0.md",
+      "# Review: step 1\n\n## Findings\n\nNo findings.\n",
+    );
+    f.writeState({ ...f.state(), reviewPending: false });
+    await f.run("next");
+    assert.equal(f.state().phase, "manual-review", f.notices.join("\n"));
+    if (git) {
+      git("commit", "--allow-empty", "-qm", "Move HEAD during Manual Review");
+      assert.notEqual(git("rev-parse", "HEAD"), reviewedHead);
+    }
+    await f.run("next");
+    assert.equal(f.state().phase, "commit", f.notices.join("\n"));
+    const history = join(dirname(f.statePath), "manual-review-history");
+    const [file] = readdirSync(history);
+    const record = JSON.parse(readFileSync(join(history, file), "utf8"));
+    assert.match(record.diff, /^-export const value = 2;$/m);
+    assert.deepEqual(record.diffRevision, {
+      gitHeadAtDiff: reviewedHead,
+      baselineKind: gitRepository
+        ? "git-with-local-changes"
+        : "non-git-snapshot",
+      baselinePaths: ["example.ts"],
+    });
+  });
+}
+
+for (const gitRepository of [false, true]) {
+  it(`excludes other tasks' review archives from implementation evidence (Git: ${gitRepository})`, async (t) => {
+    const f = fixture(t);
+    await f.open(f.savedPhase("prepare"));
+    if (gitRepository) initGit(f);
+    const otherHistory = join(
+      dirname(dirname(f.statePath)),
+      "other-task",
+      "manual-review-history",
+    );
+    mkdirSync(otherHistory, { recursive: true });
+    writeFileSync(join(otherHistory, "previous.json"), "Previously archived.");
+    await f.run("next");
+    assert.equal(f.state().phase, "implement", f.notices.join("\n"));
+    writeFileSync(join(otherHistory, "new.json"), "HISTORY_ONLY");
+    writeFileSync(f.source, "export const value = 2;\n");
+    await f.run("next");
+    assert.equal(f.state().phase, "review", f.notices.join("\n"));
+    const diff = readFileSync(
+      join(dirname(f.contextPath), "implementation-1.diff"),
+      "utf8",
+    );
+    assert.match(diff, /^\+export const value = 2;$/m);
+    assert.doesNotMatch(diff, /HISTORY_ONLY|manual-review-history/);
+  });
+}
 
 it("reviews and commits a dangling symlink even when it is the only change", async (t) => {
   const f = fixture(t);
