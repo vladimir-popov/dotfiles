@@ -181,7 +181,7 @@ function fixture(
     writeFileSync(session, JSON.stringify(entries));
   }
   let onStatus: (key: string, value?: string) => void = () => {};
-  let onMessage: (message: Delivered) => void = () => {};
+  let onMessage: (message: Delivered) => void | Promise<void> = () => {};
   let manualReviewFindings: string[] = [];
   let manualReviewFeedback: unknown = {
     agreedFindings: [],
@@ -197,7 +197,7 @@ function fixture(
     };
     appendEntry({ type: "custom_message", ...message });
     messages.push(delivered);
-    onMessage(delivered);
+    return onMessage(delivered);
   };
   const hooks = new Map<
     string,
@@ -4034,6 +4034,44 @@ it("archives the reviewed diff even if the feedback payload is invalid", async (
   );
   assert.equal(record.feedback, null);
   assert.match(f.notices.join("\n"), /feedback extraction was incomplete/);
+});
+
+it("archives Manual Review before a repair turn can advance to another session", async (t) => {
+  const f = fixture(t);
+  await f.open(f.savedPhase("prepare"));
+  f.writeGlobalConfig({ mode: "semi-auto", manualReview: true });
+  writeFileSync(f.source, baselineSource);
+  await f.run("next");
+  writeFileSync(f.source, "export const value = 2;\n");
+  await f.run("next");
+  f.writeArtifact(
+    "review-1-round-0.md",
+    "# Review: step 1\n\n## Findings\n\nNo findings.\n",
+  );
+  f.writeState({ ...f.state(), reviewPending: false });
+  await f.run("next");
+  assert.equal(f.state().phase, "manual-review", f.notices.join("\n"));
+  f.setManualFindings(["Restore the original value."]);
+  f.setManualReviewFeedback(null);
+  const history = join(dirname(f.statePath), "manual-review-history");
+  let archivedAtKickoff = false;
+  let warnedAtKickoff = false;
+  f.setMessageObserver(async (message) => {
+    if (message.customType !== "task-workflow-repair") return;
+    archivedAtKickoff =
+      existsSync(history) && readdirSync(history).length === 1;
+    warnedAtKickoff = f.notices.some((notice) =>
+      notice.includes("feedback extraction was incomplete"),
+    );
+    writeFileSync(f.source, baselineSource);
+    await f.settle();
+  });
+
+  await f.run("next");
+
+  assert.equal(f.state().phase, "review", f.notices.join("\n"));
+  assert.ok(archivedAtKickoff, "Archive was missing when repair started");
+  assert.ok(warnedAtKickoff, "Archive warning was missing when repair started");
 });
 
 for (const gitRepository of [false, true]) {

@@ -3218,6 +3218,8 @@ const { switchPhase, continueTaskSession, ensurePhaseSession } =
         return ctx.switchSession(file);
       return ctx.switchSession(file, {
         withSession: async (fresh) => {
+          if (afterSwitch) await afterSwitch(fresh);
+          // The kickoff can settle and advance again, invalidating this context.
           if (kickoff)
             await fresh.sendMessage(
               {
@@ -3228,7 +3230,6 @@ const { switchPhase, continueTaskSession, ensurePhaseSession } =
               },
               { triggerTurn: true },
             );
-          if (afterSwitch) await afterSwitch(fresh);
         },
       });
     },
