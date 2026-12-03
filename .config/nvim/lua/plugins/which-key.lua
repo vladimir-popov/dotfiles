@@ -263,6 +263,12 @@ return {
                 ":let @\"=fnamemodify(expand('%'), ':~:.') | echo @\" .. ' was copied to the register \".'<cr>",
                 desc = "Yank local file path"
             },
+            {
+                "<C-Esc>",
+                [[<C-\><C-N>]],
+                mode = "t",
+                desc = "Escape terminal",
+            },
             -- Visual mode
             {
                 "<C-y>",
