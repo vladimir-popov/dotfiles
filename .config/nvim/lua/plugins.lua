@@ -235,42 +235,39 @@ GitConflictHelp — Show this help
             },
         },
     },
-    -- vscode-diff
+    -- CodeDiff
     {
-        "esmuellert/vscode-diff.nvim",
+        "esmuellert/codediff.nvim",
         dependencies = { "MunifTanjim/nui.nvim" },
         cmd = "CodeDiff",
-        config = function()
-            require("vscode-diff").setup({
-                -- diff = {
-                --     compact = false,
-                --     compact_sync_folds = false,
-                -- },
-                -- History panel configuration (for :CodeDiff history)
-                history = {
-                    position = "bottom", -- "left" or "bottom" (default: bottom)
+        opts = {
+            explorer = {
+                view_mode = "tree",
+                flatten_dirs = true,
+            },
+            history = {
+                position = "bottom", -- "left" or "bottom" (default: bottom)
+            },
+            -- Keymaps in diff view
+            keymaps = {
+                view = {
+                    next_hunk = "]h", -- Jump to next change
+                    prev_hunk = "[h", -- Jump to previous change
                 },
-                -- Keymaps in diff view
-                keymaps = {
-                    view = {
-                        next_hunk = "]h", -- Jump to next change
-                        prev_hunk = "[h", -- Jump to previous change
-                    },
-                    conflict = {
-                        accept_incoming = "<leader>ci",
-                        accept_current = "<leader>cc",
-                        accept_both = "<leader>cb",
-                        discard = "<leader>cx",
-                        accept_all_incoming = "<leader>cI",
-                        accept_all_current = "<leader>cC",
-                        accept_all_both = "<leader>cB",
-                        discard_all = "<leader>cX",
-                        next_conflict = "]c",
-                        prev_conflict = "[c",
-                    },
-                }
-            })
-        end
+                conflict = {
+                    accept_incoming = "<leader>ci",
+                    accept_current = "<leader>cc",
+                    accept_both = "<leader>cb",
+                    discard = "<leader>cx",
+                    accept_all_incoming = "<leader>cI",
+                    accept_all_current = "<leader>cC",
+                    accept_all_both = "<leader>cB",
+                    discard_all = "<leader>cX",
+                    next_conflict = "]c",
+                    prev_conflict = "[c",
+                },
+            },
+        },
     },
     -- Markdown
     {

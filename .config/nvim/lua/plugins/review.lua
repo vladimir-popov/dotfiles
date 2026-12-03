@@ -17,10 +17,6 @@ return {
         { "<leader>rx", "<cmd>Review export<cr>",  desc = "Review: export" },
     },
     opts = {
-        explorer = {
-            view_mode = "tree",
-            flatten_dirs = false,
-        },
         export = { clear_on_close = false }
     },
     -- Closing the export preview leaves review comments alone. Use the global
