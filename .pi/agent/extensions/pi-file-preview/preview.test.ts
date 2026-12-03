@@ -98,7 +98,7 @@ test("cat is plain and bat falls back only when absent", async (t) => {
   await assert.rejects(readPreview(file, "cat"), /512 KiB/);
 });
 
-test("Alt+O selects an available extension command without sending a prompt otherwise", async (t) => {
+test("Alt+O uses the Pi preview even when Neovim integration is available", async (t) => {
   const socket = process.env.PI_NVIM_SOCKET;
   t.after(() => {
     if (socket === undefined) delete process.env.PI_NVIM_SOCKET;
@@ -127,16 +127,13 @@ test("Alt+O selects an available extension command without sending a prompt othe
   await handler(ctx);
   process.env.PI_NVIM_SOCKET = "/tmp/pi-nvim.sock";
   await handler(ctx);
-  commands = ["preview-files"];
+  commands = ["open-in-nvim"];
   await handler(ctx);
-  commands = [];
-  await handler(ctx);
-  assert.deepEqual(
-    dispatched,
-    ["/preview-files", "/open-in-nvim", "/preview-files"].map((command) => [
-      command,
-      { expandPromptTemplates: true },
-    ]),
-  );
-  assert.equal(notices.length, 1);
+  assert.deepEqual(dispatched, [
+    ["/preview-files", { expandPromptTemplates: true }],
+    ["/preview-files", { expandPromptTemplates: true }],
+  ]);
+  assert.deepEqual(notices, [
+    "/preview-files is not available in this session.",
+  ]);
 });

@@ -33,6 +33,5 @@ Use `bat --list-themes` to see theme names. Omit `batTheme` to let `bat` choose 
 `/preview-files cat` or `/preview-files bat` overrides the configured viewer for one invocation.
 This is a read-only text preview, with a 512 KiB input limit and a 4 MiB viewer output limit.
 
-The extension does not bind keys. The sibling `file-open-shortcut.ts` owns `Alt+O`: it calls
-`/open-in-nvim` if `PI_NVIM_SOCKET` is set and that command is available, or `/preview-files`
-otherwise. Neither command extension depends on the other.
+The extension does not bind keys. The sibling `file-open-shortcut.ts` binds `Alt+O` to
+`/preview-files`, even when Pi runs inside Neovim.
