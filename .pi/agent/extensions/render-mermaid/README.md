@@ -44,6 +44,16 @@ A unique label can be selected directly. If a label is repeated, its occurrences
 
 Each render writes a standalone SVG to a new, unique directory under the host's system temporary directory (`/tmp` on macOS/Linux; the system temporary directory on Windows). The filename contains the diagram number and, when present, its label (for example, `2-order-flow.svg`); labels are sanitized for the filename only. The extension opens the full SVG path with the host OS's default application (`open` on macOS, `xdg-open` on Linux, and best-effort handling on Windows). The SVG remains on disk after rendering so you can copy it. If the opener fails, the command reports the path for manual access.
 
+## Tests
+
+Run the automated tests from this directory on macOS or Linux with Node.js 22.18 or later:
+
+```sh
+node --test --experimental-strip-types test/render-mermaid.test.ts
+```
+
+The tests use stub executables, so they do not require Mermaid CLI or a browser.
+
 ## Troubleshooting
 
 - **`mmdc` is unavailable:** Install the Mermaid CLI using the [official instructions](https://github.com/mermaid-js/mermaid-cli), ensure `mmdc` is on the `PATH` inherited by Pi, then restart/reload Pi as needed.

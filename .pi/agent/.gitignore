@@ -1,6 +1,8 @@
 # Секреты и локальные настройки
 /auth.json
+/mcp.json
 /models-store.json
+/trust.json
 .env
 .env.*
 
@@ -12,6 +14,8 @@ last-seen-version.json
 /task-workflow-index/
 /sessions/
 /knowledge/
+/crashes.json
+.agents/
 
 # Установленные файлы и зависимости
 /install/

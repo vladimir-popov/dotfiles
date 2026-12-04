@@ -9,7 +9,7 @@ Markdown: 100 characters per line; links and tables exempt. Align table columns.
 
 ## Project knowledge base
 
-The project knowledge base is located at ~/.pi/agent/knowledge_db/
+The project knowledge base is located at ~/.pi/agent/knowledge/
 
 Use its index.md to discover relevant knowledge when investigating or modifying
 the project.
