@@ -39,7 +39,7 @@ payload size.
   they may not add up to the net increase. Calls are not compared across branch switches, reloads,
   or resumes. The view uses the saved breakdown when available and current observations otherwise.
 - **Knowledge base:** a separate source for successful `read` results from files under
-  `~/.pi/agent/knowledge_db/`. This includes direct reads and unique, non-overlapping exact
+  `~/.pi/agent/knowledge/`. This includes direct reads and unique, non-overlapping exact
   copies returned in `codemode` output (for example, `text(await tools.read({ path }))`). Each
   observed context includes the matching contribution once per result, not also under the
   original tool. Transformed, truncated-away, ambiguous, and omitted text is not attributed.

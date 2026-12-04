@@ -150,10 +150,10 @@ test("knowledge reads count only when matched results are present in observed co
     await rm(home, { recursive: true, force: true });
   });
   const agent = join(home, ".pi", "agent");
-  const knowledge = join(agent, "knowledge_db");
+  const knowledge = join(agent, "knowledge");
   await mkdir(knowledge, { recursive: true });
-  await mkdir(join(agent, "knowledge_db-other"));
-  const unrelated = join(agent, "knowledge_db-other", "file.md");
+  await mkdir(join(agent, "knowledge-other"));
+  const unrelated = join(agent, "knowledge-other", "file.md");
   await writeFile(unrelated, "outside");
   await writeFile(join(knowledge, "private-note.md"), "private-content");
   await symlink(unrelated, join(knowledge, "outside-link.md"));
@@ -183,14 +183,14 @@ test("knowledge reads count only when matched results are present in observed co
       isError: false,
       ...extra,
     });
-  await read("knowledge", "@~/.pi/agent/knowledge_db/private-note.md");
-  await read("relative", "knowledge_db/private-note.md");
+  await read("knowledge", "@~/.pi/agent/knowledge/private-note.md");
+  await read("relative", "knowledge/private-note.md");
   await read("sibling", unrelated);
-  await read("symlink", "knowledge_db/outside-link.md");
-  await read("nested", "knowledge_db/private-note.md", {
+  await read("symlink", "knowledge/outside-link.md");
+  await read("nested", "knowledge/private-note.md", {
     parentToolCallId: "codemode",
   });
-  await read("failed", "knowledge_db/private-note.md", { isError: true });
+  await read("failed", "knowledge/private-note.md", { isError: true });
   const message = (toolCallId: string) => ({
     role: "toolResult",
     toolName: "read",
@@ -227,7 +227,7 @@ test("knowledge reads count only when matched results are present in observed co
   ]);
   assert.doesNotMatch(
     raw,
-    /private-note|private-content|outside-link|knowledge_db/,
+    /private-note|private-content|outside-link|knowledge\//,
   );
 
   const command = commands.get("context")!;
@@ -251,8 +251,8 @@ test("codemode splits only verified copies in the visible context", async (t) =>
     await rm(home, { recursive: true, force: true });
   });
   const agent = join(home, ".pi", "agent");
-  const path = join(agent, "knowledge_db", "private-knowledge.md");
-  await mkdir(join(agent, "knowledge_db"), { recursive: true });
+  const path = join(agent, "knowledge", "private-knowledge.md");
+  await mkdir(join(agent, "knowledge"), { recursive: true });
   const excerpt = "private knowledge text";
   await writeFile(path, excerpt);
   const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();

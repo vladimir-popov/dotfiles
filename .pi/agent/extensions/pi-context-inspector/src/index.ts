@@ -55,7 +55,7 @@ function helpText(): string {
     "/context help — Show this guide.",
     "",
     "A logical call is one context observation before provider serialization; provider attempt counts may differ. Estimates are not provider usage, cache accounting, or wire size. Older activity without observations cannot be reconstructed.",
-    "Knowledge base counts successful read results from ~/.pi/agent/knowledge_db/ each time they appear in observed context, including exact, unambiguous copies in codemode output. Transformed or omitted output and older reads are not attributed.",
+    "Knowledge base counts successful read results from ~/.pi/agent/knowledge/ each time they appear in observed context, including exact, unambiguous copies in codemode output. Transformed or omitted output and older reads are not attributed.",
     "For a task-workflow report across phases, use /task statistic.",
   ].join("\n");
 }
@@ -392,7 +392,7 @@ async function isKnowledgePath(path: string, cwd: string): Promise<boolean> {
     } else if (input.startsWith("file://")) input = fileURLToPath(input);
     if (!input) return false;
     const [root, file] = await Promise.all([
-      realpath(join(home, ".pi", "agent", "knowledge_db")),
+      realpath(join(home, ".pi", "agent", "knowledge")),
       realpath(resolve(cwd, input)),
     ]);
     const fromRoot = relative(root, file);
