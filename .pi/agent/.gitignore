@@ -1,0 +1,23 @@
+# Секреты и локальные настройки
+/auth.json
+/models-store.json
+.env
+.env.*
+
+# Кэш и временные данные
+last-seen-version.json
+/cache/
+/web-search-cache/
+/context-inspector/
+/task-workflow-index/
+/sessions/
+/knowledge/
+
+# Установленные файлы и зависимости
+/install/
+/npm/node_modules/
+bin/
+npm/
+
+# Системные файлы macOS
+.DS_Store
