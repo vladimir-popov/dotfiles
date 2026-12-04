@@ -114,6 +114,40 @@ export function createPhaseSession(
   return file;
 }
 
+/** Copy the current conversation into a task-linked Research session. */
+export function copyResearchSession(
+  state: TaskState,
+  sourceFile: string,
+  displayName: (state: TaskState, phase: Phase, step: number) => string,
+): string {
+  const directory = sessionDirectory(state);
+  mkdirSync(directory, { recursive: true });
+  const source = SessionManager.open(sourceFile, directory, state.projectRoot);
+  const leafId = source.getLeafId();
+  if (!leafId)
+    throw new Error("The current session has no conversation to copy.");
+  const copiedFile = source.createBranchedSession(leafId);
+  if (!copiedFile)
+    throw new Error("Pi did not save the copied Research session.");
+  const session = SessionManager.open(copiedFile, directory, state.projectRoot);
+  session.appendCustomEntry(ENTRY_TYPE, {
+    id: state.id,
+    statePath: taskStatePath(state),
+    phase: "research",
+    step: 1,
+  } satisfies TaskLink);
+  session.appendSessionInfo(displayName(state, "research", 1));
+  session.appendCustomMessageEntry(
+    "task-workflow-seed",
+    `Task ${state.id}, Research phase. This session is a copy of the current conversation. The approved task artifacts are in ${taskDir(state)}. Treat the existing conversation as task discussion, identify the problem, constraints, and expected outcome, then inspect the project and raise any remaining questions. Do not assume earlier proposals were approved.`,
+    false,
+  );
+  const file = session.getSessionFile();
+  if (!file || !existsSync(file))
+    throw new Error("Pi did not save the copied Research session.");
+  return file;
+}
+
 /** Persist an unlinked session outside the task runtime for detachment. */
 export function createNeutralSession(root: string): string {
   const session = SessionManager.create(root);

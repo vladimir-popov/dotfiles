@@ -1,10 +1,14 @@
 # Task workflow
 
-**Version: 2.13.0**
+**Version: 2.13.1**
 
 A [Pi](https://pi.dev/) extension for LLM-assisted coding tasks with phase-specific context and tool permissions. It guides tasks through research, planning, implementation, and review, using purpose-specific sessions and artifacts to manage context while limiting tool access at each stage.
 
 ## Changelog
+
+### 2.13.1
+
+- Let users start a task with either a fresh Research session or a copy of the current conversation.
 
 ### 2.13.0
 
@@ -197,8 +201,10 @@ only or a title with a body.
 ## 🚀 Usage
 
 Start Pi in the project directory and enter `/task TASK-100500`. Pi asks whether to create a missing
-task or continue an existing one. Declining leaves the current session unchanged. `/task` and
-`/task list` show tasks in the current project. Use `/task list all` to include all indexed
+task or continue an existing one. When creating a task in the terminal UI, choose to start with a
+fresh Research session or copy the current conversation into Research; canceling leaves the current
+session unchanged. Outside the terminal UI, task creation starts with a fresh Research session.
+`/task` and `/task list` show tasks in the current project. Use `/task list all` to include all indexed
 projects. In the interactive picker, the selection marker comes first, followed by `Size`,
 `Last session`, and `Task`. The global delete chooser (`/task delete --global`) uses the same
 columns. Tasks are still sorted by most recent saved session first. `Last session` shows its
@@ -256,7 +262,7 @@ run.
 
 | Command                     | Action                                                                                                                                                                                                                                                           |
 | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/task new TASK-ID`         | Create a task with the given ID.                                                                                                                                                                                                                                 |
+| `/task new TASK-ID`         | Create a task with the given ID; in the terminal UI, choose a fresh Research session or a copy of the current session. |
 | `/task TASK-ID`             | Open an existing task.                                                                                                                                                                                                                                           |
 | `/task` or `/task list`      | List tasks in the current project. In the terminal UI, continue, inspect, or delete the selected task. |
 | `/task list all`             | Use the same list across indexed projects; also shows broken index entries. |

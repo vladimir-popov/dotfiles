@@ -173,6 +173,7 @@ import {
 } from "./task-commit-message.ts";
 import {
   applyPhaseModel,
+  copyResearchSession,
   createNeutralSession,
   createPhaseSession as persistPhaseSession,
   ENTRY_TYPE,
@@ -275,7 +276,7 @@ function researchAllowedTools(pi: Pick<ExtensionAPI, "getAllTools">): string[] {
 const HELP = `Task workflow
 
 /task TASK-ID              Start or continue a task after confirmation
-/task new TASK-ID           Create a new task
+/task new TASK-ID           Create a new task (choose fresh or copy current session)
 /task or /task list         List tasks in the current project
 /task list all              List tasks across indexed projects
                             Enter continues, s shows status, x starts deletion
@@ -6986,14 +6987,20 @@ export default function taskExtension(
             throw new Error(
               `Runtime directory already exists without task state: ${taskRuntime}`,
             );
-          if (
-            ctx.mode === "tui" &&
-            !(await ctx.ui.confirm(
-              `Start task ${id}?`,
-              `Create task files under ${taskRuntime}, and a research session?`,
-            ))
-          )
-            return;
+          let copyCurrentSession = false;
+          if (ctx.mode === "tui") {
+            const currentSession = ctx.sessionManager.getSessionFile();
+            const choices = ["Start fresh"];
+            if (
+              currentSession &&
+              existsSync(currentSession) &&
+              ctx.sessionManager.getLeafId() !== null
+            )
+              choices.push("Copy current session");
+            const choice = await ctx.ui.select(`Start task ${id}?`, choices);
+            if (!choice) return;
+            copyCurrentSession = choice === "Copy current session";
+          }
           mkdirSync(artifactDir, { recursive: true });
           mkdirSync(taskRuntime, { recursive: true });
           const ignoredRuntime = ignoreRuntimeDirectory(root, taskRuntime);
@@ -7009,13 +7016,13 @@ export default function taskExtension(
             completedSteps: [],
             sessions: {},
           };
-          await selectPhaseModel(pi, ctx, state, "research", 1);
-          const file = createPhaseSession(
-            state,
-            "research",
-            1,
-            ctx.sessionManager.getSessionFile(),
-          );
+          const sourceSession = ctx.sessionManager.getSessionFile();
+          if (!copyCurrentSession)
+            await selectPhaseModel(pi, ctx, state, "research", 1);
+          const file =
+            copyCurrentSession && sourceSession
+              ? copyResearchSession(state, sourceSession, sessionDisplayName)
+              : createPhaseSession(state, "research", 1, sourceSession);
           setSessionFor(state, "research", file);
           saveState(state);
           try {
@@ -7033,10 +7040,27 @@ export default function taskExtension(
           }
           const result = await ctx.switchSession(file, {
             withSession: async (fresh) => {
-              fresh.ui.notify(
-                `Task ${id} started in Research. Describe the problem, constraints, and expected outcome.`,
-                "info",
-              );
+              if (copyCurrentSession) {
+                await selectPhaseModel(pi, fresh, state, "research", 1);
+                await fresh.sendMessage(
+                  {
+                    customType: "task-workflow-research-copy-kickoff",
+                    content:
+                      "Continue this copied discussion as the Research phase of the task. Use the prior conversation to establish the problem, constraints, and expected outcome. Summarize what is agreed, identify unresolved questions, and investigate the project where relevant. Do not assume an earlier proposal was approved.",
+                    display: false,
+                  },
+                  { triggerTurn: true },
+                );
+                fresh.ui.notify(
+                  `Task ${id} started in Research with a copy of the current session.`,
+                  "info",
+                );
+              } else {
+                fresh.ui.notify(
+                  `Task ${id} started in Research. Describe the problem, constraints, and expected outcome.`,
+                  "info",
+                );
+              }
             },
           });
           if (result.cancelled)

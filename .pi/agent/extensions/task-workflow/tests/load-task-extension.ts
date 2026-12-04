@@ -7,19 +7,28 @@ const hostModules = new Map([
   [
     "@earendil-works/pi-coding-agent",
     `
-    import { mkdirSync, writeFileSync } from "node:fs";
+    import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
     import { randomUUID } from "node:crypto";
     import { join } from "node:path";
     export const getMarkdownTheme = () => {};
-    export const SessionManager = { create(_root, dir) {
-      dir ??= join(process.env.PI_CODING_AGENT_DIR, "neutral-sessions");
-      mkdirSync(dir, { recursive: true });
-      const path = join(dir, randomUUID() + ".jsonl");
-      const branch = [];
+    function readBranch(path) {
+      const content = readFileSync(path, "utf8").trim();
+      return content.startsWith("[")
+        ? JSON.parse(content)
+        : content.split("\\n").map((line) => JSON.parse(line)).slice(1);
+    }
+    function createManager(path, branch, dir) {
       const save = () => writeFileSync(path, JSON.stringify(branch));
       return {
+        getLeafId: () => branch.length ? "leaf" : null,
+        createBranchedSession() {
+          const copiedPath = join(dir, randomUUID() + ".jsonl");
+          writeFileSync(copiedPath, JSON.stringify([...branch]));
+          return copiedPath;
+        },
         appendCustomEntry(customType, data) {
           branch.push({ type: "custom", customType, data });
+          save();
         },
         appendSessionInfo() {}, branch() {}, getSessionFile: () => path,
         appendMessage() { save(); },
@@ -28,7 +37,18 @@ const hostModules = new Map([
           save();
         }
       };
-    } };`,
+    }
+    export const SessionManager = {
+      create(_root, dir) {
+        dir ??= join(process.env.PI_CODING_AGENT_DIR, "neutral-sessions");
+        mkdirSync(dir, { recursive: true });
+        const path = join(dir, randomUUID() + ".jsonl");
+        return createManager(path, [], dir);
+      },
+      open(path, _dir) {
+        return createManager(path, readBranch(path), _dir);
+      }
+    };`,
   ],
   ["@earendil-works/pi-ai", 'export const uuidv7 = () => "test";'],
   [

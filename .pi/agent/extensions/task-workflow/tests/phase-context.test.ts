@@ -128,7 +128,9 @@ function fixture(
   const renameInputs: (string | undefined)[] = [];
   let uiMode: "print" | "tui" | "rpc" = "print";
   const checkpointPrompts: { title: string; options: string[] }[] = [];
+  const taskStartPrompts: { title: string; options: string[] }[] = [];
   let widgetText = "";
+  const taskStartAnswers: Array<string | undefined> = [];
   const checkpointAnswers: Array<
     | string
     | undefined
@@ -278,6 +280,11 @@ function fixture(
         return renameInputs.shift();
       },
       async select(title: string, options: string[]) {
+        if (title.startsWith("Start task ")) {
+          taskStartPrompts.push({ title, options });
+          assert.ok(taskStartAnswers.length, `Unscripted chooser: ${title}`);
+          return taskStartAnswers.shift();
+        }
         if (
           title.startsWith("Review paused — step ") ||
           title === "Defer which finding?"
@@ -458,6 +465,7 @@ function fixture(
     },
     sessionManager: {
       getSessionFile: () => session,
+      getLeafId: () => (entries.length ? "leaf" : null),
       getBranch: () => branch,
       getEntries: () => entries,
       appendCustomMessageEntry(
@@ -678,6 +686,8 @@ function fixture(
     artifactChoices,
     checkpointPrompts,
     checkpointAnswers,
+    taskStartPrompts,
+    taskStartAnswers,
     widgetText: () => widgetText,
     setUiMode: (mode: typeof uiMode) => {
       uiMode = mode;
@@ -1911,6 +1921,68 @@ it("does not give active-task guidance to unlinked, missing-state, or archived s
   assert.match(archived.text, /archived task session/);
   assert.ok(!archived.text.includes(f.contextPath));
   assert.deepEqual(archived.tools, []);
+});
+
+it("copies the current conversation into Research and keeps the original session intact", async (t) => {
+  const f = fixture(t);
+  f.setUiMode("tui");
+  f.saveUserMessage("Current discussion to preserve");
+  f.saveAssistantSummary("Agreed requirements from the discussion");
+  const originalSession = f.session();
+  const originalContents = readFileSync(originalSession, "utf8");
+  f.taskStartAnswers.push("Copy current session");
+
+  await f.run(`new ${id}`);
+
+  assert.deepEqual(f.taskStartPrompts, [
+    {
+      title: `Start task ${id}?`,
+      options: ["Start fresh", "Copy current session"],
+    },
+  ]);
+  assert.equal(f.state().phase, "research", f.notices.join("\n"));
+  const researchSession = f.state().sessions?.research as string;
+  assert.notEqual(researchSession, originalSession);
+  assert.equal(f.session(), researchSession);
+  assert.equal(readFileSync(originalSession, "utf8"), originalContents);
+  const copiedEntries = JSON.parse(readFileSync(researchSession, "utf8")) as {
+    type: string;
+    message?: { content?: unknown };
+    customType?: string;
+    content?: string;
+  }[];
+  assert.ok(
+    copiedEntries.some(
+      (entry) =>
+        entry.type === "message" &&
+        JSON.stringify(entry.message).includes(
+          "Current discussion to preserve",
+        ),
+    ),
+  );
+  assert.ok(
+    copiedEntries.some(
+      (entry) =>
+        entry.type === "custom" && entry.customType === "task-workflow-link",
+    ),
+  );
+  assert.equal(
+    f.messages.at(-1)?.customType,
+    "task-workflow-research-copy-kickoff",
+  );
+  assert.equal(f.messages.at(-1)?.triggerTurn, true);
+});
+
+it("cancels task creation from the Research start chooser", async (t) => {
+  const f = fixture(t);
+  f.setUiMode("tui");
+  f.taskStartAnswers.push(undefined);
+
+  await f.run(`new ${id}`);
+
+  assert.deepEqual(f.taskStartPrompts[0]?.options, ["Start fresh"]);
+  assert.equal(existsSync(f.statePath), false);
+  assert.deepEqual(f.switches, []);
 });
 
 it("starts fresh Research without a turn and preserves the interrupted Research resume kickoff", async (t) => {
