@@ -303,7 +303,7 @@ data is missing or unreadable, the total is marked `(partial)`.
 `/task statistic` uses saved Context Inspector snapshots to chart each source's share of estimated
 context across observed calls, for the task and each phase. A full bar is 100%; each row also
 shows average estimated tokens per call. Tool results are grouped by tool name. `Knowledge base`
-is the context occupied by attributed reads from `~/.pi/agent/knowledge_db/`, including exact
+is the context occupied by attributed reads from `~/.pi/agent/knowledge/`, including exact
 copies in `codemode` output. That contribution is not also counted under the original tool.
 Earlier observations are not reclassified. The report shows
 peak context and the five largest increases between consecutive comparable calls, with the

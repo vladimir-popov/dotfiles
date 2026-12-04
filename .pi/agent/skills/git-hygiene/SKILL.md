@@ -15,18 +15,18 @@ changes into the working tree.
 ### Projects
 
 1. `~/Projects/nvim/pi-nvim` — ordinary Git repository.
-2. `~/Projects/agent-knowledge` — ordinary Git repository.
+2. `~/Projects/agent-knowledge` — shared knowledge-base rules, policies, and skills.
 3. `~/Projects/pi-nyathing` — ordinary Git repository.
+4. `~/.pi/agent/knowledge/projects/dash` — DaSH knowledge articles in a separate Git repository.
+
+Check the two knowledge repositories independently. The `knowledge/` container is not itself
+a Git repository, and `~/Projects/dash` is the source-code checkout, not the knowledge
+repository. Check the shared rules and policies in `~/Projects/agent-knowledge`, not through
+the installed symlinks.
 
 ### Dotfiles
 
-These paths are part of the same dotfiles work tree:
-
-- `~/.pi/agent/`
-- `~/knowledge_db/`
-- `~/skills/`
-
-Run Git commands for dotfiles with both options:
+Check `~/.pi/agent/` for tracked Pi configuration and skills. Use both Git options:
 
 ```sh
 git --git-dir="$HOME/.git_dot/" --work-tree="$HOME" ...
@@ -45,14 +45,14 @@ on stale remote-tracking data.
 
 For dotfiles, use the explicit `--git-dir` and `--work-tree` options on every Git command. The
 work tree is `$HOME`, so never run an unrestricted `git status` or other command that scans the
-entire work tree. Limit working-tree commands to all configured scopes using top-anchored pathspecs,
-which are relative to the work-tree root regardless of the shell's current directory:
+entire work tree. Limit working-tree commands to the configured scope using a top-anchored pathspec,
+which is relative to the work-tree root regardless of the shell's current directory:
 
 ```sh
-git --git-dir="$HOME/.git_dot/" --work-tree="$HOME" status --short --branch --untracked-files=all -- ':(top).pi/agent/' ':(top)knowledge_db/' ':(top)skills/'
+git --git-dir="$HOME/.git_dot/" --work-tree="$HOME" status --short --branch --untracked-files=all -- ':(top).pi/agent/'
 ```
 
-This single status command checks staged, unstaged, and non-ignored untracked files in those scopes.
+This status command checks staged, unstaged, and non-ignored untracked files in that scope.
 For commit/upstream comparisons, fetch the configured upstream using the explicit `--git-dir` and
 `--work-tree` options, then use revision-only commands that do not scan the work tree. Check both
 local commits not pushed and upstream commits not integrated locally as described above. Follow
