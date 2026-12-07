@@ -32,11 +32,33 @@ references that apply to the change:
 Respect documented repository standards. Use patterns as cues to investigate, not as findings in
 themselves; verify the actual impact.
 
+For a full review, make a distinct maintainability pass even when the behavior is correct.
+Within the requested scope, check whether responsibilities are separated along actual change
+boundaries, whether related rules must be kept in sync across multiple places, and whether
+unused state or speculative abstractions obscure current behavior. Do not widen the scope of a
+focused follow-up review to perform this pass.
+
 Select the perspectives that fit the diff: correctness and contracts, regressions and compatibility,
 reliability and security, and test coverage of changed behavior. One reviewer can apply several
 perspectives; neither delegation nor a fixed reviewer count is required.
 
+## Share the review plan
+
+Once the scope is clear, post a brief **Review plan** in chat before starting the detailed review
+or launching reviewers. Say what the lead will cover and give each planned reviewer a concrete
+scope and question. For a full review, say who will cover maintainability. If no reviewers will
+be launched, briefly say why.
+
 ## Verify candidates
+
+Once the initial review identifies candidates, post a brief **Verification** update in chat before
+checking them. Identify each candidate by location and claim, say which the lead will check
+directly, and state which will be delegated for independent verification and why. If there are no
+candidates or no independent checks are planned, say so. Treat candidates as hypotheses, not
+findings.
+
+Post both updates without waiting for approval. In `/task` Review, follow the phase prompt and keep
+these updates out of the review artifact.
 
 When `subagent` is available and useful, the lead may delegate focused review or independent
 verification to the `reviewer` profile. Select user scope by omitting `agentScope` or setting it to
@@ -45,7 +67,9 @@ permitted scope and focus, relevant source and reference paths as needed, and th
 when requesting verification. Ask for file and line evidence and what the reviewer could not check.
 
 Verify every candidate against the relevant diff or source, the applicable contract, and reachable
-behavior. Consult callers or tests when relevant. The lead checks the candidate directly or
+behavior where applicable. For a maintainability finding, identify a concrete obstacle to
+understanding, testing, or safely changing the code; a runtime defect is not required. Consult
+callers or tests when relevant. The lead checks the candidate directly or
 delegates verification and evaluates the returned evidence. If the evidence is insufficient, omit
 the candidate from findings and state any material review limitation separately.
 
@@ -53,7 +77,7 @@ the candidate from findings and state any material review limitation separately.
 
 - Prioritize concrete correctness, reliability, security, and compatibility problems with a
   meaningful impact.
-- Keep findings actionable and concise: explain the observed behavior and why it matters, rather
+- Keep findings actionable and concise: explain the verified problem and why it matters, rather
   than speculating about hypothetical risks.
 - Avoid style-only comments and unrelated suggestions. Do not report as missing work something
   explicitly assigned to a later step, unless the current change creates a dependency or regression
@@ -66,6 +90,19 @@ the candidate from findings and state any material review limitation separately.
     that should block a merge or require targeted fixes.
   - **Minor / Suggestion / Nit (P3 / Optional):** Low-impact improvements, stylistic preferences, or
     minor cleanups that do not threaten system integrity.
+
+Group findings by purpose, then sort each group by priority:
+
+- **Correctness and reliability:** Defects, regressions, contract violations, and concrete risks
+  involving reliability, security, compatibility, or test coverage.
+- **Refactoring:** Changes that preserve intended behavior and address a verified obstacle to
+  understanding, testing, or safely changing the code.
+
+Classify each finding by the problem it addresses, not by the proposed fix. If a refactor is the
+recommended fix for a behavioral defect, report it with the defect; do not duplicate it. Apply the
+same P1–P3 priority scale to both groups. In a full review, if no refactoring findings are
+verified, say so in one line. If the workflow prescribes a fixed artifact format, preserve it and
+label refactoring findings `Refactoring` within that format where permitted.
 
 The lead deduplicates verified findings, assigns severity, and owns the final report. In `/task`
 Review, only the lead writes the phase-prescribed review artifact.
