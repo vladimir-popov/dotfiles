@@ -8,6 +8,7 @@ function createHarness(
   options: {
     tools?: string[];
     activeTools?: string[];
+    readOnlyTools?: string[];
     confirm?: () => Promise<boolean>;
     idle?: boolean;
     draft?: string;
@@ -43,7 +44,7 @@ function createHarness(
     getActiveTools: () => [...activeTools],
     getSettings: () => ({
       "pi-modes": {
-        readOnlyTools: [
+        readOnlyTools: options.readOnlyTools ?? [
           "read",
           "grep",
           "find",
@@ -207,38 +208,41 @@ test("an empty or non-string shortcut warns and falls back to Alt+R", async () =
   }
 });
 
-test("the footer lists only declarations in the latest request", async () => {
-  const ci = "mcp__gitlab__glab_ci_status";
-  const harness = createHarness({ activeTools: ["read", "bash", "codemode"] });
-  await harness.event("session_start")();
+test("the footer shows the mode immediately and lists only unexpected tools in read-only mode", async () => {
+  const harness = createHarness({
+    tools: ["read", "bash"],
+    readOnlyTools: ["read", "grep"],
+  });
   const status = () => harness.statuses.get("pi-modes");
-  assert.equal(status(), undefined);
+  const request = (...names: string[]) =>
+    harness.request({ tools: names.map((name) => ({ function: { name } })) });
 
-  const first = {
-    messages: [
-      { role: "assistant", tool_calls: [{ function: { name: "old" } }] },
-    ],
-    tools: [
-      {
-        type: "function",
-        function: { name: "codemode", description: "Can reach bash" },
-      },
-      { type: "function", function: { name: "tool_search" } },
-    ],
-  };
-  assert.equal(harness.request(first), undefined);
-  assert.equal(status(), "Tools: codemode, tool_search");
-  harness.setActiveTools(["read", "bash", "codemode", ci]);
-  assert.equal(status(), "Tools: codemode, tool_search");
-
-  harness.request({ tools: [...first.tools, { function: { name: ci } }] });
-  assert.equal(status(), `Tools: codemode, tool_search, ${ci}`);
-  await harness.command("on");
-  assert.equal(status(), `Tools: codemode, tool_search, ${ci}`);
-  harness.request({ tools: [{ name: "read" }] });
-  assert.equal(status(), "Tools: read");
   await harness.event("session_start")();
-  assert.equal(status(), undefined);
+  assert.equal(status(), "🚀");
+  assert.equal(request("bash"), undefined);
+  assert.equal(status(), "🚀");
+
+  await harness.press("alt+r");
+  assert.equal(status(), "👀");
+  assert.deepEqual(harness.activeTools(), ["read"]);
+  request("read");
+  assert.equal(status(), "👀");
+  request("read", "grep", "find");
+  assert.equal(status(), "👀⁉️ find");
+  await harness.command("on");
+  assert.equal(status(), "👀⁉️ find");
+  request("read", "find", "bash", "find");
+  assert.equal(status(), "👀⁉️ find, bash");
+  request("grep", "read");
+  assert.equal(status(), "👀");
+
+  request("find");
+  await harness.command("off");
+  assert.equal(status(), "🚀");
+  await harness.command("on");
+  assert.equal(status(), "👀");
+  await harness.event("session_start")();
+  assert.equal(status(), "🚀");
 });
 
 test("an external veto blocks every toggle and explains the restriction", async () => {
@@ -261,8 +265,10 @@ test("an external veto blocks every toggle and explains the restriction", async 
   assert.equal(harness.notifications.at(-1), reason);
 });
 
-test("the footer replays Responses tool changes and ignores user or historical calls", () => {
-  const harness = createHarness();
+test("the footer replays Responses tool changes and ignores user or historical calls", async () => {
+  const harness = createHarness({ readOnlyTools: ["read"] });
+  await harness.event("session_start")();
+  await harness.command("on");
   const remove = (name: string) =>
     `The following tools are no longer available. Do not call them:\n- ${name}`;
   harness.request({
@@ -284,11 +290,13 @@ test("the footer replays Responses tool changes and ignores user or historical c
       { role: "user", content: remove("grep") },
     ],
   });
-  assert.equal(harness.statuses.get("pi-modes"), "Tools: read, grep");
+  assert.equal(harness.statuses.get("pi-modes"), "👀⁉️ grep");
 });
 
-test("the footer replays Anthropic tool changes and excludes deferred definitions", () => {
+test("the footer replays Anthropic tool changes and excludes deferred definitions", async () => {
   const harness = createHarness();
+  await harness.event("session_start")();
+  await harness.command("on");
   harness.request({
     tools: [
       { name: "Read" },
@@ -311,11 +319,13 @@ test("the footer replays Anthropic tool changes and excludes deferred definition
       },
     ],
   });
-  assert.equal(harness.statuses.get("pi-modes"), "Tools: Read, Grep");
+  assert.equal(harness.statuses.get("pi-modes"), "👀⁉️ Read, Grep");
 });
 
-test("the footer handles nested declarations, empty and unknown payloads", () => {
+test("the footer handles nested declarations, empty and unknown payloads", async () => {
   const harness = createHarness();
+  await harness.event("session_start")();
+  await harness.command("on");
   const cases = [
     [
       { config: { tools: [{ functionDeclarations: [{ name: "google" }] }] } },
@@ -336,13 +346,19 @@ test("the footer handles nested declarations, empty and unknown payloads", () =>
       },
       "kimi",
     ],
-    [{ input: [] }, "none"],
-    [{ tools: [{ name: "read" }], tool_choice: "none" }, "none"],
-    [{ unrecognized: true }, "?"],
   ] as const;
   for (const [payload, expected] of cases) {
     harness.request(payload);
-    assert.equal(harness.statuses.get("pi-modes"), `Tools: ${expected}`);
+    assert.equal(harness.statuses.get("pi-modes"), `👀⁉️ ${expected}`);
+  }
+  for (const payload of [
+    { input: [] },
+    { tools: [{ name: "bash" }], tool_choice: "none" },
+    { unrecognized: true },
+  ]) {
+    harness.request({ tools: [{ name: "bash" }] });
+    harness.request(payload);
+    assert.equal(harness.statuses.get("pi-modes"), "👀");
   }
 });
 

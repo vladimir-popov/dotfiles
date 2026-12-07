@@ -25,11 +25,10 @@ Arguments are case-insensitive. Invalid or extra arguments display usage without
 
 ## Footer
 
-`Tools:` lists the tools declared for direct model calls in the latest provider request, whether
-or not the model used them. Indirect-only tools are omitted. If `tool_search` exposes a tool,
-it appears when the next request declares it. Switching `/ro` does not change this snapshot
-until another request is made. Before the first request the footer is blank; `Tools: none`
-means no tools were offered, and `Tools: ?` means the request format was not recognized.
+The footer shows 🚀 in normal mode and 👀 in read-only mode, updating immediately on `/ro`
+changes. In read-only mode, `👀⁉️ find` means the latest request offers `find` for direct
+calls, but it is not in `pi-modes.readOnlyTools`. Only tools outside that list are shown.
+Missing configured tools, empty tool lists, and unrecognized request formats leave just 👀.
 
 ## Read-only tools
 

@@ -3,6 +3,7 @@
   "deviceId": "2f9a3d36-ee0a-4212-942d-05e5e7b0a381",
   "defaultProvider": "openai",
   "defaultModel": "gpt-6.2-sol",
+  "defaultTools": ["+codemode"],
   "fullscreenExitOutput": "resume-hint",
   "command-shortcuts": {
     "alt+o": "/preview-files",

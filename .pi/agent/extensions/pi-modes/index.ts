@@ -121,7 +121,7 @@ function getRequestToolNames(payload: unknown): string[] | undefined {
 
 /**
  * Restricts the active tools with `/ro` or a shortcut and restores the previous set on exit.
- * The footer lists the tools declared in the most recent model request, independently of `/ro`.
+ * In read-only mode, the footer lists only request tools outside the configured allowlist.
  */
 export default function readOnlyModeExtension(pi: ExtensionAPI): void {
   let toolsBeforeReadOnly: string[] | undefined;
@@ -139,6 +139,15 @@ export default function readOnlyModeExtension(pi: ExtensionAPI): void {
     return reason;
   }
 
+  function updateStatus(ctx: ExtensionContext, requestTools?: string[]): void {
+    const readOnly = toolsBeforeReadOnly !== undefined;
+    const unexpected = requestTools?.filter((name) => !allowedTools.has(name));
+    ctx.ui.setStatus(
+      "pi-modes",
+      readOnly ? (unexpected?.length ? `👀⁉️ ${unexpected.join(", ")}` : "👀") : "🚀",
+    );
+  }
+
   function setMode(enabled: boolean, ctx: ExtensionContext): void {
     const denial = modeChangeDenial();
     if (denial) {
@@ -151,9 +160,11 @@ export default function readOnlyModeExtension(pi: ExtensionAPI): void {
       pi.setActiveTools(
         [...allowedTools].filter((name) => knownTools.has(name)),
       );
+      updateStatus(ctx);
     } else if (!enabled && toolsBeforeReadOnly !== undefined) {
       pi.setActiveTools(toolsBeforeReadOnly);
       toolsBeforeReadOnly = undefined;
+      updateStatus(ctx);
     }
     ctx.ui.notify(`Read-only mode ${enabled ? "on" : "off"}.`, "info");
   }
@@ -172,7 +183,7 @@ export default function readOnlyModeExtension(pi: ExtensionAPI): void {
       readToolList(modesSettings.editingTools, "editingTools"),
     );
     toolsBeforeReadOnly = undefined;
-    ctx.ui.setStatus("pi-modes", undefined);
+    updateStatus(ctx);
 
     const configuredShortcut = modesSettings.toggleShortcut;
     const shortcut =
@@ -196,11 +207,8 @@ export default function readOnlyModeExtension(pi: ExtensionAPI): void {
   });
 
   pi.on("before_provider_request", (event, ctx) => {
-    const names = getRequestToolNames(event.payload);
-    ctx.ui.setStatus(
-      "pi-modes",
-      names ? `Tools: ${names.join(", ") || "none"}` : "Tools: ?",
-    );
+    if (toolsBeforeReadOnly === undefined) return;
+    updateStatus(ctx, getRequestToolNames(event.payload));
   });
 
   pi.registerCommand("ro", {
