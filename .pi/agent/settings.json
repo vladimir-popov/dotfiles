@@ -3,7 +3,9 @@
   "deviceId": "2f9a3d36-ee0a-4212-942d-05e5e7b0a381",
   "defaultProvider": "openai",
   "defaultModel": "gpt-6.2-sol",
-  "defaultTools": ["+codemode"],
+  "defaultTools": [
+    "+codemode"
+  ],
   "fullscreenExitOutput": "resume-hint",
   "command-shortcuts": {
     "alt+o": "/preview-files",
@@ -43,8 +45,7 @@
   },
   "packages": [
     "npm:pi-web-access",
-    "npm:pi-fast",
-    "npm:@nijaru/pi-usage"
+    "npm:pi-fast"
   ],
   "extensions": [
     "~/Projects/nvim/pi-nvim/pi/pi-nvim.ts",
@@ -59,7 +60,7 @@
     "help_language": "ru",
     "skills": {
       "implement": "public-api-docs",
-      "review": "task-review",
+      "review": "code-review",
       "commit": "commit-message"
     },
     "additionalPhaseTools": {
@@ -77,7 +78,8 @@
       ],
       "review": [
         "list_buffers",
-        "open_file"
+        "open_file",
+        "subagent"
       ],
       "commit": [
         "list_buffers",

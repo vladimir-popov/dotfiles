@@ -1,9 +1,9 @@
 # Local reference documents
 
 These files are local reference material for code generation and code review. They are
-based on selected files from `alexandru/skills`. Skill front matter and skill-specific
-navigation were removed; links were removed. The documents are intended to be read locally
-and do not instruct agents to consult external sources.
+mostly based on selected files from `alexandru/skills`. Skill front matter, skill-specific
+navigation, and links were removed from those files. The documents are intended to be read
+locally and do not instruct agents to consult external sources.
 
 ## Documents and origins
 
@@ -19,12 +19,17 @@ and do not instruct agents to consult external sources.
   `alexandru/skills/skills/engineering/code-refinements/SKILL.md`. Covers design through
   constraints, simplicity, and parametricity, plus partial operations, explicit
   signatures, unrepresentable invalid states, hot paths, and style.
-- `coding-standards.md` — based on
-  `alexandru/skills/skills/engineering/code-reviewing/references/coding-standards.md`.
-  Contains a code-smell baseline for review, emphasizing that smells are contextual
-  heuristics, repository standards take precedence, and tooling-enforced issues should
-  not be repeated. The source file attributes the smell list to Matt Pocock's
+- [coding-patterns.md](coding-patterns.md) — a code review reference organized by topic. Each block
+  describes what to look for, what to verify, and a possible fix.
+
+### Sources for `coding-patterns.md`
+
+- Ohad Ravid's [The Big List of Slop](https://ohadravid.github.io/posts/2026-11-list-of-slop/)
+  supplied the review patterns. Unused persisted state and Vacuous assertions were added from a
+  code review.
+- The smell baseline comes from `alexandru/skills`, at
+  `skills/engineering/code-reviewing/references/coding-standards.md`. It draws on Martin Fowler's
+  *Refactoring*, chapter 3, and attributes the smell list to Matt Pocock's
   `skills/engineering/code-review/SKILL.md`, version 1.2.3.
 
-The source repository is `alexandru/skills`; the code-review smell list's stated upstream
-origin is Matt Pocock's skills repository. These origin notes are provenance only.
+These origin notes are provenance only.
