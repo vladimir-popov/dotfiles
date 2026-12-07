@@ -1,4 +1,4 @@
-# Working Skills
+# Active Skills
 
 A Pi extension that shows which skill instructions have been read during the
 current agent activity. Successfully read skills are listed in Pi's `Working`
