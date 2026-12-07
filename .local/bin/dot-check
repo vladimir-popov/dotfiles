@@ -22,6 +22,15 @@ DOTFILES = {
     "scope": ".pi/agent/",
 }
 
+# Report colors for terminals. Change the ANSI codes here to adjust the palette.
+COLORS = {
+    "heading": "\033[1;36m",  # Repository name and path.
+    "attention": "\033[1;33m",  # Non-empty sections and upstream warnings.
+    "error": "\033[1;31m",  # Failed checks and their diagnostics.
+    "muted": "\033[2m",  # Empty sections.
+    "reset": "\033[0m",
+}
+
 # User-facing text. Git output, paths and commit subjects are inserted as data.
 TEXT = {
     # With -h/--help, or after an invalid invocation.
@@ -32,6 +41,8 @@ TEXT = {
 
   --no-fetch  Использовать только локальные данные.
   -h, --help  Показать справку.
+
+Цвета доступны только в терминале; NO_COLOR отключает их.
 
 Код выхода: 0 — проверка завершена, 1 — проверка неполная, 2 — неверные аргументы.""",
     # Before help when arguments are invalid.
@@ -85,22 +96,30 @@ TEXT = {
 }
 
 
-def _say(key, **values):
-    print(TEXT[key].format(**values))
+def _say(key, *, style=None, **values):
+    message = TEXT[key].format(**values)
+    if (
+        style
+        and sys.stdout.isatty()
+        and "NO_COLOR" not in os.environ
+        and os.environ.get("TERM") != "dumb"
+    ):
+        message = f"{COLORS[style]}{message}{COLORS['reset']}"
+    print(message)
 
 
 def _items(key, values):
-    _say(key)
+    _say(key, style="attention" if values else None)
     if not values:
-        _say("empty")
+        _say("empty", style="muted")
     for value in values:
         _say("item", value=value)
 
 
-def _error(key, error):
-    _say(key)
+def _error(key, error, *, style="error"):
+    _say(key, style=style)
     for line in str(error).splitlines():
-        _say("item", value=line)
+        _say("item", style=style, value=line)
 
 
 def _git(prefix, *args, allow_missing=False):
@@ -167,7 +186,7 @@ def _commits(prefix, revision_range):
 
 def _compare(prefix, branch, oid, no_fetch):
     if branch == "(detached)" or oid == "(initial)":
-        _say("no_head")
+        _say("no_head", style="attention")
         return True
 
     fields = _git(
@@ -186,16 +205,16 @@ def _compare(prefix, branch, oid, no_fetch):
         )
         if remote or source or merge:
             raise ValueError(TEXT["upstream_unmapped"])
-        _say("no_upstream")
+        _say("no_upstream", style="attention")
         return True
 
     _say("upstream", ref=upstream)
     refreshed = True
     if remote != ".":
         if no_fetch:
-            _say("offline")
+            _say("offline", style="attention")
         elif not upstream.startswith("refs/remotes/") or not remote or not source:
-            _say("unsafe_fetch")
+            _say("unsafe_fetch", style="attention")
             refreshed = False
         else:
             try:
@@ -205,7 +224,7 @@ def _compare(prefix, branch, oid, no_fetch):
                     remote, f"+{source}:{upstream}",
                 )
             except (OSError, RuntimeError) as error:
-                _error("fetch_error", error)
+                _error("fetch_error", error, style="attention")
                 refreshed = False
 
     # Resolve once so both sides of the comparison use the same pair of commits.
@@ -219,7 +238,7 @@ def _compare(prefix, branch, oid, no_fetch):
 
 
 def _check(name, path, prefix, scope, no_fetch):
-    _say("heading", name=name, path=path)
+    _say("heading", style="heading", name=name, path=path)
     try:
         if scope is None:
             root = _git(prefix, "rev-parse", "--show-toplevel").removesuffix(b"\n")
