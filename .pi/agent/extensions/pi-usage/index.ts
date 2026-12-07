@@ -37,11 +37,9 @@ function render(ctx: ExtensionContext, report?: Report, stale = false): void {
 		const { remaining } = report.usage;
 		if (remaining !== undefined) rows = [`cap ${dollars.format(remaining)}${marker}`];
 	} else if (report?.provider === "openai-codex") {
-		rows = codexRows(report.usage).map(({ label, percent, reset }, index) => {
-			const filled = Math.round(percent / 5);
-			const bar = "█".repeat(filled) + "░".repeat(20 - filled);
-			return `${label.padEnd(5)} ${bar} ${String(percent).padStart(3)}%${reset ? ` ↻${reset}` : ""}${index === 0 ? marker : ""}`;
-		});
+		rows = [codexRows(report.usage).map(({ label, percent, reset }, index) =>
+			`${label}: ${String(percent).padStart(3)}%${reset ? ` ↻${reset}` : ""}${index === 0 ? marker : ""}`
+		).join("  ")];
 	}
 	if (!rows.length) {
 		ctx.ui.setWidget(WIDGET, undefined, { placement: "aboveEditor" });

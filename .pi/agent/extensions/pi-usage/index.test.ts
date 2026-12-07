@@ -192,10 +192,9 @@ test("widget follows the active model, marks same-account failures stale, and cl
 	await run("", ctx);
 	const rows = renderWidget(80);
 	assert.ok(rows);
-	assert.equal(rows.length, 2);
-	assert.match(rows[0], /^ +5h\s+█+░+\s+82%/);
+	assert.equal(rows.length, 1);
+	assert.match(rows[0], /^ +5h:  82%.*  wk:  70%/);
 	assert.equal(rows[0].length, 80);
-	assert.equal(rows[0].indexOf("█"), rows[1].indexOf("█"));
 	const codexWidget = widget;
 	await run("openrouter", ctx);
 	assert.equal(widget, codexWidget);
