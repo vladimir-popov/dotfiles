@@ -4,7 +4,11 @@ import type { ToolResultEvent } from "@earendil-works/pi-coding-agent";
 type Content = ToolResultEvent["content"];
 type Candidate = { text: string; knowledge: boolean };
 type Pending = { reads: Candidate[]; chars: number };
-type Match = { block: number; start: number; end: number; knowledge: boolean };
+type Match = {
+  block: { index: number; text: string };
+  start: number;
+  end: number;
+};
 type Attribution = { block: number; fingerprint: string; chars: number };
 
 const maxParents = 8;
@@ -34,8 +38,9 @@ function findMatches(reads: Candidate[], output: Content): Attribution[] {
     blocks.reduce((sum, block) => sum + block.text.length, 0) > maxOutputChars
   )
     return [];
-  const matches: Match[] = [];
+  const chars = new Map<number, number>();
   for (const read of reads) {
+    if (!read.knowledge) continue;
     let match: Match | undefined;
     for (const block of blocks) {
       const start = block.text.indexOf(read.text);
@@ -45,31 +50,25 @@ function findMatches(reads: Candidate[], output: Content): Attribution[] {
         break;
       }
       match = {
-        block: block.index,
+        block,
         start,
         end: start + read.text.length,
-        knowledge: read.knowledge,
       };
     }
-    if (match) matches.push(match);
-  }
-  const chars = new Map<number, number>();
-  for (const match of matches) {
-    if (
-      !match.knowledge ||
-      matches.some(
-        (other) =>
-          other !== match &&
-          other.block === match.block &&
-          other.start < match.end &&
-          match.start < other.end,
-      )
-    )
-      continue;
-    chars.set(
-      match.block,
-      (chars.get(match.block) ?? 0) + match.end - match.start,
-    );
+    if (!match) continue;
+    const { block, start, end } = match;
+    const overlaps = reads.some((other) => {
+      if (other === read) return false;
+      // Start at the earliest position that could overlap. Even repeated copies
+      // that cannot be attributed themselves can make this match ambiguous.
+      const first = block.text.indexOf(
+        other.text,
+        Math.max(0, start - other.text.length + 1),
+      );
+      return first >= 0 && first < end;
+    });
+    if (!overlaps)
+      chars.set(block.index, (chars.get(block.index) ?? 0) + end - start);
   }
   return blocks.flatMap(({ text, index }) => {
     const count = chars.get(index);
@@ -79,7 +78,7 @@ function findMatches(reads: Candidate[], output: Content): Attribution[] {
   });
 }
 
-/** Track exact copies of nested reads in the output of their codemode parent.
+/** Track unique, non-overlapping copies of nested reads in their codemode parent output.
  * Candidate text is bounded and is dropped when the parent completes, or at turn cleanup.
  * Only IDs, fingerprints and counts survive for attribution in subsequent contexts.
  */

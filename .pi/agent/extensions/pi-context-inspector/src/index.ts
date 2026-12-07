@@ -7,11 +7,23 @@ import {
   summarizeContext,
   type Breakdown,
 } from "./breakdown.ts";
-import { mkdir, readFile, realpath, rename, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  rmdir,
+  writeFile,
+} from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { setTimeout as delay } from "node:timers/promises";
+import type {
+  ExtensionAPI,
+  ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
 import type { LogicalContextSummary, ProviderAttempt } from "./model.ts";
 
 type Aggregate = ReturnType<typeof aggregate>;
@@ -51,7 +63,7 @@ function helpText(): string {
     "",
     "/context or /context overview — Current runtime and saved session totals. The saved totals already include recorded observations from this runtime: do not add the two together.",
     "/context sources — Start here to diagnose context growth. Bars show each source's share of all estimated context tokens across observed calls. The report also shows average tokens per call, including calls where the source was absent. Peak is the largest single observed context. Up to five increases compare consecutive comparable calls; their listed sources grew, but may not explain the entire change.",
-    "/context history — One row per observed provider attempt: sequence, time (UTC), model, estimate, and status. Individual attempts are kept only in memory; a reload or reopen starts a new history. Outcomes and usage are unknown when they cannot be linked reliably.",
+    "/context history — One row per observed provider attempt: sequence, time (UTC), selected model (which may be virtual), estimate, and status. Individual attempts are kept only in memory; a reload or reopen starts a new history. Outcomes and usage are unknown because they cannot be linked reliably.",
     "/context help — Show this guide.",
     "",
     "A logical call is one context observation before provider serialization; provider attempt counts may differ. Estimates are not provider usage, cache accounting, or wire size. Older activity without observations cannot be reconstructed.",
@@ -60,7 +72,24 @@ function helpText(): string {
   ].join("\n");
 }
 
-/** Register best-effort, in-memory observation of provider attempts. */
+async function acquireSnapshotLock(lock: string): Promise<void> {
+  for (let retry = 0; ; retry++) {
+    try {
+      await mkdir(lock, { mode: 0o700 });
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST" || retry === 40)
+        throw error;
+      await delay(25);
+    }
+  }
+}
+
+function emptyBreakdown(): Breakdown {
+  return { calls: 0, sources: {}, peak: 0, jumps: [] };
+}
+
+/** Observe context and attempts in memory; save only aggregates for file-backed sessions. */
 export default function (pi: ExtensionAPI): void {
   const attempts: ProviderAttempt[] = [];
   // No paths or attribution metadata go into the aggregate snapshot.
@@ -68,16 +97,20 @@ export default function (pi: ExtensionAPI): void {
   const codemodeKnowledge = new CodemodeKnowledge();
   let sequence = 0;
   let context: LogicalContextSummary | undefined;
-  const breakdown: Breakdown = { calls: 0, sources: {}, peak: 0, jumps: [] };
-  let persistedBase: (Aggregate & { breakdown?: Breakdown }) | undefined;
+  const breakdown = emptyBreakdown();
+  let pendingBreakdown = emptyBreakdown();
+  let savedAttempts = 0;
   let writing = Promise.resolve();
+  // Coalesce bursts into at most one queued save behind the current writer.
+  let saveScheduled = false;
 
-  const persist = (ctx: {
-    sessionManager: { getSessionId(): string | undefined };
-    ui: { notify(message: string, level: "warning"): void };
-  }) => {
+  const persist = (ctx: Pick<ExtensionContext, "sessionManager" | "ui">) => {
+    if (!ctx.sessionManager.getSessionFile() || saveScheduled) return;
     const sessionId = ctx.sessionManager.getSessionId();
+    saveScheduled = true;
     writing = writing.then(async () => {
+      saveScheduled = false;
+      if (!pendingBreakdown.calls && savedAttempts === attempts.length) return;
       try {
         if (!sessionId || !/^[A-Za-z0-9_-]{1,128}$/.test(sessionId)) {
           ctx.ui.notify(
@@ -89,40 +122,65 @@ export default function (pi: ExtensionAPI): void {
         const directory = join(homedir(), ".pi", "agent", "context-inspector");
         const file = join(directory, `${sessionId}.json`);
         await mkdir(directory, { recursive: true, mode: 0o700 });
-        let existing: SavedAggregate | undefined;
+        const lock = `${file}.lock`;
+        await acquireSnapshotLock(lock);
         try {
-          const data: unknown = JSON.parse(await readFile(file, "utf8"));
-          if (!isSupportedAggregate(data)) {
-            ctx.ui.notify(
-              "Context Inspector: unsupported statistics schema preserved; save skipped.",
-              "warning",
-            );
-            return;
+          let existing: SavedAggregate | undefined;
+          try {
+            const data: unknown = JSON.parse(await readFile(file, "utf8"));
+            if (!isSupportedAggregate(data)) {
+              ctx.ui.notify(
+                "Context Inspector: unsupported statistics schema preserved; save skipped.",
+                "warning",
+              );
+              return;
+            }
+            existing = data;
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+              ctx.ui.notify(
+                "Context Inspector: invalid statistics file preserved; save skipped.",
+                "warning",
+              );
+              return;
+            }
           }
-          existing = data;
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-            ctx.ui.notify(
-              "Context Inspector: invalid statistics file preserved; save skipped.",
-              "warning",
-            );
-            return;
+          const base =
+            existing?.schemaVersion === 3 ? existing.breakdown : undefined;
+          const batch = pendingBreakdown;
+          const attemptEnd = attempts.length;
+          const data = {
+            schemaVersion: 3,
+            ...combine(
+              existing ?? emptyAggregate(),
+              aggregate(attempts.slice(savedAttempts, attemptEnd)),
+            ),
+            breakdown: mergeBreakdown(
+              base,
+              base?.calls
+                ? batch
+                : {
+                    ...batch,
+                    // If the snapshot disappeared, the previous call may no longer be on disk.
+                    jumps: batch.jumps.filter(({ call }) => call > 1),
+                  },
+            ),
+          };
+          const temp = `${file}.${randomUUID()}.tmp`;
+          // Keep arrivals during the write separate from the batch being committed.
+          pendingBreakdown = emptyBreakdown();
+          try {
+            await writeFile(temp, JSON.stringify(data), { mode: 0o600 });
+            await rename(temp, file);
+            savedAttempts = attemptEnd;
+          } catch (error) {
+            pendingBreakdown = mergeBreakdown(batch, pendingBreakdown);
+            await rm(temp, { force: true }).catch(() => {});
+            throw error;
           }
+        } finally {
+          await rmdir(lock);
         }
-        // Load the previous session aggregate once; repeated saves add only new observations.
-        persistedBase ??= {
-          ...(existing ?? emptyAggregate()),
-          breakdown:
-            existing?.schemaVersion === 3 ? existing.breakdown : undefined,
-        };
-        const data = {
-          schemaVersion: 3,
-          ...combine(persistedBase, aggregate(attempts)),
-          breakdown: mergeBreakdown(persistedBase.breakdown, breakdown),
-        };
-        const temp = `${file}.${randomUUID()}.tmp`;
-        await writeFile(temp, JSON.stringify(data), { mode: 0o600 });
-        await rename(temp, file);
       } catch {
         ctx.ui.notify(
           "Context Inspector: statistics could not be saved.",
@@ -157,6 +215,8 @@ export default function (pi: ExtensionAPI): void {
         codemodeKnowledge,
       );
       observe(breakdown, next, context);
+      if (ctx.sessionManager.getSessionFile())
+        observe(pendingBreakdown, next, context);
       context = next;
       void persist(ctx);
     } catch {
@@ -179,9 +239,10 @@ export default function (pi: ExtensionAPI): void {
       const attempt: ProviderAttempt = {
         sequence: ++sequence,
         timestamp: Date.now(),
-        provider: model?.provider,
-        model: model?.id,
-        status: "observed",
+        selectedProvider: model?.provider,
+        selectedModel: model?.id,
+        // There is no stable attempt identifier to link outcomes or usage.
+        status: "outcome unknown",
         logicalContext: context ?? {
           estimatedTokens: 0,
           unattributedTokens: 0,
@@ -202,10 +263,8 @@ export default function (pi: ExtensionAPI): void {
   pi.on("agent_end", (_event, ctx) => {
     codemodeKnowledge.clearPending();
     try {
-      for (const attempt of attempts) {
-        if (attempt.status === "observed") attempt.status = "outcome unknown";
-      }
-      if (attempts.length || breakdown.calls) void persist(ctx);
+      if (savedAttempts < attempts.length || pendingBreakdown.calls)
+        void persist(ctx);
     } catch {
       // Ignore diagnostic bookkeeping failures.
     }
@@ -263,7 +322,7 @@ export default function (pi: ExtensionAPI): void {
       }
       const lines = ["Context Inspector — read-only diagnostics"];
       let persisted: SavedAggregate | undefined;
-      if (view !== "history") {
+      if (view !== "history" && ctx.sessionManager.getSessionFile()) {
         await writing;
         try {
           const id = ctx.sessionManager.getSessionId();
@@ -353,7 +412,7 @@ export default function (pi: ExtensionAPI): void {
         if (!attempts.length) lines.push("No observed attempts.");
         for (const attempt of attempts) {
           lines.push(
-            `#${attempt.sequence} ${new Date(attempt.timestamp).toISOString()} | ${attempt.provider ?? "unknown provider"}/${attempt.model ?? "unknown model"} | ~${attempt.logicalContext.estimatedTokens} estimated logical-context tokens | ${attempt.status}`,
+            `#${attempt.sequence} ${new Date(attempt.timestamp).toISOString()} | Selected model: ${attempt.selectedProvider ?? "unknown provider"}/${attempt.selectedModel ?? "unknown model"} | ~${attempt.logicalContext.estimatedTokens} estimated logical-context tokens | ${attempt.status}`,
           );
           lines.push(`  Usage: ${formatUsageLine(attempt.usage)}`);
           lines.push(

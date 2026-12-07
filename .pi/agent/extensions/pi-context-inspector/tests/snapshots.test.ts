@@ -56,7 +56,10 @@ test("context completes documented views and guides users from empty reports", a
 
   const messages: { text: string; level?: string }[] = [];
   const ctx = {
-    sessionManager: { getSessionId: () => undefined },
+    sessionManager: {
+      getSessionId: () => undefined,
+      getSessionFile: () => undefined,
+    },
     ui: {
       notify: (text: string, level?: string) => messages.push({ text, level }),
     },
@@ -170,7 +173,10 @@ test("knowledge reads count only when matched results are present in observed co
   const notifications: string[] = [];
   const ctx = {
     cwd: agent,
-    sessionManager: { getSessionId: () => "knowledge-session" },
+    sessionManager: {
+      getSessionId: () => "knowledge-session",
+      getSessionFile: () => join(agent, "knowledge-session.jsonl"),
+    },
     ui: { notify: (message: string) => notifications.push(message) },
   };
   const emit = (name: string, event = {}) => handlers.get(name)!(event, ctx);
@@ -263,7 +269,10 @@ test("codemode splits only verified copies in the visible context", async (t) =>
   } as unknown as ExtensionAPI);
   const ctx = {
     cwd: agent,
-    sessionManager: { getSessionId: () => "codemode-session" },
+    sessionManager: {
+      getSessionId: () => "codemode-session",
+      getSessionFile: () => join(agent, "codemode-session.jsonl"),
+    },
     ui: { notify() {} },
   };
   const emit = (name: string, event = {}) => handlers.get(name)!(event, ctx);
@@ -274,13 +283,13 @@ test("codemode splits only verified copies in the visible context", async (t) =>
     toolName: "codemode",
     content: [text(value)],
   });
-  const nested = (parent: string) =>
+  const nested = (parent: string, value = excerpt, inputPath = path) =>
     emit("tool_result", {
       toolName: "read",
       toolCallId: `${parent}/1`,
       parentToolCallId: parent,
-      input: { path },
-      content: [text(excerpt)],
+      input: { path: inputPath },
+      content: [text(value)],
       isError: false,
     });
   const visible = result("copied", `Header: ${excerpt} (other output)`);
@@ -290,8 +299,19 @@ test("codemode splits only verified copies in the visible context", async (t) =>
     await nested(parent.toolCallId);
     await emit("tool_result", parent);
   }
+  const outside = join(agent, "outside.md");
+  await writeFile(outside, "knowledge");
+  const overlap = result("overlap", `knowledge\n${excerpt}\nindependent copy`);
+  await nested(overlap.toolCallId);
+  await nested(overlap.toolCallId, "knowledge", outside);
+  await nested(overlap.toolCallId, "independent copy");
+  await emit("tool_result", overlap);
   const changed = result("copied", `Edited header: ${excerpt} (other output)`);
-  const calls = [[visible, transformed, duplicate], [visible], [changed]];
+  const calls = [
+    [visible, transformed, duplicate, overlap],
+    [visible],
+    [changed],
+  ];
   for (const messages of calls) emit("context_with_system", { messages });
   await emit("session_shutdown");
   const raw = await readFile(
@@ -305,7 +325,9 @@ test("codemode splits only verified copies in the visible context", async (t) =>
       (sum, { content }) => sum + Math.ceil(content[0].text.length / 4),
       0,
     );
-  const knowledge = 2 * Math.ceil(excerpt.length / 4);
+  const knowledge =
+    2 * Math.ceil(excerpt.length / 4) +
+    Math.ceil("independent copy".length / 4);
   assert.equal(breakdown.calls, 3);
   assert.deepEqual(breakdown.sources, {
     "knowledge-base": knowledge,
@@ -339,7 +361,10 @@ test("schema 3 persists attribution and bounded jumps without text or double cou
   await writeFile(snapshot, JSON.stringify(legacy));
   const notifications: string[] = [];
   const ctx = {
-    sessionManager: { getSessionId: () => "session-1" },
+    sessionManager: {
+      getSessionId: () => "session-1",
+      getSessionFile: () => join(home, "session-1.jsonl"),
+    },
     ui: { notify: (message: string) => notifications.push(message) },
   };
   type EventHandler = (event: unknown, ctx: unknown) => unknown;
@@ -455,4 +480,103 @@ test("schema 3 persists attribution and bounded jumps without text or double cou
   await next("session_shutdown");
   assert.equal(await readFile(snapshot, "utf8"), unsupported);
   assert.match(notifications[0], /preserved/);
+  await writeFile(snapshot, JSON.stringify(merged));
+  observe(next, 80);
+  await next("session_shutdown");
+  const recovered = JSON.parse(await readFile(snapshot, "utf8"));
+  assert.equal(recovered.breakdown.calls, 13);
+  assert.equal(recovered.breakdown.sources["tool-result:read"], 1_096);
+
+  const second = runtime();
+  const request = (emit: ReturnType<typeof runtime>, size: number) => {
+    observe(emit, size);
+    emit("before_provider_request");
+  };
+  request(first, 20);
+  request(second, 40);
+  await Promise.all([first("session_shutdown"), second("session_shutdown")]);
+  request(second, 80);
+  await second("session_shutdown");
+  request(first, 100);
+  await first("session_shutdown");
+  const shared = JSON.parse(await readFile(snapshot, "utf8"));
+  assert.equal(shared.attemptCount, 15);
+  assert.deepEqual(shared.statusCounts, { "outcome unknown": 15 });
+  assert.equal(shared.breakdown.calls, 17);
+  assert.equal(shared.breakdown.sources["tool-result:read"], 1_156);
+  assert.equal(shared.breakdown.peak, saved.breakdown.peak);
+  assert.deepEqual(shared.breakdown.jumps[0], {
+    call: 17,
+    increase: 20,
+    contributors: { "tool-result:read": 20 },
+  });
+  await assert.rejects(readFile(`${snapshot}.lock`), { code: "ENOENT" });
+  assert.equal(notifications.length, 1);
+});
+
+test("an in-memory session ignores disk snapshots and reports an unlinked request immediately", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "inspector-ephemeral-"));
+  const previousHome = process.env.HOME;
+  process.env.HOME = home;
+  t.after(async () => {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    await rm(home, { recursive: true, force: true });
+  });
+  const directory = join(home, ".pi", "agent", "context-inspector");
+  await mkdir(directory, { recursive: true });
+  const snapshot = join(directory, "ephemeral.json");
+  const existing = JSON.stringify({
+    schemaVersion: 2,
+    attemptCount: 42,
+    estimatedContextTokens: 0,
+    statusCounts: {},
+    reportedUsage: {},
+  });
+  await writeFile(snapshot, existing);
+
+  type Command = Parameters<ExtensionAPI["registerCommand"]>[1];
+  type Context = Parameters<Command["handler"]>[1];
+  const handlers = new Map<string, (event: unknown, ctx: Context) => unknown>();
+  let command: Command | undefined;
+  inspector({
+    on: (name: string, handler: (event: unknown, ctx: Context) => unknown) =>
+      handlers.set(name, handler),
+    registerCommand: (_name: string, registered: Command) => {
+      command = registered;
+    },
+  } as unknown as ExtensionAPI);
+  const messages: string[] = [];
+  const ctx = {
+    model: { provider: "router", id: "auto" },
+    sessionManager: {
+      getSessionFile: () => undefined,
+      getSessionId: () => "ephemeral",
+    },
+    ui: { notify: (message: string) => messages.push(message) },
+  } as unknown as Context;
+  const emit = (name: string, event = {}) => handlers.get(name)!(event, ctx);
+  emit("context_with_system", {
+    messages: [{ role: "user", content: "test" }],
+  });
+  emit("before_provider_request"); // No agent_end for an idle warm-up.
+  await emit("session_shutdown");
+  await command!.handler("history", ctx);
+  assert.match(
+    messages.pop()!,
+    /Selected model: router\/auto .* outcome unknown/,
+  );
+  await command!.handler("overview", ctx);
+  const overview = messages.pop()!;
+  assert.match(overview, /1 observed logical calls/);
+  assert.match(overview, /Observed provider attempts: 1/);
+  assert.match(overview, /No saved session snapshot/);
+  await command!.handler("sources", ctx);
+  assert.match(messages.pop()!, /current runtime/);
+  assert.equal(await readFile(snapshot, "utf8"), existing);
+  await rm(snapshot);
+  emit("before_provider_request");
+  await emit("session_shutdown");
+  await assert.rejects(readFile(snapshot), { code: "ENOENT" });
+  assert.deepEqual(messages, []);
 });

@@ -44,16 +44,16 @@ export interface ProviderUsage {
   other?: Record<string, number>;
 }
 
-export type AttemptStatus =
-  "observed" | "response received" | "error" | "outcome unknown";
+export type AttemptStatus = "response received" | "error" | "outcome unknown";
 
 /** One record per outgoing request observation, including retries. */
 export interface ProviderAttempt {
   /** Monotonically increasing within the observing extension's lifetime. */
   sequence: number;
   timestamp: number;
-  provider?: string;
-  model?: string;
+  /** Provider and ID of the selected model, which may be virtual. */
+  selectedProvider?: string;
+  selectedModel?: string;
   status: AttemptStatus;
   logicalContext: LogicalContextSummary;
   /** Absent usage fields remain unknown; reported zero is represented as 0. */

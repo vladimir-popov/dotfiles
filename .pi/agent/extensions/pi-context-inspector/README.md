@@ -46,9 +46,10 @@ payload size.
   Reads through `bash` and older observations are not reclassified. Nested read text is held
   temporarily in bounded memory for matching; paths, text, IDs, and fingerprints are not saved
   in aggregate snapshots.
-- **History:** each row shows the attempt number, UTC timestamp, provider/model, context estimate,
-  and observation status. `Outcome unknown` does not mean failure; the extension cannot reliably
-  link that attempt to a response. Aggregate snapshots do not restore individual history rows.
+- **History:** each row shows the attempt number, UTC timestamp, selected model, context estimate,
+  and status. The selected model can be a virtual model such as `router/auto`, not the physical
+  model that handled the request. `Outcome unknown` is shown from the start: the extension cannot
+  reliably link the attempt to a response. Aggregate snapshots do not restore history rows.
 
 ## Measurements and limits
 
@@ -72,13 +73,17 @@ payload size.
 ## Aggregate storage
 
 Aggregate-only snapshots are stored at `~/.pi/agent/context-inspector/<session-id>.json`, keyed by
-immutable session ID. Schema 3 adds a `breakdown` with a logical-call count, source token sums,
+immutable session ID. In-memory sessions (`--no-session`) do not read or write snapshots.
+Schema 3 adds a `breakdown` with a logical-call count, source token sums,
 peak size, and up to five positive changes with source deltas and call ordinals. It retains the
 older attempt totals and provider-usage fields. No request or context text, paths, or tool arguments
 are saved. On resume, compatible saved totals are combined with new observations. Schemas 1 and 2
 retain their totals but are not retroactively given a source breakdown. Unrecognized, malformed,
-or unreadable existing files are preserved and saving is skipped. Writes use a temporary file
-followed by rename. Persistence errors are reported without failing agent hooks.
+or unreadable existing files are preserved and saving is skipped. Writers take a per-session
+lock, merge only unsaved observations into the latest snapshot, and publish it by atomic rename.
+Persistence errors are reported without failing agent hooks.
 
-Cleanup is manual: stop Pi, then remove the relevant session JSON file(s) from
-`~/.pi/agent/context-inspector/`. There is no automatic retention or cleanup UI.
+An abrupt process exit may leave an empty `<session-id>.json.lock` directory. If saves keep
+failing, stop all Pi instances using that session before removing the leftover lock directory.
+Snapshot cleanup is also manual: stop Pi, then remove the relevant JSON files from
+`~/.pi/agent/context-inspector/`.
