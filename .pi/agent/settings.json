@@ -44,7 +44,7 @@
   "packages": [
     "npm:pi-web-access",
     "npm:pi-fast",
-    "npm:@pi-plugins/usage"
+    "npm:@nijaru/pi-usage"
   ],
   "extensions": [
     "~/Projects/nvim/pi-nvim/pi/pi-nvim.ts",
