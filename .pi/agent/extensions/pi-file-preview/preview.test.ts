@@ -1,10 +1,8 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import installShortcut from "../file-open-shortcut.ts";
 import { findFiles } from "./file-references.ts";
 import { readPreview } from "./viewer.ts";
 import { findMatches, lowerBound } from "./search.ts";
@@ -96,44 +94,4 @@ test("cat is plain and bat falls back only when absent", async (t) => {
   await assert.rejects(readPreview(dir, "cat"), /Not a regular file/);
   await writeFile(file, Buffer.alloc(512 * 1024 + 1));
   await assert.rejects(readPreview(file, "cat"), /512 KiB/);
-});
-
-test("Alt+O uses the Pi preview even when Neovim integration is available", async (t) => {
-  const socket = process.env.PI_NVIM_SOCKET;
-  t.after(() => {
-    if (socket === undefined) delete process.env.PI_NVIM_SOCKET;
-    else process.env.PI_NVIM_SOCKET = socket;
-  });
-  const dispatched: unknown[][] = [];
-  const notices: string[] = [];
-  let commands = ["open-in-nvim", "preview-files"];
-  type Shortcut = Parameters<ExtensionAPI["registerShortcut"]>[1];
-  let handler: Shortcut["handler"] | undefined;
-  installShortcut({
-    registerShortcut: (key: string, shortcut: Shortcut) => {
-      assert.equal(key, "alt+o");
-      handler = shortcut.handler;
-    },
-    getCommands: () => commands.map((name) => ({ name, source: "extension" })),
-    sendUserMessage: async (...args: unknown[]) => {
-      dispatched.push(args);
-    },
-  } as unknown as ExtensionAPI);
-  assert.ok(handler);
-  const ctx = {
-    ui: { notify: (text: string) => notices.push(text) },
-  } as unknown as Parameters<typeof handler>[0];
-  delete process.env.PI_NVIM_SOCKET;
-  await handler(ctx);
-  process.env.PI_NVIM_SOCKET = "/tmp/pi-nvim.sock";
-  await handler(ctx);
-  commands = ["open-in-nvim"];
-  await handler(ctx);
-  assert.deepEqual(dispatched, [
-    ["/preview-files", { expandPromptTemplates: true }],
-    ["/preview-files", { expandPromptTemplates: true }],
-  ]);
-  assert.deepEqual(notices, [
-    "/preview-files is not available in this session.",
-  ]);
 });

@@ -4,6 +4,10 @@
   "defaultProvider": "openai",
   "defaultModel": "gpt-6.2-sol",
   "fullscreenExitOutput": "resume-hint",
+  "command-shortcuts": {
+    "alt+o": "/preview-files",
+    "alt+r": "/reload"
+  },
   "pi-file-preview": {
     "viewer": "bat",
     "batTheme": "Catppuccin Frappe"
