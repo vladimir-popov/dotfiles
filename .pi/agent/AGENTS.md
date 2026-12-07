@@ -9,19 +9,13 @@ Markdown: 100 characters per line; links and tables exempt. Align table columns.
 
 ## Project knowledge base
 
-The project knowledge base is located at ~/.pi/agent/knowledge/
+The project knowledge base is located at ~/.pi/agent/knowledge/projects/
 
 Use its index.md to discover relevant knowledge when investigating or modifying
 the project.
 
 Load only documents relevant to the current task. Treat the knowledge base as
 supplementary context, not a replacement for primary sources.
-
-## Jira formatting
-
-When I ask for Jira markup or Jira-ready text, use Jira wiki markup, not Markdown. Wrap code blocks
-in `{code}` and `{code}`; do not use Markdown code fences. Load the `jira-markup` skill for detailed
-Jira formatting guidance.
 
 ## English learning
 
