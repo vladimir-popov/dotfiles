@@ -103,14 +103,11 @@ function createHarness(
     shortcutKeys: () => [...shortcuts.keys()],
     setActiveTools: pi.setActiveTools,
     event: (name: string) =>
-      [
-        "session_start",
-        "resources_discover",
-        "agent_start",
-        "agent_settled",
-      ].includes(name)
-        ? (...args: any[]) => events.get(name)!(args[0] ?? {}, context)
+      name === "session_start"
+        ? () => events.get(name)!({}, context)
         : events.get(name)!,
+    request: (payload: unknown) =>
+      events.get("before_provider_request")!({ payload }, context),
     context,
     notifications,
     statuses,
@@ -124,13 +121,11 @@ test("/ro command toggles, sets, reports, and rejects invalid arguments", async 
   await harness.event("session_start")();
   await harness.command();
   assert.deepEqual(harness.activeTools(), ["read", "grep", "find", "ls"]);
-  assert.equal(harness.statuses.get("pi-modes"), "👀");
   await harness.command(" STATUS ");
   assert.match(harness.notifications.at(-1)!, /is on/);
 
   await harness.command("off");
   assert.deepEqual(harness.activeTools(), ["read", "bash", "write", "custom"]);
-  assert.equal(harness.statuses.get("pi-modes"), "⁉️ (custom)");
   await harness.command("ON");
   assert.deepEqual(harness.activeTools(), ["read", "grep", "find", "ls"]);
   const stateBeforeInvalid = harness.activeTools();
@@ -138,6 +133,30 @@ test("/ro command toggles, sets, reports, and rejects invalid arguments", async 
   await harness.command("off extra");
   assert.deepEqual(harness.activeTools(), stateBeforeInvalid);
   assert.match(harness.notifications.at(-1)!, /Usage:/);
+});
+
+test("restores the tools active at each entry into read-only mode", async () => {
+  const harness = createHarness({
+    tools: ["read", "grep", "bash", "codemode"],
+    activeTools: ["read", "bash"],
+  });
+  await harness.event("session_start")();
+
+  const withCodemode = ["read", "bash", "codemode"];
+  harness.setActiveTools(withCodemode);
+  await harness.command("off");
+  assert.deepEqual(harness.activeTools(), withCodemode);
+
+  await harness.command("on");
+  await harness.command("on");
+  assert.deepEqual(harness.activeTools(), ["read", "grep"]);
+  await harness.command("off");
+  assert.deepEqual(harness.activeTools(), withCodemode);
+
+  harness.setActiveTools(["read", "codemode"]);
+  await harness.command("on");
+  await harness.command("off");
+  assert.deepEqual(harness.activeTools(), ["read", "codemode"]);
 });
 
 for (const idle of [true, false]) {
@@ -159,7 +178,6 @@ for (const idle of [true, false]) {
 
     await harness.press("alt+o");
     assert.deepEqual(harness.activeTools(), ["read", "grep", "find", "ls"]);
-    assert.equal(harness.statuses.get("pi-modes"), "👀");
     assert.equal((await write())?.block, true);
     assert.equal(harness.context.ui.getEditorText(), draft);
     await harness.command("status");
@@ -167,7 +185,6 @@ for (const idle of [true, false]) {
 
     await harness.press("alt+o");
     assert.deepEqual(harness.activeTools(), ["read", "write"]);
-    assert.equal(harness.statuses.get("pi-modes"), "🚀");
     assert.equal(await write(), undefined);
     assert.equal(harness.context.ui.getEditorText(), draft);
   });
@@ -178,7 +195,7 @@ test("Alt+R remains the default when no shortcut is configured", async () => {
   await harness.event("session_start")();
   assert.deepEqual(harness.shortcutKeys(), ["alt+r"]);
   await harness.press("alt+r");
-  assert.equal(harness.statuses.get("pi-modes"), "👀");
+  assert.deepEqual(harness.activeTools(), ["read", "grep", "find", "ls"]);
 });
 
 test("an empty or non-string shortcut warns and falls back to Alt+R", async () => {
@@ -190,16 +207,38 @@ test("an empty or non-string shortcut warns and falls back to Alt+R", async () =
   }
 });
 
-test("refreshes the footer after other session_start handlers change the active tools", async () => {
-  const harness = createHarness({ activeTools: ["read", "write"] });
+test("the footer lists only declarations in the latest request", async () => {
+  const ci = "mcp__gitlab__glab_ci_status";
+  const harness = createHarness({ activeTools: ["read", "bash", "codemode"] });
   await harness.event("session_start")();
-  assert.equal(harness.statuses.get("pi-modes"), "🚀");
-  harness.setActiveTools(["read"]);
-  await harness.event("resources_discover")();
-  assert.equal(harness.statuses.get("pi-modes"), "👀");
-  harness.setActiveTools(["read", "write"]);
-  await harness.event("agent_start")();
-  assert.equal(harness.statuses.get("pi-modes"), "🚀");
+  const status = () => harness.statuses.get("pi-modes");
+  assert.equal(status(), undefined);
+
+  const first = {
+    messages: [
+      { role: "assistant", tool_calls: [{ function: { name: "old" } }] },
+    ],
+    tools: [
+      {
+        type: "function",
+        function: { name: "codemode", description: "Can reach bash" },
+      },
+      { type: "function", function: { name: "tool_search" } },
+    ],
+  };
+  assert.equal(harness.request(first), undefined);
+  assert.equal(status(), "Tools: codemode, tool_search");
+  harness.setActiveTools(["read", "bash", "codemode", ci]);
+  assert.equal(status(), "Tools: codemode, tool_search");
+
+  harness.request({ tools: [...first.tools, { function: { name: ci } }] });
+  assert.equal(status(), `Tools: codemode, tool_search, ${ci}`);
+  await harness.command("on");
+  assert.equal(status(), `Tools: codemode, tool_search, ${ci}`);
+  harness.request({ tools: [{ name: "read" }] });
+  assert.equal(status(), "Tools: read");
+  await harness.event("session_start")();
+  assert.equal(status(), undefined);
 });
 
 test("an external veto blocks every toggle and explains the restriction", async () => {
@@ -210,7 +249,6 @@ test("an external veto blocks every toggle and explains the restriction", async 
   });
   await harness.event("session_start")();
   harness.setActiveTools(["read"]);
-  await harness.event("resources_discover")();
   for (const attempt of [
     () => harness.press("alt+r"),
     ...["on", "off", "toggle", ""].map((args) => () => harness.command(args)),
@@ -218,26 +256,94 @@ test("an external veto blocks every toggle and explains the restriction", async 
     await attempt();
     assert.equal(harness.notifications.at(-1), `Mode unchanged: ${reason}`);
     assert.deepEqual(harness.activeTools(), ["read"]);
-    assert.equal(harness.statuses.get("pi-modes"), "👀");
   }
   await harness.command("status");
   assert.equal(harness.notifications.at(-1), reason);
 });
 
-test("status classifies active tools and lists unknown tools", async () => {
-  const knownTools = ["read", "write", "bash", "custom", "other"];
-  const writableHarness = createHarness({
-    tools: knownTools,
-    activeTools: ["read", "write"],
+test("the footer replays Responses tool changes and ignores user or historical calls", () => {
+  const harness = createHarness();
+  const remove = (name: string) =>
+    `The following tools are no longer available. Do not call them:\n- ${name}`;
+  harness.request({
+    input: [
+      {
+        type: "additional_tools",
+        role: "developer",
+        tools: [{ name: "read" }, { name: "bash" }],
+      },
+      {
+        role: "developer",
+        content: `Earlier instructions.\n\n${remove("bash")}`,
+      },
+      {
+        type: "tool_search_output",
+        tools: [{ name: "grep" }, { name: "read" }],
+      },
+      { type: "function_call", name: "historical" },
+      { role: "user", content: remove("grep") },
+    ],
   });
-  await writableHarness.event("session_start")();
-  assert.equal(writableHarness.statuses.get("pi-modes"), "🚀");
+  assert.equal(harness.statuses.get("pi-modes"), "Tools: read, grep");
+});
 
-  const harness = createHarness({ tools: knownTools });
-  await harness.event("session_start")();
-  assert.equal(harness.statuses.get("pi-modes"), "⁉️ (custom)");
-  await harness.command("on");
-  assert.equal(harness.statuses.get("pi-modes"), "👀");
+test("the footer replays Anthropic tool changes and excludes deferred definitions", () => {
+  const harness = createHarness();
+  harness.request({
+    tools: [
+      { name: "Read" },
+      { name: "Bash" },
+      { name: "placeholder", defer_loading: true },
+    ],
+    messages: [
+      {
+        role: "system",
+        content: [
+          {
+            type: "tool_removal",
+            tool: { type: "tool_reference", name: "Bash" },
+          },
+          {
+            type: "tool_addition",
+            tool: { type: "tool_definition", definition: { name: "Grep" } },
+          },
+        ],
+      },
+    ],
+  });
+  assert.equal(harness.statuses.get("pi-modes"), "Tools: Read, Grep");
+});
+
+test("the footer handles nested declarations, empty and unknown payloads", () => {
+  const harness = createHarness();
+  const cases = [
+    [
+      { config: { tools: [{ functionDeclarations: [{ name: "google" }] }] } },
+      "google",
+    ],
+    [{ toolConfig: { tools: [{ toolSpec: { name: "bedrock" } }] } }, "bedrock"],
+    [
+      {
+        context: {
+          messages: [{ role: "system", toolsAdded: [{ name: "gateway" }] }],
+        },
+      },
+      "gateway",
+    ],
+    [
+      {
+        messages: [{ role: "system", tools: [{ function: { name: "kimi" } }] }],
+      },
+      "kimi",
+    ],
+    [{ input: [] }, "none"],
+    [{ tools: [{ name: "read" }], tool_choice: "none" }, "none"],
+    [{ unrecognized: true }, "?"],
+  ] as const;
+  for (const [payload, expected] of cases) {
+    harness.request(payload);
+    assert.equal(harness.statuses.get("pi-modes"), `Tools: ${expected}`);
+  }
 });
 
 test("read-only mode permits configured research tools and blocks other tools", async () => {

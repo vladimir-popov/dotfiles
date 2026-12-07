@@ -24,28 +24,109 @@ function readToolList(value: unknown, settingName: string): string[] {
   return value.map((name) => name.trim());
 }
 
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function entries(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+function getRequestToolNames(payload: unknown): string[] | undefined {
+  const request = asRecord(payload);
+  if (!request) return undefined;
+
+  const names = new Set<string>();
+  const config = asRecord(request.config);
+  const context = asRecord(request.context);
+  const toolConfig = asRecord(request.toolConfig);
+
+  function addTool(value: unknown): void {
+    const tool = asRecord(value);
+    if (!tool || tool.defer_loading === true) return;
+    const name =
+      tool.name ??
+      asRecord(tool.function)?.name ??
+      asRecord(tool.toolSpec)?.name;
+    if (typeof name === "string" && name) names.add(name);
+    for (const declaration of entries(tool.functionDeclarations))
+      addTool(declaration);
+  }
+
+  function removeTool(name: unknown): void {
+    if (typeof name === "string") names.delete(name);
+  }
+
+  function applyMessages(value: unknown): void {
+    for (const item of entries(value)) {
+      const message = asRecord(item);
+      if (!message) continue;
+      if (
+        message.type === "additional_tools" ||
+        message.type === "tool_search_output"
+      ) {
+        entries(message.tools).forEach(addTool);
+      }
+      if (message.role !== "system" && message.role !== "developer") continue;
+
+      // Some transports replay tool changes in the transcript, not in the top-level list.
+      entries(message.toolsRemoved).forEach((tool) =>
+        removeTool(asRecord(tool)?.name),
+      );
+      entries(message.toolsAdded).forEach(addTool);
+      entries(message.tools).forEach(addTool);
+      for (const item of entries(message.content)) {
+        const block = asRecord(item);
+        const tool = asRecord(block?.tool);
+        if (block?.type === "tool_removal") removeTool(tool?.name);
+        if (block?.type === "tool_addition") addTool(tool?.definition);
+      }
+      if (typeof message.content === "string") {
+        // Responses encodes removals as a system/developer notice, not a typed item.
+        const removal =
+          /^The following tools are no longer available\. Do not call them:\n((?:- [\w.-]+(?:\n|$))+)/gm;
+        for (const match of message.content.matchAll(removal)) {
+          for (const line of match[1].trimEnd().split("\n"))
+            removeTool(line.slice(2));
+        }
+      }
+    }
+  }
+
+  const toolLists = [request.tools, config?.tools, toolConfig?.tools];
+  const transcripts = [request.messages, request.input, context?.messages];
+  const recognized = [...toolLists, ...transcripts, request.contents].some(
+    Array.isArray,
+  );
+  if (!recognized) return undefined;
+  if (
+    [
+      request.tool_choice,
+      request.toolChoice,
+      asRecord(request.options)?.toolChoice,
+    ].some(
+      (choice) => choice === "none" || asRecord(choice)?.type === "none",
+    ) ||
+    asRecord(asRecord(config?.toolConfig)?.functionCallingConfig)?.mode ===
+      "NONE"
+  )
+    return [];
+
+  for (const list of toolLists) entries(list).forEach(addTool);
+  for (const transcript of transcripts) applyMessages(transcript);
+  return [...names];
+}
+
 /**
- * Switches between the initial and read-only tool sets with `/ro` or a shortcut.
- * The shortcut and tool lists come from settings.json. Toggling leaves the editor draft intact.
+ * Restricts the active tools with `/ro` or a shortcut and restores the previous set on exit.
+ * The footer lists the tools declared in the most recent model request, independently of `/ro`.
  */
 export default function readOnlyModeExtension(pi: ExtensionAPI): void {
-  let readOnly = false;
-  let defaultTools: string[] | undefined;
+  let toolsBeforeReadOnly: string[] | undefined;
   let allowedTools = new Set<string>();
   let blockedTools = new Set<string>();
-
-  function updateStatus(ctx: ExtensionContext): void {
-    const activeTools = pi.getActiveTools();
-    const knownTools = new Set([...allowedTools, ...blockedTools]);
-    const unknownTools = activeTools.filter((name) => !knownTools.has(name));
-    const indicator =
-      unknownTools.length > 0
-        ? `⁉️ (${unknownTools.join(", ")})`
-        : activeTools.some((name) => blockedTools.has(name))
-          ? "🚀"
-          : "👀";
-    ctx.ui.setStatus("pi-modes", indicator);
-  }
 
   function modeChangeDenial(): string | undefined {
     let reason: string | undefined;
@@ -64,21 +145,21 @@ export default function readOnlyModeExtension(pi: ExtensionAPI): void {
       ctx.ui.notify(`Mode unchanged: ${denial}`, "warning");
       return;
     }
-    readOnly = enabled;
-    if (readOnly) {
+    if (enabled && toolsBeforeReadOnly === undefined) {
+      toolsBeforeReadOnly = pi.getActiveTools();
       const knownTools = new Set(pi.getAllTools().map((tool) => tool.name));
       pi.setActiveTools(
         [...allowedTools].filter((name) => knownTools.has(name)),
       );
-    } else {
-      pi.setActiveTools(defaultTools ?? pi.getActiveTools());
+    } else if (!enabled && toolsBeforeReadOnly !== undefined) {
+      pi.setActiveTools(toolsBeforeReadOnly);
+      toolsBeforeReadOnly = undefined;
     }
-    updateStatus(ctx);
-    ctx.ui.notify(`Read-only mode ${readOnly ? "on" : "off"}.`, "info");
+    ctx.ui.notify(`Read-only mode ${enabled ? "on" : "off"}.`, "info");
   }
 
   function toggleMode(ctx: ExtensionContext): void {
-    setMode(!readOnly, ctx);
+    setMode(toolsBeforeReadOnly === undefined, ctx);
   }
 
   pi.on("session_start", async (_event, ctx) => {
@@ -90,9 +171,8 @@ export default function readOnlyModeExtension(pi: ExtensionAPI): void {
     blockedTools = new Set(
       readToolList(modesSettings.editingTools, "editingTools"),
     );
-    readOnly = false;
-    defaultTools = pi.getActiveTools();
-    updateStatus(ctx);
+    toolsBeforeReadOnly = undefined;
+    ctx.ui.setStatus("pi-modes", undefined);
 
     const configuredShortcut = modesSettings.toggleShortcut;
     const shortcut =
@@ -115,10 +195,13 @@ export default function readOnlyModeExtension(pi: ExtensionAPI): void {
     );
   });
 
-  // Pi dispatches resource discovery after all session_start handlers finish.
-  pi.on("resources_discover", (_event, ctx) => updateStatus(ctx));
-  pi.on("agent_start", (_event, ctx) => updateStatus(ctx));
-  pi.on("agent_settled", (_event, ctx) => updateStatus(ctx));
+  pi.on("before_provider_request", (event, ctx) => {
+    const names = getRequestToolNames(event.payload);
+    ctx.ui.setStatus(
+      "pi-modes",
+      names ? `Tools: ${names.join(", ") || "none"}` : "Tools: ?",
+    );
+  });
 
   pi.registerCommand("ro", {
     description: "Switch read-only mode on or off",
@@ -144,7 +227,7 @@ export default function readOnlyModeExtension(pi: ExtensionAPI): void {
         case "status":
           ctx.ui.notify(
             modeChangeDenial() ??
-              `Read-only mode is ${readOnly ? "on" : "off"}.`,
+              `Read-only mode is ${toolsBeforeReadOnly === undefined ? "off" : "on"}.`,
             "info",
           );
           return;
@@ -155,7 +238,7 @@ export default function readOnlyModeExtension(pi: ExtensionAPI): void {
   });
 
   pi.on("tool_call", async (event, ctx) => {
-    if (!readOnly) return;
+    if (toolsBeforeReadOnly === undefined) return;
 
     if (event.toolName === "bash") {
       const command = event.input.command;
@@ -183,7 +266,7 @@ export default function readOnlyModeExtension(pi: ExtensionAPI): void {
     if (blockedTools.has(event.toolName) || !allowedTools.has(event.toolName)) {
       return {
         block: true,
-        reason: `Tool '${event.toolName}' is blocked in read-only mode. Use /ro off to restore default tools.`,
+        reason: `Tool '${event.toolName}' is blocked in read-only mode. Use /ro off to restore the previous tools.`,
       };
     }
   });
