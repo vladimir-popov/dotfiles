@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+"""Report working-tree and upstream differences without integrating changes."""
+
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+
+# Configuration: paths beginning with ~ are resolved against the current home.
+PROJECTS = (
+    ("pi-nvim", "~/Projects/nvim/pi-nvim"),
+    ("agent-knowledge", "~/Projects/agent-knowledge"),
+    ("pi-nyathing", "~/Projects/pi-nyathing"),
+    ("DaSH knowledge", "~/.pi/agent/knowledge/projects/dash"),
+)
+DOTFILES = {
+    "name": "Dotfiles",
+    "git_dir": "~/.git_dot",
+    "work_tree": "~",
+    # Relative to work_tree. Only working-tree checks are limited to this path.
+    "scope": ".pi/agent/",
+}
+
+# User-facing text. Git output, paths and commit subjects are inserted as data.
+TEXT = {
+    # With -h/--help, or after an invalid invocation.
+    "help": """Использование: dot-check [--no-fetch]
+
+Проверяет рабочее дерево и сравнивает текущую ветку с её upstream.
+По умолчанию обновляет upstream через git fetch, но не делает pull или push.
+
+  --no-fetch  Использовать только локальные данные.
+  -h, --help  Показать справку.
+
+Код выхода: 0 — проверка завершена, 1 — проверка неполная, 2 — неверные аргументы.""",
+    # Before help when arguments are invalid.
+    "bad_args": "Неизвестные или лишние аргументы: {args}",
+    # At the start of every repository report.
+    "heading": "\n=== {name} ({path}) ===",
+    # After status succeeds; choose the variant based on HEAD.
+    "branch": "Ветка: {branch}",
+    "unborn": "Ветка: {branch} (ещё нет коммитов)",
+    "detached": "HEAD не на ветке ({oid})",
+    # Before files in each group after status succeeds.
+    "staged": "В индексе:",
+    "unstaged": "Не в индексе:",
+    "untracked": "Неотслеживаемые файлы:",
+    # For an individual path, a staged/unstaged change, or a move/copy.
+    "path": "{path}",
+    "change": "{kind} {path}",
+    "move": "{old} → {new}",
+    # When the preceding group was checked successfully and is empty.
+    "empty": "  — нет",
+    # Before each result row and for each line of Git diagnostics.
+    "item": "  {value}",
+    # When status cannot be obtained (including a missing/wrong repository).
+    "status_error": "Не удалось проверить рабочее дерево:",
+    # When an ordinary project path is not the root of its Git worktree.
+    "wrong_root": "Путь не является корнем рабочей копии Git.",
+    # When git status does not supply the expected records or metadata.
+    "status_format": "Не удалось разобрать вывод git status.",
+    # When the configured upstream metadata could not be identified reliably.
+    "upstream_format": "Не удалось определить параметры upstream.",
+    # When branch tracking is configured but Git cannot resolve its local ref.
+    "upstream_unmapped": "Upstream настроен, но Git не может определить его локальный ref.",
+    # When Git fails without providing diagnostic output.
+    "git_exit": "Git завершился с кодом {code}.",
+    # When HEAD cannot be compared, or the current branch has no upstream.
+    "no_head": "Сравнение с upstream недоступно: нет текущей ветки с коммитами.",
+    "no_upstream": "У текущей ветки нет настроенного upstream.",
+    # When the current branch has an upstream, before attempting refresh/comparison.
+    "upstream": "Upstream: {ref}",
+    # For a remote upstream when --no-fetch was requested.
+    "offline": "Fetch пропущен: данные об upstream могут быть устаревшими.",
+    # If the configured destination is not a remote-tracking ref.
+    "unsafe_fetch": "Fetch пропущен: upstream не указывает на remote-tracking ref.",
+    # If refresh failed; any following comparison uses cached data.
+    "fetch_error": "Fetch не удался: данные об upstream могут быть устаревшими.",
+    # If the cached/fetched upstream cannot be resolved or compared.
+    "compare_error": "Не удалось сравнить HEAD с upstream:",
+    # Before commit lists, after both sides have been checked successfully.
+    "local_commits": "Локальные коммиты, которых нет в upstream:",
+    "upstream_commits": "Коммиты upstream, которых нет локально:",
+}
+
+
+def _say(key, **values):
+    print(TEXT[key].format(**values))
+
+
+def _items(key, values):
+    _say(key)
+    if not values:
+        _say("empty")
+    for value in values:
+        _say("item", value=value)
+
+
+def _error(key, error):
+    _say(key)
+    for line in str(error).splitlines():
+        _say("item", value=line)
+
+
+def _git(prefix, *args, allow_missing=False):
+    # Ignore inherited repository/index overrides and avoid optional index writes.
+    env = {
+        key: value for key, value in os.environ.items() if not key.startswith("GIT_")
+    }
+    env.update(GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
+    result = subprocess.run(
+        ["git", *prefix, *args], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    )
+    if result.returncode:
+        if allow_missing and result.returncode == 1 and not result.stderr:
+            return b""
+        detail = os.fsdecode(result.stderr).strip()
+        raise RuntimeError(detail or TEXT["git_exit"].format(code=result.returncode))
+    return result.stdout
+
+
+def _status(prefix, scope):
+    args = ["status", "--porcelain=v2", "-z", "--branch", "--no-ahead-behind", "-uall"]
+    if scope is not None:
+        args.extend(["--", f":(top,literal){scope}"])
+    records = iter(_git(prefix, *args).split(b"\0"))
+    headers, staged, unstaged, untracked = {}, [], [], []
+    for record in records:
+        if not record:
+            continue
+        kind = record[:1]
+        if kind == b"#":
+            key, _, value = record[2:].partition(b" ")
+            headers[key] = os.fsdecode(value)
+            continue
+        if kind == b"?":
+            untracked.append(TEXT["path"].format(path=repr(os.fsdecode(record[2:]))))
+            continue
+        field_count = {b"1": 8, b"2": 9, b"u": 10}.get(kind)
+        if field_count is None:
+            raise ValueError(TEXT["status_format"])
+        fields = record.split(b" ", field_count)
+        if len(fields) != field_count + 1 or len(fields[1]) != 2:
+            raise ValueError(TEXT["status_format"])
+        path = repr(os.fsdecode(fields[-1]))
+        if kind == b"2":
+            old = next(records, b"")
+            if not old:
+                raise ValueError(TEXT["status_format"])
+            path = TEXT["move"].format(old=repr(os.fsdecode(old)), new=path)
+        for flag, group in zip(fields[1].decode("ascii"), (staged, unstaged)):
+            if flag != ".":
+                group.append(TEXT["change"].format(kind=flag, path=path))
+    if not headers.get(b"branch.head") or not headers.get(b"branch.oid"):
+        raise ValueError(TEXT["status_format"])
+    return headers, staged, unstaged, untracked
+
+
+def _commits(prefix, revision_range):
+    data = _git(
+        prefix, "-c", "log.showSignature=false", "log", "--no-notes", "-z",
+        "--format=%h %s", revision_range, "--",
+    )
+    return [os.fsdecode(row) for row in data.split(b"\0") if row]
+
+
+def _compare(prefix, branch, oid, no_fetch):
+    if branch == "(detached)" or oid == "(initial)":
+        _say("no_head")
+        return True
+
+    fields = _git(
+        prefix, "for-each-ref", "--count=1",
+        "--format=%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)",
+        "--", f"refs/heads/{branch}",
+    ).rstrip(b"\n").split(b"\0")
+    if len(fields) != 3:
+        raise ValueError(TEXT["upstream_format"])
+    upstream, remote, source = map(os.fsdecode, fields)
+    if not upstream:
+        # Git also leaves %(upstream) empty for a broken tracking configuration.
+        merge = _git(
+            prefix, "config", "--null", "--get-all", f"branch.{branch}.merge",
+            allow_missing=True,
+        )
+        if remote or source or merge:
+            raise ValueError(TEXT["upstream_unmapped"])
+        _say("no_upstream")
+        return True
+
+    _say("upstream", ref=upstream)
+    refreshed = True
+    if remote != ".":
+        if no_fetch:
+            _say("offline")
+        elif not upstream.startswith("refs/remotes/") or not remote or not source:
+            _say("unsafe_fetch")
+            refreshed = False
+        else:
+            try:
+                _git(
+                    prefix, "fetch", "--no-tags", "--no-prune", "--no-recurse-submodules",
+                    "--no-auto-maintenance", "--no-write-fetch-head", "--refmap=", "--",
+                    remote, f"+{source}:{upstream}",
+                )
+            except (OSError, RuntimeError) as error:
+                _error("fetch_error", error)
+                refreshed = False
+
+    # Resolve once so both sides of the comparison use the same pair of commits.
+    upstream_oid = _git(prefix, "rev-parse", "--verify", f"{upstream}^{{commit}}").strip()
+    upstream_oid = upstream_oid.decode("ascii")
+    local = _commits(prefix, f"{upstream_oid}..{oid}")
+    incoming = _commits(prefix, f"{oid}..{upstream_oid}")
+    _items("local_commits", local)
+    _items("upstream_commits", incoming)
+    return refreshed
+
+
+def _check(name, path, prefix, scope, no_fetch):
+    _say("heading", name=name, path=path)
+    try:
+        if scope is None:
+            root = _git(prefix, "rev-parse", "--show-toplevel").removesuffix(b"\n")
+            if Path(os.fsdecode(root)).resolve() != path.resolve():
+                raise ValueError(TEXT["wrong_root"])
+        headers, staged, unstaged, untracked = _status(prefix, scope)
+    except (OSError, RuntimeError, ValueError) as error:
+        _error("status_error", error)
+        return False
+
+    branch, oid = headers[b"branch.head"], headers[b"branch.oid"]
+    if branch == "(detached)":
+        _say("detached", oid=oid[:12])
+    else:
+        _say("unborn" if oid == "(initial)" else "branch", branch=branch)
+    _items("staged", staged)
+    _items("unstaged", unstaged)
+    _items("untracked", untracked)
+    try:
+        return _compare(prefix, branch, oid, no_fetch)
+    except (OSError, RuntimeError, ValueError) as error:
+        _error("compare_error", error)
+        return False
+
+
+def _main(args):
+    if args in (["-h"], ["--help"]):
+        _say("help")
+        return 0
+    if args not in ([], ["--no-fetch"]):
+        print(TEXT["bad_args"].format(args=repr(args)), file=sys.stderr)
+        print(TEXT["help"], file=sys.stderr)
+        return 2
+
+    no_fetch = bool(args)
+    results = []
+    for name, location in PROJECTS:
+        path = Path(location).expanduser()
+        results.append(_check(name, path, ["-C", str(path)], None, no_fetch))
+    git_dir = Path(DOTFILES["git_dir"]).expanduser()
+    work_tree = Path(DOTFILES["work_tree"]).expanduser()
+    prefix = [f"--git-dir={git_dir}", f"--work-tree={work_tree}"]
+    scope = DOTFILES["scope"]
+    results.append(_check(DOTFILES["name"], work_tree / scope, prefix, scope, no_fetch))
+    return 0 if all(results) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(_main(sys.argv[1:]))
