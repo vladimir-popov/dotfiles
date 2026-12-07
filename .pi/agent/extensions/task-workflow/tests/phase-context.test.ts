@@ -834,7 +834,7 @@ function fixture(
       cancelNextSwitch = true;
     },
     open: (file: string) => ctx.switchSession(file),
-    settle: () => fire("agent_settled", { aborted: false }),
+    settle: (aborted = false) => fire("agent_settled", { aborted }),
     run,
   };
 }
@@ -2058,6 +2058,15 @@ it("resumes an interrupted saved phase after switching sessions, with just its e
   const f = fixture(t);
   const file = f.savedPhase("roadmap");
   f.writeState({ ...f.state(), interruptedSession: file });
+  f.cancelNextSwitch();
+  await f.run("resume");
+  assert.equal(f.state().interruptedSession, file);
+  assert.deepEqual(f.messages, []);
+
+  f.setMessageObserver((message) => {
+    assertContextEntry(f, message);
+    assert.equal(f.state().interruptedSession, undefined);
+  });
   await f.run("resume");
   assert.deepEqual(f.switches, [file], f.notices.join("\n"));
   assert.equal(f.messages.length, 1);
@@ -2632,6 +2641,77 @@ it("introduces a draft roadmap without reporting a failed transition", async (t)
   );
   assert.equal(f.state().phase, "roadmap");
 });
+
+for (const mode of ["manual", "semi-auto"] as const) {
+  it(`keeps ${mode} implementation paused through discussion and restores the mode on resume`, async (t) => {
+    const f = fixture(t);
+    const prepare = f.savedPhase("prepare");
+    await f.open(prepare);
+    f.writeGlobalConfig({ mode });
+    await f.run("next");
+    assert.equal(f.state().phase, "implement", f.notices.join("\n"));
+    f.setUiMode("rpc");
+    const implementation = f.session();
+    await f.settle(true);
+    assert.equal(f.state().interruptedSession, implementation);
+
+    const messages = f.messages.length;
+    await f.open(prepare);
+    await f.run(id);
+    assert.equal(f.session(), implementation);
+    assert.equal(
+      f.messages.length,
+      messages,
+      "opening the task must not start work",
+    );
+    assert.equal(f.state().interruptedSession, implementation);
+    assert.match(f.prompt().text, /Discuss the user's questions/);
+    f.saveUserMessage("CLARIFICATION: Keep the existing export.");
+    f.saveAssistantSummary("Understood. The existing export stays.");
+    const checks = f.modelCalls.length;
+    await f.settle();
+    await f.settle();
+    assert.equal(f.state().phase, "implement");
+    assert.equal(f.state().interruptedSession, implementation);
+    assert.deepEqual(f.dispatchedCommands, []);
+    assert.equal(
+      f.modelCalls.length,
+      checks,
+      "discussion does not check for transitions",
+    );
+
+    f.setMessageObserver(async (message) => {
+      if (message.session !== implementation || !message.triggerTurn) return;
+      assert.equal(f.state().phase, "implement");
+      assert.doesNotMatch(
+        f.prompt(message).text,
+        /Discuss the user's questions/,
+      );
+      assert.equal(f.state().interruptedSession, undefined);
+      writeFileSync(f.source, "export const value = 2;\n");
+      f.saveAssistantSummary(
+        "Implementation complete; the export remains in place.",
+      );
+      await f.settle();
+    });
+    await f.run("resume");
+    assert.equal(f.messages[messages]?.session, implementation);
+    assert.equal(f.messages[messages]?.triggerTurn, true);
+    assert.ok(
+      f.modelCalls
+        .slice(checks)
+        .some(({ input }) => input.includes("CLARIFICATION")),
+    );
+    if (mode === "manual") {
+      assert.deepEqual(f.dispatchedCommands, []);
+      assert.equal(f.state().phase, "implement");
+      await f.run("next");
+    } else {
+      assert.deepEqual(f.dispatchedCommands, ["/task next"]);
+    }
+    assert.equal(f.state().phase, "review", f.notices.join("\n"));
+  });
+}
 
 it("pauses semi-auto implementation for a pending proposal until explicitly accepted", async (t) => {
   const f = fixture(t);

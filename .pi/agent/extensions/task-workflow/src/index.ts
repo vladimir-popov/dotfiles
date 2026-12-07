@@ -318,7 +318,7 @@ Commit-message generation failures stay in commit; /task next retries them.
 Without Git, /task next retries detection; /task accept skips the commit and continues.
 With manual commits, /task next checks that the reviewed versions were committed.
 If the reviewed paths have no uncommitted changes, /task accept can accept differences from review.
-Use /task resume to return to the active task in this project. It resumes an interrupted run or pending review; otherwise it just opens the saved session.
+Use /task resume to continue an interrupted run or pending review in the active task. After an interruption, discuss in the saved phase without advancing; /task resume restores normal workflow behavior.
 After discussion, /task next returns open findings to implementation or accepts
 a clear review. In manual mode, the user reviews during Review. /task next leaves commit
 when its requirements are met. Without Git, /task accept skips the commit and continues.
@@ -2009,10 +2009,7 @@ async function assessTransition(
   let boundary = 0;
   let manualReviewResumeBoundary = 0;
   const manualReview = state.phase === "manual-review";
-  const phaseResume =
-    researchContext !== undefined || manualReview
-      ? resumeKickoff(state)
-      : undefined;
+  const phaseResume = resumeKickoff(state);
   for (let index = 0; index < branch.length; index++) {
     const entry = branch[index];
     if (
@@ -2038,7 +2035,7 @@ async function assessTransition(
       const samePhaseResume =
         (researchContext !== undefined &&
           entry.customType === RESEARCH_RESUME_TYPE) ||
-        (phaseResume !== undefined && entry.content === phaseResume);
+        entry.content === phaseResume;
       if (!samePhaseResume) boundary = index + 1;
       continue;
     }
@@ -2915,8 +2912,8 @@ function sessionDisplayName(
 }
 
 function phaseHint(state: TaskState): string {
-  if (state.interruptedSession)
-    return "Run /task resume to continue the interrupted run.";
+  if (interruptionPaused(state))
+    return "Interrupted: discuss here, then use /task resume to continue work.";
   if (state.phase === "research")
     return "Discuss findings; when ready, use /task next.";
   if (state.phase === "roadmap")
@@ -3255,17 +3252,28 @@ function resumeKickoff(state: TaskState): string {
   return `Resume task ${state.id} in its current ${state.phase} phase from the saved conversation. Review recent messages and the current project state, continue unfinished work, and update the artifacts required by this phase. Do not repeat completed work or advance phases.${reviewReminder}`;
 }
 
-function hasPendingResume(state: TaskState): boolean {
+function interruptionPaused(state: TaskState): boolean {
   const phaseSession = sessionFor(state);
-  const interrupted =
+  return (
+    state.phase !== "complete" &&
     !!state.interruptedSession &&
     !!phaseSession &&
-    resolve(state.interruptedSession) === resolve(phaseSession);
+    resolve(state.interruptedSession) === resolve(phaseSession)
+  );
+}
+
+function hasPendingResume(state: TaskState): boolean {
+  if (interruptionPaused(state)) return true;
   const reviewStep = state.awaitingReview || state.currentStep;
-  const pendingReview =
+  return (
     state.phase === "review" &&
-    (state.reviewPending || !existsSync(reviewPath(state, reviewStep)));
-  return !state.reviewPaused && (interrupted || pendingReview);
+    !state.reviewPaused &&
+    (state.reviewPending || !existsSync(reviewPath(state, reviewStep)))
+  );
+}
+
+function resumeMessageType(state: TaskState): string {
+  return state.phase === "research" ? RESEARCH_RESUME_TYPE : KICKOFF_TYPE;
 }
 
 async function resumeOrOpenTask(
@@ -3350,11 +3358,9 @@ async function resumeTaskSession(
       "There is no interrupted run in this task session. Send a normal message to continue the phase.",
     );
   const file = ensurePhaseSession(ctx, state, state.phase, state.currentStep);
-  const kickoff = resumeKickoff(state);
   const message = {
-    customType:
-      state.phase === "research" ? RESEARCH_RESUME_TYPE : KICKOFF_TYPE,
-    content: kickoff,
+    customType: resumeMessageType(state),
+    content: resumeKickoff(state),
     display: false,
   };
   const current = ctx.sessionManager.getSessionFile();
@@ -6048,41 +6054,26 @@ export default function taskExtension(
   pi.on("agent_settled", async (event, ctx) => {
     const state = visibleTask(ctx);
     const session = ctx.sessionManager.getSessionFile();
-    if (
-      state &&
-      state.phase !== "complete" &&
-      session &&
-      sessionMatches(ctx, state)
-    ) {
-      if (event.aborted) {
-        state.interruptedSession = session;
-        saveState(state);
-      } else if (
-        session &&
-        state.interruptedSession &&
-        resolve(state.interruptedSession) === resolve(session)
-      ) {
-        delete state.interruptedSession;
-        saveState(state);
-      }
+    const active = state && sessionMatches(ctx, state);
+    if (event.aborted && active && state.phase !== "complete" && session) {
+      state.interruptedSession = session;
+      saveState(state);
     }
     if (state) updatePhaseUi(appVersion, pi, ctx, state, true);
-    if (!event.aborted && state && sessionMatches(ctx, state)) {
-      try {
-        if (await transitionNeedsInput(ctx, state)) return;
-      } catch (error) {
-        const warning = `Could not check the next task action: ${error instanceof Error ? error.message : String(error)}`;
-        ctx.sessionManager.appendCustomMessageEntry(
-          "task-workflow-help-warning",
-          warning,
-          false,
-        );
-        ctx.ui.notify(`⚠️ ${warning}`, "warning");
-      }
+    if (!active || event.aborted || interruptionPaused(state)) return;
+
+    try {
+      if (await transitionNeedsInput(ctx, state)) return;
+    } catch (error) {
+      const warning = `Could not check the next task action: ${error instanceof Error ? error.message : String(error)}`;
+      ctx.sessionManager.appendCustomMessageEntry(
+        "task-workflow-help-warning",
+        warning,
+        false,
+      );
+      ctx.ui.notify(`⚠️ ${warning}`, "warning");
     }
     if (
-      !event.aborted &&
-      state &&
       sessionMatches(ctx, state) &&
       effectiveSetting(state, "mode") === "semi-auto"
     ) {
@@ -6111,6 +6102,16 @@ export default function taskExtension(
       event.systemPromptOptions.selectedTools = [];
       event.systemPromptOptions.sections.task_workflow = `This is an archived task session. The active phase is ${state.phase}. Do not edit files. Use /task ${state.id} to continue.`;
       return;
+    }
+    if (
+      interruptionPaused(state) &&
+      event.messageType === "custom" &&
+      event.message.customType === resumeMessageType(state) &&
+      event.message.content === resumeKickoff(state)
+    ) {
+      // Unpause only when the explicit resume turn actually starts.
+      delete state.interruptedSession;
+      saveState(state);
     }
     const writable = state.phase === "implement";
     const config = effectiveConfig(state);
@@ -6145,7 +6146,10 @@ export default function taskExtension(
       repairKickoff && isRepairContext(repairKickoff)
         ? resolveRepairContext(state, repairKickoff)
         : undefined;
-    event.systemPromptOptions.sections.task_workflow = `${common}\n${rule}${retainKnowledge}${skillGuidance}${repairContext ? `\n\nCurrent repair handoff:\n${repairContext}` : ""}`;
+    const pauseGuidance = interruptionPaused(state)
+      ? "\n\nWork was interrupted. Discuss the user's questions and clarifications without resuming unfinished work on your own. The user can run /task resume to continue in this session."
+      : "";
+    event.systemPromptOptions.sections.task_workflow = `${common}\n${rule}${retainKnowledge}${skillGuidance}${repairContext ? `\n\nCurrent repair handoff:\n${repairContext}` : ""}${pauseGuidance}`;
   });
 
   pi.registerCommand("task", {

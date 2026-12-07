@@ -75,6 +75,7 @@ export type TaskState = {
   reviewDeferredFindings?: string[];
   /** Recheck the full step after approving a revised design. */
   reviewNeedsFull?: boolean;
+  /** Active phase session paused by an interrupted run until explicit resume or phase exit. */
   interruptedSession?: string;
   sessions?: SessionRefs;
 };

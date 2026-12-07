@@ -274,7 +274,7 @@ run.
 | `/task config change`       | Edit mode, deletion mode, manual review, and auto-commit in the terminal UI and save them in the active task's `config.json`.                                                                                                                                                  |
 | `/task config init project` | Create `.agents/task-workflow/config.json` with inherited settings; refuses to overwrite an existing file.                                                                                                                                                      |
 | `/task config init task`    | Create `.agents/task-workflow/<task-id>/config.json` with inherited settings; refuses to overwrite an existing file.                                                                                                                                           |
-| `/task resume`              | Return to the active task in this project. If multiple tasks are available, choose one in the terminal UI; outside it, use `/task TASK-ID` to select. An interrupted run or pending review resumes automatically; otherwise the saved task session simply opens. |
+| `/task resume`              | Return to the active task in this project. If multiple tasks are available, choose one in the terminal UI; outside it, use `/task TASK-ID` to select. Explicitly resume paused work or a pending review; otherwise open the saved session without starting a turn. |
 | `/task show [FILE.md]`      | Select an existing Markdown artifact or show the named file without adding it to the conversation. File names have completion.                                                                                                                                   |
 | `/task next`                | Advance after checking the current discussion. In implementation preparation, finalize the design and begin work. Manual-review findings return to implementation; an empty review proceeds to commit. In commit, verify files or retry Git detection. |
 | `/task accept [NOTE]`       | Agree to pending proposals and advance. In semi-auto manual review, accept the proposed solution; accepted findings return to implementation, otherwise proceed to commit. In Commit, accept differences from review if all reviewed paths are clean, or skip the commit if Git is unavailable. |
@@ -551,7 +551,21 @@ guidance. The model addresses them and runs focused checks before requesting ano
 
 Review acceptance routes to Manual review or Commit as described in those phase subsections.
 
-`/task resume` returns to the active task in the current project, including from a fresh `/new` session. If several active tasks exist, the terminal UI offers a selector; outside it, use `/task TASK-ID` to choose one. It also detects confirmed project-directory renames for project-local tasks. An aborted run resumes in its saved session with current phase instructions. A review with no saved `review-N-round-M.md` for the active round also resumes; `/task next` remains blocked until that artifact is saved. If no run needs resuming, the command simply opens the saved task session. It does not advance the phase or clear pending artifacts.
+`/task resume` returns to the active task in the current project, including from a fresh `/new`
+session. If several active tasks exist, the terminal UI offers a selector; outside it, use
+`/task TASK-ID` to choose one. It also detects confirmed project-directory renames for project-local
+tasks.
+
+Interrupting a running model with `Esc` pauses the workflow in its current phase. You can ask
+questions and clarify details in the same session; discussion does not advance the phase, even
+in `semi-auto`. Opening the saved session with `/task TASK-ID` does not lift the pause. When ready,
+run `/task resume` to continue in that session with the discussion intact. The configured mode
+is unchanged: `semi-auto` can advance after the resumed work is ready, while `manual` still
+requires an explicit transition.
+
+`/task resume` also restarts a pending Review; `/task next` remains blocked until the active
+round's `review-N-round-M.md` is saved. If no work needs resuming, the command simply opens the
+saved session.
 
 Standard and custom Markdown artifacts can be created or updated in every phase, including
 read-only phases, Commit, and Complete. Project code remains editable only after `/task next` starts
