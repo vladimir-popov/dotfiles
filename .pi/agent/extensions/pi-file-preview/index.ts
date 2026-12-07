@@ -3,6 +3,7 @@ import {
   type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
 import {
+  decodePrintableKey,
   Input,
   matchesKey,
   replaceControlCharacters,
@@ -14,7 +15,13 @@ import {
 } from "@earendil-works/pi-tui";
 import { findFiles, type FileReference } from "./file-references.ts";
 import { readPreview, type Preview } from "./viewer.ts";
-import { findMatches, lowerBound, type Match } from "./search.ts";
+import {
+  findMatches,
+  lowerBound,
+  matchColumns,
+  visibleHighlights,
+  type Match,
+} from "./search.ts";
 
 type Screen =
   | { kind: "list" }
@@ -99,6 +106,20 @@ export default function (pi: ExtensionAPI) {
           let visible: { gutterWidth: number; lines: string[] } | undefined;
           let selection:
             { anchor: Point; focus: Point; dragging: boolean } | undefined;
+          const scroll = (delta: number): boolean => {
+            if (!delta) return false;
+            if (screen.kind === "list") {
+              const next = clamp(selected + delta, files.length - 1);
+              if (next === selected) return false;
+              selected = next;
+            } else if (screen.kind === "preview") {
+              const next = clamp(screen.top + delta, screen.data.lines.length - height());
+              if (next === screen.top) return false;
+              screen.top = next;
+              selection = undefined;
+            } else return false;
+            return true;
+          };
           const pointAt = (
             event: TuiMouseEvent,
             frame: NonNullable<typeof visible>,
@@ -163,55 +184,46 @@ export default function (pi: ExtensionAPI) {
                 preview.data.lines.length - height(),
               );
             }
-            const line = preview.plainLines[match.row];
-            const start = visibleWidth(line.slice(0, match.start));
-            const end =
-              start + visibleWidth(line.slice(match.start, match.end));
+            const { start, end } = matchColumns(
+              preview.plainLines[match.row],
+              match,
+              visibleWidth,
+            );
             if (start < preview.left || end > preview.left + previewWidth)
               preview.left = start;
           };
           const paintMatches = (
-            source: string,
+            clipped: string,
             plain: string,
             row: number,
             left: number,
             width: number,
+            { matches, current }: Search,
           ) => {
+            const spans = visibleHighlights(
+              plain, matches, current, row, left, width, visibleWidth,
+            );
+            if (!spans.length) return clipped;
+            // Clipping can carry bat's off-screen styles along. A full reset supersedes earlier ones.
+            const prefix = /^(?:\x1b\[[\d;:]*m)*/.exec(clipped)?.[0] ?? "";
+            const source = clipped.slice(Math.max(0, prefix.lastIndexOf("\x1b[0m")));
             const slice = (start: number, end: number) =>
               sliceByColumn(source, start, end - start, true);
-            const right = left + width;
-            if (!search?.matches.length) return slice(left, right);
             let result = "";
-            let cursor = left;
-            let lastOffset = 0;
-            let cell = 0;
-            for (
-              let i = lowerBound(search.matches, row);
-              search.matches[i]?.row === row;
-              i++
-            ) {
-              const match = search.matches[i];
-              const start =
-                cell + visibleWidth(plain.slice(lastOffset, match.start));
-              if (start >= right) break;
-              cell = start + visibleWidth(plain.slice(match.start, match.end));
-              lastOffset = match.end;
-              const from = Math.max(cursor, start);
-              const to = Math.min(right, cell);
-              if (to <= from) continue;
-              if (from > cursor) result += slice(cursor, from);
-              const text = stripTerminalSequences(slice(from, to));
+            let cursor = 0;
+            for (const { start, end, current } of spans) {
+              if (start > cursor) result += slice(cursor, start);
+              const text = stripTerminalSequences(slice(start, end));
               const highlight = theme.bg(
                 "searchMatchBg",
                 theme.fg("searchMatchText", text),
               );
-              result +=
-                i === search.current
-                  ? theme.bold(theme.inverse(highlight))
-                  : theme.underline(highlight);
-              cursor = to;
+              result += current
+                ? theme.bold(theme.inverse(highlight))
+                : theme.underline(highlight);
+              cursor = end;
             }
-            return cursor < right ? result + slice(cursor, right) : result;
+            return result + slice(cursor, width);
           };
           const open = async (file: FileReference) => {
             const pending: Screen = {
@@ -281,7 +293,7 @@ export default function (pi: ExtensionAPI) {
                 });
               } else {
                 title = label(file);
-                footer = "Esc back to files";
+                footer = "Esc close";
                 if (screen.kind === "preview") {
                   const { data, left, target, plainLines } = screen;
                   const top = (screen.top = clamp(
@@ -295,8 +307,8 @@ export default function (pi: ExtensionAPI) {
                       : "No matches"
                     : "";
                   footer = status
-                    ? `${status}  ·  / search  ·  n/N next/prev  ·  Esc back`
-                    : "/ search  ·  j/k line  ·  Ctrl+U/D half-page  ·  ←→ pan  ·  Esc back";
+                    ? `${status}  ·  / search  ·  n/N next/prev  ·  Esc close`
+                    : "/ search  ·  j/k line  ·  Ctrl+U/D half-page  ·  ←→ pan  ·  Esc close";
                   if (editing && width >= 3) {
                     const suffix =
                       width - 2 >= visibleWidth(status) + 12 && status
@@ -326,11 +338,12 @@ export default function (pi: ExtensionAPI) {
                     const gutter = `${marked ? "›" : " "}${String(index + 1).padStart(digits)} `;
                     if (textWidth && search?.matches.length && plainLines) {
                       line = paintMatches(
-                        data.lines[index],
+                        line,
                         plainLines[index],
                         index,
                         left,
                         textWidth,
+                        search,
                       );
                     }
                     const range = rangeAt(i, visibleWidth(line));
@@ -368,6 +381,8 @@ export default function (pi: ExtensionAPI) {
               ];
             },
             handleMouse(event: TuiMouseEvent) {
+              if (event.type === "wheel")
+                return { handled: true, render: scroll(event.wheelDelta ?? 0) };
               if (event.type === "press" && event.button === "left") {
                 selection = undefined;
                 const frame = visible;
@@ -472,13 +487,8 @@ export default function (pi: ExtensionAPI) {
                 copySelection();
                 return;
               }
-              if (keys.matches(data, "tui.select.cancel")) {
-                selection = undefined;
-                search = undefined;
-                if (screen.kind === "list") return done();
-                if (screen.kind === "loading") screen.controller.abort();
-                screen = { kind: "list" };
-              } else if (screen.kind === "list" || screen.kind === "preview") {
+              if (keys.matches(data, "tui.select.cancel")) return done();
+              if (screen.kind === "list" || screen.kind === "preview") {
                 if (
                   screen.kind === "list" &&
                   keys.matches(data, "tui.select.confirm")
@@ -486,6 +496,7 @@ export default function (pi: ExtensionAPI) {
                   void open(files[selected]);
                   return;
                 }
+                const char = decodePrintableKey(data) ?? data;
                 let delta: number;
                 if (matchesKey(data, "ctrl+u"))
                   delta = -Math.max(1, Math.floor(height() / 2));
@@ -493,11 +504,13 @@ export default function (pi: ExtensionAPI) {
                   delta = Math.max(1, Math.floor(height() / 2));
                 else if (
                   matchesKey(data, "k") ||
+                  char === "л" ||
                   keys.matches(data, "tui.select.up")
                 )
                   delta = -1;
                 else if (
                   matchesKey(data, "j") ||
+                  char === "о" ||
                   keys.matches(data, "tui.select.down")
                 )
                   delta = 1;
@@ -519,16 +532,8 @@ export default function (pi: ExtensionAPI) {
                   tui.requestRender();
                   return;
                 } else return;
-                selection = undefined;
-                if (screen.kind === "list")
-                  selected = clamp(selected + delta, files.length - 1);
-                else
-                  screen.top = clamp(
-                    screen.top + delta,
-                    screen.data.lines.length - height(),
-                  );
-              } else return;
-              tui.requestRender();
+                if (scroll(delta)) tui.requestRender();
+              }
             },
             invalidate() {
               editing?.input.invalidate();

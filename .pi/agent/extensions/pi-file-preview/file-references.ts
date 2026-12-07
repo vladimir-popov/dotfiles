@@ -1,7 +1,8 @@
 // Path matching adapted from pi-nvim/pi/open-picker.ts; no runtime dependency on pi-nvim.
 import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { relative, resolve, sep } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 
 /** An existing regular file from the latest exchange and its optional 1-based line. */
 export type FileReference = {
@@ -15,7 +16,7 @@ type Mention = { path: string; line?: number };
 const extensions =
   "c|cc|cpp|cs|css|csv|cjs|cts|go|h|hpp|html|java|js|json|jsonc|jsx|lua|md|mjs|mts|php|py|rb|rs|scss|sh|sql|svg|toml|ts|tsx|txt|vue|xml|yaml|yml|zig";
 const paths = new RegExp(
-  `(?<![\\w@.+/-])(?:~?/|\\.\\.?/)[\\w@.+/-]+(?::\\d+)?|(?<![\\w@.+/-])\\.[\\w-]+(?::\\d+)?|(?:[\\w@.+-]+/)*[\\w@.+-]+\\.(?:${extensions})(?![\\w-])(?::\\d+)?`,
+  `(?<![\\w@.+/-])(?:~?/|\\.\\.?/)[\\w@.+/-]+(?::\\d+)?|(?<![\\w@.+/-])\\.[\\w.+-]+(?:/[\\w@.+/-]+)?(?::\\d+)?|(?:[\\w@.+-]+/)*[\\w@.+-]+\\.(?:${extensions})(?![\\w-])(?::\\d+)?`,
   "g",
 );
 const external = /^(?:[a-z][a-z\d+.-]*:\/\/|\/\/|[#?])/i;
@@ -77,13 +78,27 @@ function extractMentions(text: string): Mention[] {
     });
 }
 
+// Mirror Pi's edit/write path normalization without importing a private SDK module.
+function normalizeToolPath(path: string): string {
+  const normalized = path
+    .replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ")
+    .replace(/^@/, "");
+  if (process.platform === "win32" && !normalized.includes("\\")) {
+    const drive = /^\/(?:mnt\/|cygdrive\/)?([a-z])(?:\/(.*))?$/i.exec(normalized);
+    if (drive)
+      return `${drive[1].toUpperCase()}:\\${(drive[2] ?? "").replaceAll("/", "\\")}`;
+  }
+  return normalized.startsWith("file://") ? fileURLToPath(normalized) : normalized;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
 /** Scans the latest user message and subsequent assistant messages on the active branch.
  * Resolves paths against cwd, deduplicates normalized paths, and skips missing/non-regular files.
- * Newest messages come first; edit/write paths not mentioned in prose follow them.
+ * Newest messages come first; edit/write paths use Pi's tool path syntax and follow prose mentions
+ * unless the same file is already listed.
  */
 export async function findFiles(
   branch: readonly unknown[],
@@ -123,10 +138,10 @@ export async function findFiles(
 
   const files = new Map<string, FileReference>();
   const add = ({ path, line }: Mention, edited: boolean) => {
-    const absolute = resolve(
-      cwd,
-      path.startsWith("~/") ? resolve(homedir(), path.slice(2)) : path,
-    );
+    if (path === "~") path = homedir();
+    else if (path.startsWith("~/") || (process.platform === "win32" && path.startsWith("~\\")))
+      path = join(homedir(), path.slice(2));
+    const absolute = resolve(cwd, path);
     const entry = files.get(absolute);
     if (entry) {
       entry.line ??= line;
@@ -139,7 +154,16 @@ export async function findFiles(
     }
   };
   for (const mention of mentions) add(mention, false);
-  for (const path of editedPaths) add({ path }, true);
+  for (const path of editedPaths) {
+    // History can also contain failed calls with malformed file URLs.
+    let normalized: string;
+    try {
+      normalized = normalizeToolPath(path);
+    } catch {
+      continue;
+    }
+    add({ path: normalized }, true);
+  }
   const result: FileReference[] = [];
   for (const file of files.values()) {
     if (
