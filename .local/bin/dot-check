@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Report working-tree and upstream differences without integrating changes."""
+"""Report dotfiles status and upstream differences, optionally for other projects too."""
 
 import os
 from pathlib import Path
@@ -34,15 +34,24 @@ COLORS = {
 # User-facing text. Git output, paths and commit subjects are inserted as data.
 TEXT = {
     # With -h/--help, or after an invalid invocation.
-    "help": """Использование: dot-check [--no-fetch]
+    "help": """Использование: dot-check [--extended] [--no-fetch]
+               dot-check -h | --help
 
-Проверяет рабочее дерево и сравнивает текущую ветку с её upstream.
-По умолчанию обновляет upstream через git fetch, но не делает pull или push.
+По умолчанию проверяет только репозиторий dotfiles: показывает изменения
+в рабочем дереве и сравнивает текущую ветку с её upstream.
+Обновляет данные об upstream через git fetch, но не делает pull или push.
 
-  --no-fetch  Использовать только локальные данные.
-  -h, --help  Показать справку.
+  --extended  Дополнительно проверить проекты из списка PROJECTS.
+  --no-fetch  Использовать только локальные данные во всех проверках.
+  -h, --help  Показать справку без запуска проверок.
 
-Цвета доступны только в терминале; NO_COLOR отключает их.
+Настройки находятся в начале скрипта:
+  DOTFILES  Название репозитория, путь к каталогу Git (git_dir), рабочее дерево
+            (work_tree) и проверяемый подкаталог (scope). Подкаталог ограничивает
+            только проверку рабочего дерева, а не сравнение коммитов.
+  PROJECTS  Список пар (название, путь к корню рабочей копии Git).
+  COLORS    Цвета отчёта в терминале; NO_COLOR отключает их.
+Пути с ~ раскрываются относительно домашнего каталога.
 
 Код выхода: 0 — проверка завершена, 1 — проверка неполная, 2 — неверные аргументы.""",
     # Before help when arguments are invalid.
@@ -268,16 +277,18 @@ def _main(args):
     if args in (["-h"], ["--help"]):
         _say("help")
         return 0
-    if args not in ([], ["--no-fetch"]):
+    options = set(args)
+    if options - {"--extended", "--no-fetch"} or len(options) != len(args):
         print(TEXT["bad_args"].format(args=repr(args)), file=sys.stderr)
         print(TEXT["help"], file=sys.stderr)
         return 2
 
-    no_fetch = bool(args)
+    no_fetch = "--no-fetch" in options
     results = []
-    for name, location in PROJECTS:
-        path = Path(location).expanduser()
-        results.append(_check(name, path, ["-C", str(path)], None, no_fetch))
+    if "--extended" in options:
+        for name, location in PROJECTS:
+            path = Path(location).expanduser()
+            results.append(_check(name, path, ["-C", str(path)], None, no_fetch))
     git_dir = Path(DOTFILES["git_dir"]).expanduser()
     work_tree = Path(DOTFILES["work_tree"]).expanduser()
     prefix = [f"--git-dir={git_dir}", f"--work-tree={work_tree}"]
