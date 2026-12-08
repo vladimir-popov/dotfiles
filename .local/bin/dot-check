@@ -34,74 +34,74 @@ COLORS = {
 # User-facing text. Git output, paths and commit subjects are inserted as data.
 TEXT = {
     # With -h/--help, or after an invalid invocation.
-    "help": """Использование: dot-check [--extended] [--no-fetch]
-               dot-check -h | --help
+    "help": """Usage: dot-check [--extended] [--no-fetch]
+       dot-check -h | --help
 
-По умолчанию проверяет только репозиторий dotfiles: показывает изменения
-в рабочем дереве и сравнивает текущую ветку с её upstream.
-Обновляет данные об upstream через git fetch, но не делает pull или push.
+By default, checks only the dotfiles repository: it shows working tree changes
+and compares the current branch with its upstream.
+It refreshes upstream information with git fetch but never pulls or pushes.
 
-  --extended  Дополнительно проверить проекты из списка PROJECTS.
-  --no-fetch  Использовать только локальные данные во всех проверках.
-  -h, --help  Показать справку без запуска проверок.
+  --extended  Also check the projects listed in PROJECTS.
+  --no-fetch  Use only local data for all checks.
+  -h, --help  Show this help without running any checks.
 
-Настройки находятся в начале скрипта:
-  DOTFILES  Название репозитория, путь к каталогу Git (git_dir), рабочее дерево
-            (work_tree) и проверяемый подкаталог (scope). Подкаталог ограничивает
-            только проверку рабочего дерева, а не сравнение коммитов.
-  PROJECTS  Список пар (название, путь к корню рабочей копии Git).
-  COLORS    Цвета отчёта в терминале; NO_COLOR отключает их.
-Пути с ~ раскрываются относительно домашнего каталога.
+Settings are at the top of the script:
+  DOTFILES  Repository name, Git directory (git_dir), working tree (work_tree),
+            and subdirectory to check (scope). The scope limits only the working
+            tree check, not the commit comparison.
+  PROJECTS  List of (name, path to the Git working tree root) pairs.
+  COLORS    Terminal report colors; set NO_COLOR to disable them.
+Paths starting with ~ are expanded relative to the home directory.
 
-Код выхода: 0 — проверка завершена, 1 — проверка неполная, 2 — неверные аргументы.""",
+Exit status: 0 — checks complete, 1 — checks incomplete, 2 — invalid arguments.""",
     # Before help when arguments are invalid.
-    "bad_args": "Неизвестные или лишние аргументы: {args}",
+    "bad_args": "Unknown or extra arguments: {args}",
     # At the start of every repository report.
     "heading": "\n=== {name} ({path}) ===",
     # After status succeeds; choose the variant based on HEAD.
-    "branch": "Ветка: {branch}",
-    "unborn": "Ветка: {branch} (ещё нет коммитов)",
-    "detached": "HEAD не на ветке ({oid})",
+    "branch": "Branch: {branch}",
+    "unborn": "Branch: {branch} (no commits yet)",
+    "detached": "Detached HEAD ({oid})",
     # Before files in each group after status succeeds.
-    "staged": "В индексе:",
-    "unstaged": "Не в индексе:",
-    "untracked": "Неотслеживаемые файлы:",
+    "staged": "Staged changes:",
+    "unstaged": "Unstaged changes:",
+    "untracked": "Untracked files:",
     # For an individual path, a staged/unstaged change, or a move/copy.
     "path": "{path}",
     "change": "{kind} {path}",
     "move": "{old} → {new}",
     # When the preceding group was checked successfully and is empty.
-    "empty": "  — нет",
+    "empty": "  — none",
     # Before each result row and for each line of Git diagnostics.
     "item": "  {value}",
     # When status cannot be obtained (including a missing/wrong repository).
-    "status_error": "Не удалось проверить рабочее дерево:",
+    "status_error": "Could not check the working tree:",
     # When an ordinary project path is not the root of its Git worktree.
-    "wrong_root": "Путь не является корнем рабочей копии Git.",
+    "wrong_root": "Path is not the root of a Git working tree.",
     # When git status does not supply the expected records or metadata.
-    "status_format": "Не удалось разобрать вывод git status.",
+    "status_format": "Could not parse git status output.",
     # When the configured upstream metadata could not be identified reliably.
-    "upstream_format": "Не удалось определить параметры upstream.",
+    "upstream_format": "Could not determine upstream configuration.",
     # When branch tracking is configured but Git cannot resolve its local ref.
-    "upstream_unmapped": "Upstream настроен, но Git не может определить его локальный ref.",
+    "upstream_unmapped": "An upstream is configured, but Git cannot resolve its local ref.",
     # When Git fails without providing diagnostic output.
-    "git_exit": "Git завершился с кодом {code}.",
+    "git_exit": "Git exited with status {code}.",
     # When HEAD cannot be compared, or the current branch has no upstream.
-    "no_head": "Сравнение с upstream недоступно: нет текущей ветки с коммитами.",
-    "no_upstream": "У текущей ветки нет настроенного upstream.",
+    "no_head": "Cannot compare with upstream: no current branch with commits.",
+    "no_upstream": "The current branch has no configured upstream.",
     # When the current branch has an upstream, before attempting refresh/comparison.
     "upstream": "Upstream: {ref}",
     # For a remote upstream when --no-fetch was requested.
-    "offline": "Fetch пропущен: данные об upstream могут быть устаревшими.",
+    "offline": "Fetch skipped: upstream information may be out of date.",
     # If the configured destination is not a remote-tracking ref.
-    "unsafe_fetch": "Fetch пропущен: upstream не указывает на remote-tracking ref.",
+    "unsafe_fetch": "Fetch skipped: the upstream is not a remote-tracking ref.",
     # If refresh failed; any following comparison uses cached data.
-    "fetch_error": "Fetch не удался: данные об upstream могут быть устаревшими.",
+    "fetch_error": "Fetch failed: upstream information may be out of date.",
     # If the cached/fetched upstream cannot be resolved or compared.
-    "compare_error": "Не удалось сравнить HEAD с upstream:",
+    "compare_error": "Could not compare HEAD with its upstream:",
     # Before commit lists, after both sides have been checked successfully.
-    "local_commits": "Локальные коммиты, которых нет в upstream:",
-    "upstream_commits": "Коммиты upstream, которых нет локально:",
+    "local_commits": "Local commits not in upstream:",
+    "upstream_commits": "Upstream commits not found locally:",
 }
 
 
