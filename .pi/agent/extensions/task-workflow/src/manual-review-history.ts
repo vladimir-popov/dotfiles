@@ -21,36 +21,12 @@ import {
 /** Per-task archive directory name, excluded from implementation evidence. */
 export const MANUAL_REVIEW_HISTORY_DIR = "manual-review-history";
 
-/** Settled feedback extracted from the current manual-review discussion only. */
-export type ManualReviewFeedback = {
-  agreedFindings: string[];
-  positiveFeedback: string[];
-};
-
-/** Validate both lists without treating a missing model response as empty feedback. */
-export function parseManualReviewFeedback(
-  value: unknown,
-): ManualReviewFeedback | null {
-  if (!value || typeof value !== "object") return null;
-  const { agreedFindings, positiveFeedback } = value as Record<string, unknown>;
-  const isTextList = (items: unknown): items is string[] =>
-    Array.isArray(items) &&
-    items.every((item) => typeof item === "string" && item.trim());
-  if (!isTextList(agreedFindings) || !isTextList(positiveFeedback)) return null;
-  return {
-    agreedFindings: agreedFindings.map((item) => item.trim()),
-    positiveFeedback: positiveFeedback.map((item) => item.trim()),
-  };
-}
-
-/** Capture the reviewed artifact, recorded diff provenance, and session identity. */
+/** Capture the reviewed diff, its recorded provenance, and the phase transition metadata. */
 export function captureManualReviewHistory(
   state: TaskState,
   session: string,
   command: "next" | "accept",
   destination: "implement" | "commit",
-  feedback: ManualReviewFeedback | null,
-  discussionExcerpted: boolean,
 ) {
   const step = state.currentStep;
   const sessions = state.sessions?.manualReview?.[String(step)] ?? [];
@@ -72,8 +48,6 @@ export function captureManualReviewHistory(
     destination,
     diffRevision: state.pendingDiffRevision ?? null,
     diff,
-    feedback,
-    discussionExcerpted,
   };
 }
 

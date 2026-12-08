@@ -189,10 +189,6 @@ function fixture(
   let onMessage: (message: Delivered) => void | Promise<void> = () => {};
   let intakeChanges: string[] = [];
   let manualReviewFindings: string[] = [];
-  let manualReviewFeedback: unknown = {
-    agreedFindings: [],
-    positiveFeedback: [],
-  };
   let transitionQuestions: string[] = [];
   let transitionProposal: string | ((input: string) => string) = "";
   const deliver = (message: Message, options?: { triggerTurn?: boolean }) => {
@@ -554,7 +550,6 @@ function fixture(
                   : transitionProposal,
               intakeChanges,
               manualReviewFindings,
-              manualReviewFeedback,
               researchHandoff: {
                 decisions: [],
                 proposal: null,
@@ -843,9 +838,6 @@ function fixture(
     },
     setManualFindings: (findings: string[]) => {
       manualReviewFindings = findings;
-    },
-    setManualReviewFeedback: (feedback: unknown) => {
-      manualReviewFeedback = feedback;
     },
     setCommitDraft: (text: string) => {
       commitDraft = text;
@@ -4199,13 +4191,6 @@ it("carries automated and manual repairs through verified Commit and preserves r
   const beforeManualRepair = readdirSync(artifacts).sort();
   const history = join(dirname(f.statePath), "manual-review-history");
   const firstDiff = readFileSync(diffPath, "utf8");
-  const firstFeedback = {
-    agreedFindings: ["Use the documented example value."],
-    positiveFeedback: [
-      "HISTORY_ONLY: Preserving the export avoids breaking consumers.",
-    ],
-  };
-  f.setManualReviewFeedback(firstFeedback);
   // Manual review forwards actionable findings without recomputing the diff.
   changeValue(5);
   f.setManualFindings([
@@ -4237,7 +4222,6 @@ it("carries automated and manual repairs through verified Commit and preserves r
     baselineKind: "git-clean",
     baselinePaths: [],
   });
-  assert.deepEqual(firstRecord.feedback, firstFeedback);
   const manualPrompt = assertContextEntry(f, manual).text;
   assert.match(manualPrompt, /Current repair handoff:/);
   assert.doesNotMatch(
@@ -4294,7 +4278,6 @@ it("carries automated and manual repairs through verified Commit and preserves r
   assert.match(reviewedDiff, /\+export const value = 7;/);
   await f.run("next");
   const beforeCommit = f.messages.length;
-  f.setManualReviewFeedback({ agreedFindings: [], positiveFeedback: [] });
   writeFileSync(
     join(dirname(f.configPath), "commit-skill.md"),
     "Fixture commit drafting guidance.",
@@ -4329,17 +4312,13 @@ it("carries automated and manual repairs through verified Commit and preserves r
   );
   assert.equal(secondRecord.destination, "commit");
   assert.equal(secondRecord.diff, reviewedDiff);
-  assert.deepEqual(secondRecord.feedback, {
-    agreedFindings: [],
-    positiveFeedback: [],
-  });
   assert.doesNotMatch(
     JSON.stringify({
       calls: f.modelCalls,
       messages: f.messages,
       prompt: f.prompt(),
     }),
-    /HISTORY_ONLY|manual-review-history/,
+    /manual-review-history/,
   );
   assert.deepEqual(
     f.messages
@@ -4644,29 +4623,15 @@ for (const destination of ["implement", "commit"] as const) {
     const file = f.savedPhase("manual-review", { completedSteps: [1] });
     f.writeArtifact("implementation-1.diff", "Reviewed implementation\n");
     await f.open(file);
-    f.saveUserMessage(
-      "EARLY_PRAISE: Keeping the export avoids breaking consumers.",
-    );
-    f.writeState({ ...f.state(), interruptedSession: file });
-    await f.run("resume");
-    for (let i = 0; i < 17; i++)
-      f.saveAssistantSummary(`Review discussion ${i}`);
     f.setManualFindings(
       destination === "implement" ? ["Retain the old signature."] : [],
     );
-    f.setManualReviewFeedback({
-      agreedFindings: [],
-      positiveFeedback: ["Keeping the export avoids breaking consumers."],
-    });
     const history = join(dirname(f.statePath), "manual-review-history");
 
     f.setTransition(["Which signature should be kept?"]);
     await f.run("next");
     assert.equal(f.state().phase, "manual-review");
     assert.ok(!existsSync(history));
-    const assessment = f.modelCalls.at(-1)!;
-    assert.match(assessment.systemPrompt, /explicit praise by the user/);
-    assert.match(assessment.input, /Supplemental discussion.*\n.*EARLY_PRAISE/);
 
     f.setTransition([]);
     f.cancelNextSwitch();
@@ -4682,19 +4647,14 @@ for (const destination of ["implement", "commit"] as const) {
     assert.equal(archives.length, 1);
     const record = JSON.parse(readFileSync(join(history, archives[0]), "utf8"));
     assert.equal(record.command, "accept");
-    assert.equal(record.discussionExcerpted, false);
     assert.equal(record.destination, destination);
   });
 }
 
-it("archives the reviewed diff even if the feedback payload is invalid", async (t) => {
+it("archives a legacy reviewed diff without feedback fields or warnings", async (t) => {
   const f = fixture(t);
   await f.open(f.savedPhase("manual-review", { completedSteps: [1] }));
   f.writeArtifact("implementation-1.diff", "Reviewed implementation\n");
-  f.setManualReviewFeedback({
-    agreedFindings: [],
-    positiveFeedback: "Not an array",
-  });
   await f.run("next");
   assert.equal(f.state().phase, "commit", f.notices.join("\n"));
   const history = join(dirname(f.statePath), "manual-review-history");
@@ -4706,8 +4666,9 @@ it("archives the reviewed diff even if the feedback payload is invalid", async (
     null,
     "legacy rounds have no known revision",
   );
-  assert.equal(record.feedback, null);
-  assert.match(f.notices.join("\n"), /feedback extraction was incomplete/);
+  assert.ok(!Object.hasOwn(record, "feedback"));
+  assert.ok(!Object.hasOwn(record, "discussionExcerpted"));
+  assert.doesNotMatch(f.notices.join("\n"), /feedback extraction/i);
 });
 
 it("archives Manual Review before a repair turn can advance to another session", async (t) => {
@@ -4726,17 +4687,12 @@ it("archives Manual Review before a repair turn can advance to another session",
   await f.run("next");
   assert.equal(f.state().phase, "manual-review", f.notices.join("\n"));
   f.setManualFindings(["Restore the original value."]);
-  f.setManualReviewFeedback(null);
   const history = join(dirname(f.statePath), "manual-review-history");
   let archivedAtKickoff = false;
-  let warnedAtKickoff = false;
   f.setMessageObserver(async (message) => {
     if (message.customType !== "task-workflow-repair") return;
     archivedAtKickoff =
       existsSync(history) && readdirSync(history).length === 1;
-    warnedAtKickoff = f.notices.some((notice) =>
-      notice.includes("feedback extraction was incomplete"),
-    );
     writeFileSync(f.source, baselineSource);
     await f.settle();
   });
@@ -4745,7 +4701,6 @@ it("archives Manual Review before a repair turn can advance to another session",
 
   assert.equal(f.state().phase, "review", f.notices.join("\n"));
   assert.ok(archivedAtKickoff, "Archive was missing when repair started");
-  assert.ok(warnedAtKickoff, "Archive warning was missing when repair started");
 });
 
 for (const gitRepository of [false, true]) {
