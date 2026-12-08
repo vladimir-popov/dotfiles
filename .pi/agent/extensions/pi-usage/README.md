@@ -8,8 +8,9 @@ The muted widget sits above the editor, aligned to the right. It updates on mode
 selection and once a minute for the active provider:
 
 - Codex shows remaining quota bars with reset times for the available windows.
-- OpenRouter shows `cap $…`, the remaining limit on the inference API key.
-  Unlimited keys have no widget. This is not the OpenRouter account balance.
+- OpenRouter shows how much of the inference API key’s cap has been used,
+  followed by the cap (for example, `$17.84 / $50`). Unlimited keys have no
+  widget. This is not the OpenRouter account balance or total spend.
 
 Run `/usage` for fresh details about the active provider, `/usage openrouter` or
 `/usage openai-codex` for a specific provider, or `/usage all` for both. The

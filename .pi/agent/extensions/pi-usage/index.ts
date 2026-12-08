@@ -9,6 +9,11 @@ const POLL_MS = 60_000;
 const TIMEOUT_MS = 10_000;
 const providers = ["openai-codex", "openrouter"] as const;
 const dollars = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+const capDollars = new Intl.NumberFormat("en-US", {
+	style: "currency",
+	currency: "USD",
+	minimumFractionDigits: 0,
+});
 
 type Model = NonNullable<ExtensionContext["model"]>;
 
@@ -34,8 +39,10 @@ function render(ctx: ExtensionContext, report?: Report, stale = false): void {
 	const marker = stale ? " · stale" : "";
 	let rows: string[] = [];
 	if (report?.provider === "openrouter") {
-		const { remaining } = report.usage;
-		if (remaining !== undefined) rows = [`cap ${dollars.format(remaining)}${marker}`];
+		const { cap, remaining } = report.usage;
+		if (cap != null && remaining !== undefined) {
+			rows = [`${capDollars.format(cap - remaining)} / ${capDollars.format(cap)}${marker}`];
+		}
 	} else if (report?.provider === "openai-codex") {
 		rows = [codexRows(report.usage).map(({ label, percent, reset }, index) =>
 			`${label}: ${String(percent).padStart(3)}%${reset ? ` ↻${reset}` : ""}${index === 0 ? marker : ""}`

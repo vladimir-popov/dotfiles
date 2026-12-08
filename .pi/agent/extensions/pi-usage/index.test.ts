@@ -155,18 +155,18 @@ test("widget follows the active model, marks same-account failures stale, and cl
 		if (url === "https://chatgpt.com/backend-api/wham/usage") return Response.json(quotas);
 		assert.equal(url, "https://openrouter.ai/api/v1/key");
 		return status === 200
-			? Response.json({ data: { limit: cap, limit_remaining: 43.28, usage: 6.72 } })
+			? Response.json({ data: { limit: cap, limit_remaining: 32.16, usage: 37.91 } })
 			: new Response(null, { status });
 	});
 	const renderWidget = (width: number) => widget?.render(width);
 	events.get("session_start")!({}, ctx);
 	await run("", ctx);
-	assert.deepEqual(renderWidget(20), ["          cap $43.28"]);
+	assert.deepEqual(renderWidget(20), ["        $17.84 / $50"]);
 	assert.equal(renderWidget(6)?.[0].length, 6);
-	assert.match(notes.at(-1)!.text, /Spent: \$6\.72/);
+	assert.match(notes.at(-1)!.text, /Spent: \$37\.91/);
 	status = 503;
 	await run("", ctx);
-	assert.deepEqual(renderWidget(20), ["  cap $43.28 · stale"]);
+	assert.deepEqual(renderWidget(20), ["$17.84 / $50 · stale"]);
 	for (const rejected of [401, 403]) {
 		status = rejected;
 		await run("", ctx);
@@ -177,7 +177,7 @@ test("widget follows the active model, marks same-account failures stale, and cl
 		assert.equal(widget, undefined, "transient failure must not restore a rejected snapshot");
 		status = 200;
 		await run("", ctx);
-		assert.deepEqual(renderWidget(20), ["          cap $43.28"]);
+		assert.deepEqual(renderWidget(20), ["        $17.84 / $50"]);
 	}
 	token = "test-2";
 	status = 503;
