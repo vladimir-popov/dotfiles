@@ -57,10 +57,11 @@ be launched, briefly say why.
 ## Verify candidates
 
 Once the initial review identifies candidates, post a brief **Verification** update in chat before
-checking them. Identify each candidate by location and claim, say which the lead will check
-directly, and state which will be delegated for independent verification and why. If there are no
-candidates or no independent checks are planned, say so. Treat candidates as hypotheses, not
-findings.
+checking them. If reviewers were launched, use this update to mark the handoff: say how many
+candidates are being taken forward and note any failed or cancelled assignments. Identify each
+candidate by location and claim, say which the lead will check directly, and state which will be
+delegated for independent verification and why. If there are no candidates or no independent checks
+are planned, say so. Treat candidates as hypotheses, not findings.
 
 Post both updates without waiting for approval. In `/task` Review, follow the phase prompt and keep
 these updates out of the review artifact.
@@ -69,7 +70,9 @@ When `subagent` is available and useful, the lead may delegate focused review or
 verification to the `reviewer` profile. Select user scope by omitting `agentScope` or setting it to
 `user`. Give each fresh call a self-contained brief: the exact diff or a readable path to it, the
 permitted scope and focus, relevant source and reference paths as needed, and the candidate claim
-when requesting verification. Ask for file and line evidence and what the reviewer could not check.
+when requesting verification. For parallel calls, give each task a short, distinct `label` that
+identifies its review topic in the progress display. Ask for file and line evidence and what the
+reviewer could not check.
 
 Verify every candidate against the relevant diff or source, the applicable contract, and reachable
 behavior where applicable. For a maintainability finding, identify a concrete obstacle to

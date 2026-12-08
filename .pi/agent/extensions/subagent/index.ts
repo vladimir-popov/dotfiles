@@ -151,6 +151,19 @@ interface UsageStats {
 
 type ChildStatus = "pending" | "running" | "completed" | "failed" | "aborted";
 
+interface ParallelProgress {
+	label: string;
+	startedAt?: number;
+	finishedAt?: number;
+	lastEventAt?: number;
+	activity?: string;
+}
+
+function parallelLabel(task: { agent: string; label?: string }, index: number): string {
+	const label = task.label?.replace(/[\x00-\x1f\x7f-\x9f]/g, " ").trim();
+	return label?.slice(0, 60) || `${task.agent} #${index + 1}`;
+}
+
 interface SingleResult {
 	agent: string;
 	agentSource: "user" | "project" | "unknown";
@@ -165,6 +178,7 @@ interface SingleResult {
 	errorMessage?: string;
 	terminationSignal?: NodeJS.Signals;
 	step?: number;
+	parallelProgress?: ParallelProgress;
 }
 
 interface SubagentDetails {
@@ -369,6 +383,7 @@ async function runSingleAgent(
 	signal: AbortSignal | undefined,
 	onUpdate: OnUpdateCallback | undefined,
 	makeDetails: (results: SingleResult[]) => SubagentDetails,
+	parallelProgress?: ParallelProgress,
 ): Promise<SingleResult> {
 	if (signal?.aborted) {
 		return createUnstartedResult(agentName, task, step, "aborted", "Subagent was aborted before starting");
@@ -443,6 +458,8 @@ async function runSingleAgent(
 			let killTimer: ReturnType<typeof setTimeout> | undefined;
 			let buffer = "";
 
+			// A child may run multiple tools at once. Correlate starts and ends by ID.
+			const activeTools = new Map<string, string>();
 			const processLine = (line: string) => {
 				if (!line.trim()) return;
 				let event: JsonAgentSessionEvent;
@@ -450,6 +467,21 @@ async function runSingleAgent(
 					event = JSON.parse(line) as JsonAgentSessionEvent;
 				} catch {
 					return;
+				}
+				if (parallelProgress) {
+					parallelProgress.lastEventAt = performance.now();
+					if (event.type === "tool_execution_start") {
+						activeTools.set(event.toolCallId, event.toolName);
+						parallelProgress.activity = `Running ${[...activeTools.values()].join(", ")}`;
+					} else if (event.type === "tool_execution_end") {
+						activeTools.delete(event.toolCallId);
+						parallelProgress.activity = activeTools.size
+							? `Running ${[...activeTools.values()].join(", ")}`
+							: `Last event: ${event.toolName} ${event.isError ? "failed" : "finished"}`;
+					} else if (event.type === "message_update" && activeTools.size === 0) {
+						parallelProgress.activity = "Last event: model output";
+					}
+					// The group heartbeat renders these events without forwarding every model delta.
 				}
 				if (event.type !== "message_end") return;
 				const eventMessage = event.message;
@@ -591,6 +623,7 @@ async function runSingleAgent(
 const TaskItem = Type.Object({
 	agent: Type.String({ description: "Name of the agent to invoke" }),
 	task: Type.String({ description: "Task to delegate to the agent" }),
+	label: Type.Optional(Type.String({ description: "Short topic to display in parallel progress" })),
 	cwd: Type.Optional(Type.String({ description: "Working directory for the agent process" })),
 });
 
@@ -799,6 +832,7 @@ export default function (pi: ExtensionAPI) {
 						agentSource: "unknown",
 						task: params.tasks[i].task,
 						status: "pending",
+						parallelProgress: { label: parallelLabel(params.tasks[i], i) },
 						exitCode: null,
 						messages: [],
 						stderr: "",
@@ -818,33 +852,52 @@ export default function (pi: ExtensionAPI) {
 									text: `Parallel: ${done}/${allResults.length} done, ${running} running, ${pending} pending...`,
 								},
 							],
-							details: makeDetails("parallel")([...allResults]),
+							// Keep heartbeat payloads small even when finished agents have large outputs.
+							details: makeDetails("parallel")(
+								allResults.map((result) => ({
+									...result,
+									messages: [],
+									stderr: "",
+									parallelProgress: result.parallelProgress && { ...result.parallelProgress },
+								})),
+							),
 						});
 					}
 				};
 
+				emitParallelUpdate();
+				const heartbeat = onUpdate ? setInterval(emitParallelUpdate, 1000) : undefined;
 				const results = await mapWithConcurrencyLimit(params.tasks, MAX_CONCURRENCY, async (t, index) => {
-					const result = await runSingleAgent(
-						pi,
-						dispatchDefaults,
-						resolvedTasks[index],
-						t.agent,
-						t.task,
-						undefined,
-						signal,
-						// Per-task update callback
-						(partial) => {
-							if (partial.details?.results[0]) {
-								allResults[index] = partial.details.results[0];
-								emitParallelUpdate();
-							}
-						},
-						makeDetails("parallel"),
-					);
+					const queued = allResults[index];
+					const parallelProgress = queued.parallelProgress!;
+					if (!signal?.aborted) {
+						parallelProgress.startedAt = performance.now();
+						queued.status = "running";
+						emitParallelUpdate();
+					}
+					let result: SingleResult;
+					try {
+						result = await runSingleAgent(
+							pi,
+							dispatchDefaults,
+							resolvedTasks[index],
+							t.agent,
+							t.task,
+							undefined,
+							signal,
+							undefined,
+							makeDetails("parallel"),
+							parallelProgress,
+						);
+					} catch (error) {
+						result = createUnstartedResult(t.agent, t.task, undefined, "failed", String(error));
+					}
+					parallelProgress.finishedAt = performance.now();
+					result.parallelProgress = parallelProgress;
 					allResults[index] = result;
 					emitParallelUpdate();
 					return result;
-				});
+				}).finally(() => clearInterval(heartbeat));
 
 				const successCount = results.filter((r) => !isFailedResult(r)).length;
 				const summaries = results.map((r) => {
@@ -936,9 +989,9 @@ export default function (pi: ExtensionAPI) {
 					theme.fg("toolTitle", theme.bold("subagent ")) +
 					theme.fg("accent", `parallel (${args.tasks.length} tasks)`) +
 					theme.fg("muted", ` [${scope}]`);
-				for (const t of args.tasks.slice(0, 3)) {
+				for (const [index, t] of args.tasks.slice(0, 3).entries()) {
 					const preview = t.task.length > 40 ? `${t.task.slice(0, 40)}...` : t.task;
-					text += `\n  ${theme.fg("accent", t.agent)}${theme.fg("dim", ` ${preview}`)}`;
+					text += `\n  ${theme.fg("accent", parallelLabel(t, index))}${theme.fg("dim", ` ${preview}`)}`;
 				}
 				if (args.tasks.length > 3) text += `\n  ${theme.fg("muted", `... +${args.tasks.length - 3} more`)}`;
 				return new Text(text, 0, 0);
@@ -953,7 +1006,7 @@ export default function (pi: ExtensionAPI) {
 			return new Text(text, 0, 0);
 		},
 
-		renderResult(result, { expanded }, theme, _context) {
+		renderResult(result, { expanded, isPartial }, theme, _context) {
 			const details = result.details as SubagentDetails | undefined;
 			if (!details || details.results.length === 0) {
 				const text = result.content[0];
@@ -1173,33 +1226,41 @@ export default function (pi: ExtensionAPI) {
 				const running = details.results.filter((result) => result.status === "running").length;
 				const pending = details.results.filter((result) => result.status === "pending").length;
 				const successCount = details.results.filter((result) => result.status === "completed").length;
-				const failCount = details.results.filter(isFailedResult).length;
-				const isRunning = running > 0 || pending > 0;
+				const failed = details.results.filter((result) => result.status === "failed").length;
+				const aborted = details.results.filter((result) => result.status === "aborted").length;
+				const total = details.results.length;
+				const waiting = running + pending > 0;
 				let icon = theme.fg("success", "✓");
-				if (isRunning) icon = theme.fg("warning", "⏳");
-				else if (failCount > 0) icon = theme.fg("warning", "◐");
-				const status = isRunning
-					? `${successCount + failCount}/${details.results.length} done, ${running} running, ${pending} pending`
-					: `${successCount}/${details.results.length} tasks`;
+				if (waiting || isPartial) icon = theme.fg("warning", "⏳");
+				else if (failed || aborted) icon = theme.fg("warning", "◐");
+				const status = waiting
+					? `${total - running - pending}/${total} finished · ${running} running · ${pending} queued`
+					: `${successCount}/${total} succeeded${failed ? ` · ${failed} failed` : ""}${aborted ? ` · ${aborted} cancelled` : ""}`;
+				const handoff =
+					waiting || isPartial ? "" : aborted ? " · No agents still running" : " · Results ready for the lead model";
 
-				if (expanded && !isRunning) {
+				if (expanded && !waiting && !isPartial) {
 					const container = new Container();
 					container.addChild(
 						new Text(
-							`${icon} ${theme.fg("toolTitle", theme.bold("parallel "))}${theme.fg("accent", status)}`,
+							`${icon} ${theme.fg("toolTitle", theme.bold("parallel "))}${theme.fg("accent", status + handoff)}`,
 							0,
 							0,
 						),
 					);
 
-					for (const r of details.results) {
+					for (const [index, r] of details.results.entries()) {
 						const rIcon = resultIcon(r);
 						const displayItems = getDisplayItems(r.messages);
 						const finalOutput = getFinalOutput(r.messages);
 
 						container.addChild(new Spacer(1));
 						container.addChild(
-							new Text(`${theme.fg("muted", "─── ") + theme.fg("accent", r.agent)} ${rIcon}`, 0, 0),
+							new Text(
+								`${theme.fg("muted", "─── ") + theme.fg("accent", r.parallelProgress?.label ?? parallelLabel(r, index))} ${rIcon}`,
+								0,
+								0,
+							),
 						);
 						container.addChild(new Text(theme.fg("muted", "Task: ") + theme.fg("dim", r.task), 0, 0));
 						if (isFailedResult(r) && r.errorMessage)
@@ -1240,28 +1301,35 @@ export default function (pi: ExtensionAPI) {
 					return container;
 				}
 
-				// Collapsed view (or still running)
-				let text = `${icon} ${theme.fg("toolTitle", theme.bold("parallel "))}${theme.fg("accent", status)}`;
-				for (const r of details.results) {
-					const rIcon = resultIcon(r);
-					const displayItems = getDisplayItems(r.messages);
-					text += `\n\n${theme.fg("muted", "─── ")}${theme.fg("accent", r.agent)} ${rIcon}`;
-					if (displayItems.length === 0) {
-						const failed = isFailedResult(r);
-						let summary = "(no output)";
-						if (r.status === "pending") summary = "(pending...)";
-						else if (r.status === "running") summary = "(running...)";
-						else if (failed) summary = getFailureSummary(r);
-						text += `\n${theme.fg(failed ? "error" : "muted", summary)}`;
-					} else {
-						text += `\n${renderDisplayItems(displayItems, 5)}`;
+				const now = performance.now();
+				let text = `${icon} ${theme.fg("toolTitle", theme.bold("parallel "))}${theme.fg("accent", status + handoff)}`;
+				for (const [index, r] of details.results.entries()) {
+					const progress = r.parallelProgress;
+					const label = progress?.label ?? parallelLabel(r, index);
+					const state = {
+						pending: "queued",
+						running: "running",
+						completed: "completed",
+						failed: "failed",
+						aborted: "cancelled",
+					}[r.status];
+					let summary = state;
+					if (progress?.startedAt !== undefined) {
+						const elapsed = Math.floor(((progress.finishedAt ?? now) - progress.startedAt) / 1000);
+						summary += ` · ${elapsed}s`;
+						if (r.status === "running") {
+							if (progress.activity) summary += ` · ${progress.activity}`;
+							const quiet = Math.floor((now - (progress.lastEventAt ?? progress.startedAt)) / 1000);
+							if (quiet >= 5) summary += ` · No updates for ${quiet}s`;
+						}
 					}
+					text += `\n${resultIcon(r)} ${theme.fg("accent", label)} ${theme.fg("muted", summary)}`;
 				}
-				if (!isRunning) {
+				if (!waiting && !isPartial) {
 					const usageStr = formatUsageStats(aggregateUsage(details.results));
 					if (usageStr) text += `\n\n${theme.fg("dim", `Total: ${usageStr}`)}`;
 				}
-				if (!expanded) text += `\n${theme.fg("muted", "(Ctrl+O to expand)")}`;
+				if (!expanded && !isPartial) text += `\n${theme.fg("muted", "(Ctrl+O to expand)")}`;
 				return new Text(text, 0, 0);
 			}
 
