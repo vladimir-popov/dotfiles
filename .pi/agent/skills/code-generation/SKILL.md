@@ -19,9 +19,14 @@ description: Implement features, fix bugs, or refactor existing code while keepi
 Resolve paths from this skill's directory. For a straightforward local change, no reference is
 required. Repository standards take precedence over reference guidance.
 
+- `../../references/functional-domain-design.md` — when designing or changing Scala domain
+  packages, data types, or operation APIs.
+- `../../references/scala-testing.md` — when deciding how to test changed Scala behavior or
+  writing or changing Scala tests.
 - `../../references/code-refinements.md` — when choosing between designs or deciding how to
   represent invariants, constrain an API, or keep responsibilities separate.
-- `../../references/cats-effect-io.md` — when changing Cats Effect side-effect suspension, effect
-  capabilities, blocking calls, cancellation, concurrency, or execution boundaries.
+- `../../references/cats-effect-io.md` — when choosing capability constraints for `F[_]` or
+  changing Cats Effect side-effect suspension, blocking calls, cancellation, concurrency, or
+  execution boundaries.
 - `../../references/cats-effect-resource.md` — when changing acquisition, release, ownership, or
   lifetime of resources managed with Cats Effect.

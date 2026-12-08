@@ -52,6 +52,19 @@ Required annotations state the contract to readers and the compiler. Inside impl
 
 A bug shows where the design lets a wrong state through; refined code admits no such state. Parse, don't validate: turn less-structured input into a representation that preserves the proof of its invariants, not a check whose result is discarded. Wrong input cannot be represented, or it flows through the mechanism that already handles its kind — one cause, one mechanism. A downstream runtime guard holding up an invariant, or an `if` carrying an edge case, marks a wrong state the design still admits.
 
+### Keep test-only seams out of the domain model
+
+Add a type, wrapper, or parameter only if it represents a domain concept, expresses a
+caller's choice, enforces an invariant, or isolates a real production dependency. A
+single-method interface can be appropriate at such a boundary, but the ability to
+substitute a mock is not a reason to introduce one. Do not add flags, callbacks, or
+overrides to domain APIs solely to drive a test scenario.
+
+Test behavior through existing contracts. If a scenario is hard to reach, check
+whether that exposes a real design problem. If not, use a higher-level test when
+practical or leave that scenario without a dedicated test rather than adding an
+abstraction or widening a contract solely for coverage.
+
 ### Hot paths stay fast
 
 Code that runs per request, per entity, per item or per field does no more work per call than the job needs. The smells: an allocation the job never asked for, a scan doing a lookup's job, two passes doing one pass's work, a fast path missing where one belongs.

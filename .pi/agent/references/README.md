@@ -7,6 +7,11 @@ locally and do not instruct agents to consult external sources.
 
 ## Documents and origins
 
+- [functional-domain-design.md](functional-domain-design.md) — organizing business and infrastructure
+  domains by package, separating data from operations, and choosing an object or a tagless-final
+  trait in Scala.
+- [scala-testing.md](scala-testing.md) — effect choices, test frameworks, integration-test modules,
+  and structured assertions for Scala tests.
 - `cats-effect-io.md` — based on
   `alexandru/skills/skills/coding/cats-effect-io/SKILL.md`. Covers effect suspension,
   choosing Cats Effect capabilities, blocking I/O and cancellation, structured concurrency,

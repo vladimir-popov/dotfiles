@@ -23,9 +23,14 @@ Use [the reference index](../../references/README.md) under the Pi agent directo
 references that apply to the change:
 
 - [Coding patterns](../../references/coding-patterns.md) for patterns relevant to the changed code.
+- [Functional domain design](../../references/functional-domain-design.md) for changes to Scala
+  domain packages, data types, or operation APIs.
+- [Scala testing](../../references/scala-testing.md) for changes to Scala tests or when assessing
+  coverage of changed Scala behavior, even if no test files changed.
 - [Code refinements](../../references/code-refinements.md) for design, invariants, or API concerns.
-- [Cats Effect IO](../../references/cats-effect-io.md) for Scala Cats Effect changes involving effect
-  suspension, effect capabilities, blocking, cancellation, concurrency, or execution boundaries.
+  If a new parameter or abstraction enables a test, check whether it also serves a production need.
+- [Cats Effect IO](../../references/cats-effect-io.md) for changes to constraints on `F[_]`, or
+  to Cats Effect suspension, blocking, cancellation, concurrency, or execution boundaries.
 - [Cats Effect Resource](../../references/cats-effect-resource.md) for Scala Cats Effect changes
   involving resource acquisition, release, ownership, or lifetime.
 

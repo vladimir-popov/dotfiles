@@ -2,18 +2,19 @@
 
 ## Quick start
 
-- Treat every side effect and source of non-determinism as an effect value: return `IO[A]`, `SyncIO[A]`, or `F[A]` with the smallest needed Cats Effect capability.
+- Represent side effects and sources of non-determinism as effect values.
 - Suspend each side-effectful call, not a precomputed result. `Instant.now()`, random/UUID generation, environment reads, and mutable allocation such as `new Array[...]` belong inside `IO(...)`, `Sync[F].delay`, `Clock`, `Random`, or an effectful factory.
 - Initialize shared mutable state through `IO`/`F`/`Resource` factories and pass the resulting reference or service around. Do not hide effects in constructors, top-level vals, or default arguments.
 - Wrap Java blocking use-phase calls with `IO.interruptible` by default (or `Sync[F].interruptible`); use `blocking` for acquisition, finalizers, and operations that must not be interrupted.
 - Use `Resource` to acquire/release resources and `IOApp` for program entry points.
 - Prefer structured concurrency (`parTraverse`, `parMapN`, `background`, `Supervisor`) over manual fiber management.
-- Do not use `unsafeRun*` (`unsafeRunSync`, `unsafeRunAndForget`, etc.) in app code or tests; for interop with non-Cats-Effect callback APIs, use `Dispatcher`.
+- Let the runtime execute `IO`; for interop with non-Cats-Effect callback APIs, use `Dispatcher`.
 
 ## Workflow
 
 1. Identify every side effect and non-deterministic value, including time, random values, mutable allocation, and shared-state reads/writes.
-2. Choose the effect type: concrete `IO` or polymorphic `F[_]` with the smallest capability (`Clock`, `Random`, `Sync`, `Async`, `Temporal`, `Concurrent`, etc.).
+2. Prefer a polymorphic `F[_]`. For domain APIs, see
+   [Functional domain design](functional-domain-design.md).
 3. Wrap side-effectful code using `IO(...)`, `IO.interruptible`, `IO.blocking`, `IO.async`, or the corresponding typeclass operation.
 4. Move initialization of stateful services into `create`/`resource` factories returning `F[A]` or `Resource[F, A]`.
 5. Compose effects with `flatMap`/for-comprehensions and collection combinators (`traverse`, `parTraverse`).
@@ -22,9 +23,7 @@
 
 ## Side-effect rules
 
-These rules apply to `IO`, `SyncIO`, and `F[_]: Sync/Async`.
-
-- All side-effectful functions must return results wrapped in `IO` (or `F[_]` with Cats Effect typeclasses/capabilities).
+- Make effects explicit in function signatures and require only the capabilities the code uses.
 - Side effects include all non-determinism (call sites are not referentially transparent):
   - Any I/O (files, sockets, console, databases).
   - `Instant.now()`, `System.currentTimeMillis()`, `Random.nextInt()`, `UUID.randomUUID()`.
@@ -40,14 +39,13 @@ These rules apply to `IO`, `SyncIO`, and `F[_]: Sync/Async`.
 
 ## Output expectations
 
-- Make side effects explicit in signatures (`IO`/`SyncIO` or `F[_]: Sync/Async`); the guidance here applies equally to concrete `IO` and polymorphic `F[_]`.
-- Use the smallest typeclass constraint that supports the needed operations.
 - Keep effects as values; do not execute effects in constructors or top-level vals.
 - When adding or changing Scala examples, update and compile the project's representative example checks where available.
 
 ## Execution and test rules
 
-- `unsafeRun*` is forbidden in production and test code, including `import cats.effect.unsafe.implicits.global`.
+- Do not call `IO.unsafeRun*` or import `cats.effect.unsafe.implicits.global` in app code or tests.
 - If interop requires running effects from non-Cats-Effect callbacks, use `Dispatcher`.
-- Prefer effect-native test styles (return `IO[Assertion]`/`F[Assertion]`) instead of manually running effects.
-- Avoid `IO.sleep`/`Thread.sleep` in unit tests unless using virtual time with `TestControl`.
+- Follow [Scala testing](scala-testing.md) for unit-test effect choices and integration-test setup.
+  Return `IO` to the integration-test framework rather than running it manually.
+- Avoid real sleeps in tests. For `IO` timing behavior, prefer virtual time with `TestControl`.
