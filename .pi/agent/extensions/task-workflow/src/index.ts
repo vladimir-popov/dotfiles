@@ -282,7 +282,7 @@ const HELP = `Task workflow
                             Enter continues, s shows status, x starts deletion
 /task delete [TASK-ID]      Delete a project-local task
 /task delete --global [ID]  Select and delete a task across projects
-/task status                Show task state, tools, usage, and session and artifact paths
+/task status                Show task status and context statistics (Tab switches views)
 /task config                Show effective settings for the current task
 /task config change         Change task mode, deletion, manual review, and auto-commit in the terminal UI
 /task config init project   Create a project config with inherited settings
@@ -290,7 +290,6 @@ const HELP = `Task workflow
 /task resume                Return to an active task; resume an interrupted run
 /task next                  Advance the current phase when it is ready
 /task accept [NOTE]         Agree to pending proposals and advance; otherwise act like /task next
-/task statistic             Inspect context sources and growth across saved task sessions
 /task show [FILE.md]        Select or view an existing Markdown artifact without adding it to the session
 /task help                  Explain the current task stopping point and next input
 /task about                 Show this command reference
@@ -2547,12 +2546,18 @@ async function showArtifact(
   ctx: ExtensionContext,
   title: string,
   content: string | StyledArtifact,
+  tabs?: {
+    primaryLabel: string;
+    secondaryLabel: string;
+    secondaryMarkdown: string;
+  },
 ): Promise<void> {
   if (ctx.mode !== "tui") {
-    ctx.ui.notify(
-      `${title}\n\n${typeof content === "string" ? content : content.text}`,
-      "info",
-    );
+    const text = typeof content === "string" ? content : content.text;
+    const secondary = tabs
+      ? `\n\n${tabs.secondaryLabel}\n\n${tabs.secondaryMarkdown}`
+      : "";
+    ctx.ui.notify(`${title}\n\n${text}${secondary}`, "info");
     return;
   }
   await ctx.ui.custom<void>(
@@ -2561,6 +2566,11 @@ async function showArtifact(
         typeof content === "string"
           ? new Markdown(content, 0, 0, getMarkdownTheme())
           : undefined;
+      const secondaryMarkdown = tabs
+        ? new Markdown(tabs.secondaryMarkdown, 0, 0, getMarkdownTheme())
+        : undefined;
+      const contentTop = tabs ? 3 : 2;
+      let secondaryActive = false;
       type Point = { line: number; column: number };
       type Selection = { anchor: Point; focus: Point };
       let scroll = 0;
@@ -2578,7 +2588,7 @@ async function showArtifact(
         clamp: boolean,
       ): Point | undefined => {
         if (visibleContentLines === 0) return undefined;
-        const row = event.y - 2;
+        const row = event.y - contentTop;
         const column = event.x - 2;
         if (
           !clamp &&
@@ -2657,11 +2667,15 @@ async function showArtifact(
       return {
         render(width: number): string[] {
           const inner = Math.max(1, width - 4);
-          const lines =
-            typeof content === "string"
+          const lines = secondaryActive
+            ? secondaryMarkdown!.render(inner)
+            : typeof content === "string"
               ? markdown!.render(inner)
               : content.render(theme, inner);
-          const height = Math.max(1, Math.floor(tui.terminal.rows * 0.75) - 4);
+          const height = Math.max(
+            1,
+            Math.floor(tui.terminal.rows * 0.75) - contentTop - 2,
+          );
           innerWidth = inner;
           markdownLines = lines;
           maxScroll = Math.max(0, lines.length - height);
@@ -2672,6 +2686,10 @@ async function showArtifact(
             const text = truncateToWidth(value, inner);
             return `${theme.fg("accent", "│")} ${text}${" ".repeat(Math.max(0, inner - visibleWidth(text)))} ${theme.fg("accent", "│")}`;
           };
+          const tabLabel = (label: string, active: boolean) =>
+            active
+              ? theme.fg("accent", theme.bold(`[${label}]`))
+              : theme.fg("dim", label);
           return [
             theme.fg("accent", `┌${"─".repeat(Math.max(0, width - 2))}┐`),
             row(
@@ -2679,12 +2697,20 @@ async function showArtifact(
                 ? theme.bold(title)
                 : content.renderTitle(theme, inner),
             ),
+            ...(tabs
+              ? [
+                  row(
+                    `${tabLabel(tabs.primaryLabel, !secondaryActive)}  ${tabLabel(tabs.secondaryLabel, secondaryActive)}`,
+                  ),
+                ]
+              : []),
             ...visibleLines.map((line, index) =>
               row(selectedLine(line, scroll + index)),
             ),
             row(
               (() => {
-                const left = `wheel/j/k/о/л · drag select/copy · Enter/Esc · ${scroll + 1}-${Math.min(scroll + height, lines.length)}/${lines.length}`;
+                const switchHint = tabs ? "Tab switch · " : "";
+                const left = `${switchHint}wheel/j/k/о/л · drag select/copy · Enter/Esc · ${scroll + 1}-${Math.min(scroll + height, lines.length)}/${lines.length}`;
                 const right =
                   typeof content === "string"
                     ? ""
@@ -2743,7 +2769,12 @@ async function showArtifact(
         handleInput(data: string): void {
           const printable = decodeKittyPrintable(data) ?? data;
           if (matchesKey(data, "enter") || matchesKey(data, "escape")) done();
-          else if (
+          else if (tabs && matchesKey(data, "tab")) {
+            secondaryActive = !secondaryActive;
+            scroll = 0;
+            selection = undefined;
+            dragAnchor = undefined;
+          } else if (
             matchesKey(data, "k") ||
             printable === "л" ||
             matchesKey(data, "up")
@@ -2762,11 +2793,36 @@ async function showArtifact(
         },
         invalidate(): void {
           markdown?.invalidate();
+          secondaryMarkdown?.invalidate();
         },
       };
     },
     { overlay: true, overlayOptions: { anchor: "center", width: "85%" } },
   );
+}
+
+async function showTaskStatus(
+  appVersion: string,
+  pi: Pick<ExtensionAPI, "getAllTools" | "getActiveTools">,
+  ctx: ExtensionContext,
+  state: TaskState,
+): Promise<void> {
+  const link = taskLink(ctx);
+  const currentSession =
+    link?.id === state.id &&
+    link.statePath &&
+    resolve(link.statePath) === resolve(taskStatePath(state))
+      ? ctx.sessionManager.getSessionFile()
+      : undefined;
+  const [status, statistics] = await Promise.all([
+    taskStatus(appVersion, pi, ctx, state),
+    formatTaskContextStats(state, currentSession),
+  ]);
+  await showArtifact(ctx, "Task status", status, {
+    primaryLabel: "Status",
+    secondaryLabel: "Statistics",
+    secondaryMarkdown: statistics,
+  });
 }
 
 async function inspectTask(
@@ -2779,11 +2835,7 @@ async function inspectTask(
   const state = requireTask(ctx, false);
   if (command === "status") {
     if (args.length) throw new Error("Usage: /task status");
-    await showArtifact(
-      ctx,
-      "Task status",
-      await taskStatus(appVersion, pi, ctx, state),
-    );
+    await showTaskStatus(appVersion, pi, ctx, state);
     return;
   }
   if (args.length > 1) throw new Error("Usage: /task show [FILE.md]");
@@ -6161,7 +6213,6 @@ export default function taskExtension(
         "new",
         "delete",
         "status",
-        "statistic",
         "resume",
         "next",
         "accept",
@@ -6257,7 +6308,6 @@ export default function taskExtension(
                   "new",
                   "delete",
                   "status",
-                  "statistic",
                   "config",
                   "resume",
                   "next",
@@ -6548,13 +6598,19 @@ export default function taskExtension(
               index = selection.index;
               const row = rows[index];
               if (selection.action === "status") {
-                const detail =
+                if (
                   row.kind !== "task" ||
                   row.task.layout === "historical" ||
                   row.task.relocatedFrom
-                    ? `**State or index path:** \`${taskListRowPath(row)}\`\n\n${row.label}`
-                    : await taskStatus(appVersion, tools, ctx, row.task.state);
-                await showArtifact(ctx, "Task status", detail);
+                ) {
+                  await showArtifact(
+                    ctx,
+                    "Task status",
+                    `**State or index path:** \`${taskListRowPath(row)}\`\n\n${row.label}`,
+                  );
+                } else {
+                  await showTaskStatus(appVersion, tools, ctx, row.task.state);
+                }
                 continue;
               }
               if (!ctx.isIdle()) {
@@ -7076,15 +7132,6 @@ export default function taskExtension(
         }
         if (command === "status" || command === "show") {
           await inspectTask(appVersion, pi, ctx, command, args);
-          return;
-        }
-        if (command === "statistic") {
-          if (args.length) throw new Error("Usage: /task statistic");
-          const report = await formatTaskContextStats(
-            requireTask(ctx, false),
-            ctx.sessionManager.getSessionFile(),
-          );
-          await showArtifact(ctx, "Task context statistics", report);
           return;
         }
         const state = acceptState ?? requireTask(ctx);

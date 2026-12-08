@@ -1057,8 +1057,10 @@ it("shows status and Markdown by command while busy without repairing task state
 
   await f.run("status");
   assert.equal(metadata.mock.callCount(), 0);
+  const notice = f.notices.at(-1) ?? "";
+  const [summary] = notice.split("\n\nConfiguration:\n", 1);
   assert.equal(
-    f.notices.at(-1),
+    summary,
     [
       "Task status",
       "",
@@ -1083,15 +1085,10 @@ it("shows status and Markdown by command while busy without repairing task state
       "  none",
       "Task state:",
       `  ${f.statePath}`,
-      "",
-      "Configuration:",
-      "{",
-      '  "mode": "manual",',
-      '  "manualReview": true,',
-      '  "autoCommit": false',
-      "}",
     ].join("\n"),
   );
+  assert.match(notice, /\n\nConfiguration:\n\{/);
+  assert.match(notice, /\n\nStatistics\n\nEstimates of logical context/);
   await f.run("show note.md");
   assert.equal(f.notices.at(-1), `note.md\n\n${noteMarker}`);
   assert.equal(readFileSync(f.statePath, "utf8"), state);

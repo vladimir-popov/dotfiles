@@ -268,8 +268,7 @@ run.
 | `/task list all`             | Use the same list across indexed projects; also shows broken index entries. |
 | `/task delete [TASK-ID]`    | Delete a project-local task after a separate confirmation. Without an ID, choose from a selector in the terminal UI.                                                                                                                                              |
 | `/task delete --global [ID]` | Select and delete a task across indexed projects after a separate confirmation. An ID is required outside the terminal UI.                                                                                                                                    |
-| `/task status`              | Show the phase, tools, step checklist, usage, settings, and session paths without adding text to the conversation. The styled status window also shows task size. |
-| `/task statistic`           | Show what takes up context and where it grew across saved sessions of the attached task. Requires Context Inspector observations. |
+| `/task status`              | Show task status and context statistics without adding text to the conversation. Press **Tab** to switch views in the terminal UI. |
 | `/task config`              | Show the full effective configuration for the active task without changing it.                                                                                                                                                                                  |
 | `/task config change`       | Edit mode, deletion mode, manual review, and auto-commit in the terminal UI and save them in the active task's `config.json`.                                                                                                                                                  |
 | `/task config init project` | Create `.agents/task-workflow/config.json` with inherited settings; refuses to overwrite an existing file.                                                                                                                                                      |
@@ -300,7 +299,10 @@ cached tokens and abandoned branches without counting history copied by a fork t
 amount is Pi's recorded cost estimate, not an invoice or subscription charge. If known session
 data is missing or unreadable, the total is marked `(partial)`.
 
-`/task statistic` uses saved Context Inspector snapshots to chart each source's share of estimated
+`/task status` opens on **Status**. Press **Tab** to switch to **Statistics** and back. Outside
+the terminal UI, `/task status` reports both views together.
+
+**Statistics** uses saved Context Inspector snapshots to chart each source's share of estimated
 context across observed calls, for the task and each phase. A full bar is 100%; each row also
 shows average estimated tokens per call. Tool results are grouped by tool name. `Knowledge base`
 is the context occupied by attributed reads from `~/.pi/agent/knowledge/`, including exact
@@ -359,9 +361,9 @@ unquoted ID ends at a space; quote an ID with internal spaces: `/task "TASK 1005
 `/task 'TASK 100500'`. `/task TASK 100500` is invalid. IDs may contain ASCII letters,
 digits, dots, underscores, hyphens, and internal spaces. They must begin with a letter or
 digit and have no leading or trailing spaces. Slashes and quote characters are invalid.
-The unquoted command words `help`, `about`, `list`, `browse`, `new`, `delete`, `status`, `statistic`, `log`,
-`abort`, `next`, `accept`, `show`, `start`, `config`, and `resume` are reserved; quote one to use it as an
-ID. The retired word `skip-commit` is rejected; quote it if you want to use it as a task
+The unquoted command words `help`, `about`, `list`, `browse`, `new`, `delete`, `status`, `log`,
+`abort`, `next`, `accept`, `show`, `start`, `config`, and `resume` are reserved; quote one to use
+it as an ID. The retired word `skip-commit` is rejected; quote it if you want to use it as a task
 ID. Task storage paths are fixed.
 
 `/task delete` lists tasks in the current project for selection. `/task delete TASK-100500`
