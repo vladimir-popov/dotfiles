@@ -36,7 +36,7 @@ export type DiffRevision = {
 };
 
 /** Git scope fixed during Intake. Branch mode excludes unrelated pre-existing local edits. */
-export type ReviewSource = {
+export type GitReviewSource = {
   head: string;
   base: string;
   baseRef?: string;
@@ -44,6 +44,16 @@ export type ReviewSource = {
   include?: string[] | null;
   exclude?: string[];
 };
+
+/** Current-file scope and the name of its Intake snapshot under the task's baselines. */
+export type FileReviewSource = Pick<GitReviewSource, "include" | "exclude"> & {
+  filePaths: string[];
+  snapshot: string;
+  baseRef?: never;
+};
+
+/** Persisted Review Intake selection: a Git comparison or a snapshot of selected files. */
+export type ReviewSource = GitReviewSource | FileReviewSource;
 
 /** Version-1 project-local workflow record, independent of the host and catalog. */
 export type TaskState = {

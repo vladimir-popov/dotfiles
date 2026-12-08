@@ -337,17 +337,26 @@ Use `/task review TASK-ID` to create a one-step task in **Review Intake**, witho
 Roadmap, or Step preparation. The new task starts in semi-auto mode with Manual review enabled and
 auto-commit disabled. These are task settings; the normal Commit phase still applies.
 
-Choose or refresh the source once in Intake:
+Choose the source in the Intake conversation, for example:
 
-- `/task review-scope --worktree` previews the net staged and unstaged changes relative to
+- "Review my uncommitted changes" selects the net staged and unstaged changes relative to
   `HEAD`, including non-ignored untracked files.
-- `/task review-scope --base REF` previews the committed changes from the merge base with
-  `REF` to `HEAD`. Unrelated local changes are excluded from the task; local changes overlapping
-  the branch review must be moved aside first.
+- "Review this branch against `main`" selects committed changes from the merge base with
+  `main` to `HEAD`. Unrelated local changes are excluded; overlapping local changes must be moved
+  aside first.
+- "Review the current code in `index.ts`, `src/`, and `tests/`" reviews the contents of the
+  selected files and directories. No Git repository is required. Directory selections are recursive;
+  symlinks and workflow artifacts are skipped. Choose source directories explicitly to avoid
+  including dependencies or generated files.
 
-The source requires a Git `HEAD` commit and uses the configured file filters. The extension saves
-the preview in `review-original.diff`. If
-an update changes the preview, restate any repair proposals that still apply.
+All sources use the configured file filters. Git comparisons require a `HEAD` commit and save
+`review-original.diff`. The current-file source saves `review-files.md` and snapshots the listed files.
+Automated and Manual Review inspect the code itself; the implementation diff shows only repairs
+relative to the snapshot. Repair diffs use `git diff --no-index`, which needs the Git executable
+but not a repository. Without a repository, use `/task accept` in Commit to skip the commit.
+
+To update a preview, ask to refresh the scope in the conversation. If the scope or its contents
+changed, restate any repair proposals that still apply.
 
 Discuss initial concerns read-only. Use `/task accept [NOTE]` to approve proposed repairs and go to
 Implementation. Use `/task next` only when no repairs are proposed to go directly to automated

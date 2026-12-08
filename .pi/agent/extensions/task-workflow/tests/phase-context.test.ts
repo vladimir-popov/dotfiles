@@ -211,6 +211,7 @@ function fixture(
   let handler: Handler | undefined;
   let completeArguments: Command["getArgumentCompletions"];
   let artifactTool: ArtifactTool | undefined;
+  let reviewScopeTool: ArtifactTool | undefined;
   let activeTools = ["read", "write"];
   let registeredTools: Pick<
     ReturnType<Host["getAllTools"]>[number],
@@ -230,6 +231,7 @@ function fixture(
     },
     registerTool(tool: ArtifactTool) {
       if (tool.name === "task_write_artifact") artifactTool = tool;
+      if (tool.name === "task_select_review_source") reviewScopeTool = tool;
     },
     registerShortcut(key: string, definition: Shortcut) {
       shortcuts.push([key, definition.description]);
@@ -742,6 +744,19 @@ function fixture(
     statePath,
     writeState,
     writeArtifact,
+    async selectReviewSource(params: Parameters<ArtifactTool["execute"]>[1]) {
+      assert.ok(reviewScopeTool);
+      const result = await reviewScopeTool.execute(
+        "test",
+        params,
+        undefined,
+        undefined,
+        ctx as unknown as CommandContext,
+      );
+      return result.content
+        .map((item) => (item.type === "text" ? item.text : ""))
+        .join("\n");
+    },
     async editArtifact(params: Parameters<ArtifactTool["execute"]>[1]) {
       assert.ok(artifactTool);
       return artifactTool.execute(
@@ -2465,7 +2480,7 @@ it("starts read-only Review Intake, checks the selected scope, and reviews workt
   writeFileSync(f.source, "export const value = 2;\n");
   git("add", "example.ts");
   writeFileSync(join(f.cwd, "new.ts"), "export const entry = 1;\n");
-  await f.run("review-scope --worktree");
+  await f.selectReviewSource({ source: "worktree" });
   const originalPath = join(dirname(f.contextPath), "review-original.diff");
   assert.match(readFileSync(originalPath, "utf8"), /value = 2/);
   assert.match(readFileSync(originalPath, "utf8"), /new\.ts/);
@@ -2481,7 +2496,7 @@ it("starts read-only Review Intake, checks the selected scope, and reviews workt
   await f.run("next");
   assert.match(f.notices.at(-1)!, /diverged from the Intake preview/);
   assert.equal(f.state().phase, "review-intake");
-  await f.run("review-scope --worktree");
+  await f.selectReviewSource({ source: "refresh" });
   f.cancelNextSwitch();
   await f.run("next");
   assert.equal(f.state().phase, "review-intake");
@@ -2514,8 +2529,8 @@ it("routes accepted Intake repairs through the normal branch review loop and pro
   writeFileSync(join(f.cwd, "scratch.txt"), "Do not include this in review.\n");
   await f.run("review " + id);
   assert.equal(f.state().phase, "review-intake", f.notices.join("\n"));
-  await f.run("review-scope --base base");
-  assert.match(f.notices.join("\n"), /Excluded 1 unrelated local path/);
+  const preview = await f.selectReviewSource({ source: "base", ref: "base" });
+  assert.match(preview, /Excluded 1 unrelated local path/);
   f.saveUserMessage("Please use a different initializer.");
   f.setIntakeChanges(["Change the initializer to 3 in example.ts."]);
   await f.run("accept use JavaScript's literal 3");
@@ -2584,7 +2599,7 @@ it("reviews an already committed branch from its merge base and reaches Commit w
   git("commit", "-qam", "Original branch feature");
   const head = git("rev-parse", "HEAD");
   await f.run("review " + id);
-  await f.run("review-scope --base base");
+  await f.selectReviewSource({ source: "base", ref: "base" });
   await f.run("next");
   assert.equal(f.state().phase, "review", f.notices.join("\n"));
   const diff = readFileSync(
@@ -2616,13 +2631,126 @@ it("rejects branch Intake when local work overlaps the committed scope", async (
   git("commit", "-qam", "Original branch feature");
   writeFileSync(f.source, "export const value = 3;\n");
   await f.run("review " + id);
-  await f.run("review-scope --base base");
-  assert.match(f.notices.at(-1)!, /Local changes overlap the branch review/);
+  await assert.rejects(
+    f.selectReviewSource({ source: "base", ref: "base" }),
+    /Local changes overlap the branch review/,
+  );
   assert.equal(f.state().phase, "review-intake");
   assert.equal(
     existsSync(join(dirname(f.contextPath), "review-original.diff")),
     false,
   );
+});
+
+it("reviews selected current files without a Git repository or a repair diff", async (t) => {
+  const f = fixture(t);
+  writeFileSync(f.source, baselineSource);
+  writeFileSync(join(f.cwd, "outside.ts"), "not selected\n");
+  await f.run("review " + id);
+  assert.ok(f.activeTools().includes("task_select_review_source"));
+  assert.equal(f.completeArguments("review-scope"), null);
+  await assert.rejects(
+    f.selectReviewSource({ source: "worktree" }),
+    /requires a repository with a HEAD commit/,
+  );
+  const summary = await f.selectReviewSource({
+    source: "files",
+    paths: ["example.ts"],
+  });
+  assert.match(summary, /review-files\.md/);
+  const preview = join(dirname(f.contextPath), "review-files.md");
+  assert.match(readFileSync(preview, "utf8"), /example\.ts/);
+  assert.doesNotMatch(readFileSync(preview, "utf8"), /outside\.ts/);
+  const intake = f.session();
+  await f.open(intake);
+  f.cancelNextSwitch();
+  await f.run("next");
+  assert.equal(f.state().phase, "review-intake");
+  await f.run("next");
+  assert.equal(f.state().phase, "review", f.notices.join("\n"));
+  assert.match(
+    f.messages.at(-1)!.content,
+    /Independently review the current project files.*review-files\.md/,
+  );
+  assert.equal(
+    readFileSync(join(dirname(f.contextPath), "implementation-1.diff"), "utf8"),
+    "",
+  );
+  assert.ok(!f.activeTools().includes("task_select_review_source"));
+  await assert.rejects(
+    f.selectReviewSource({ source: "refresh" }),
+    /active Review Intake/,
+  );
+
+  await f.editArtifact({
+    artifact: "review",
+    operation: "create",
+    content: "# Review\n\n## Findings\n\nNo findings.\n",
+  });
+  await f.settle();
+  assert.equal(f.state().phase, "manual-review", f.notices.join("\n"));
+  await f.open(f.session());
+  const manual = f
+    .entryMessages()
+    .find(({ customType }) => customType === "task-manual-review");
+  assert.match(
+    manual?.content ?? "",
+    /Inspect the current files listed in .*review-files\.md/,
+  );
+  await f.run("next");
+  assert.equal(f.state().phase, "commit", f.notices.join("\n"));
+  await f.run("accept");
+  assert.equal(f.state().phase, "complete", f.notices.join("\n"));
+  assert.ok(!existsSync(preview));
+});
+
+it("blocks stale file Intake and diffs only in-scope repairs against its refreshed snapshot", async (t) => {
+  const f = fixture(t);
+  const sourceDir = join(f.cwd, "src");
+  mkdirSync(sourceDir);
+  const selected = join(sourceDir, "code.ts");
+  writeFileSync(selected, baselineSource);
+  symlinkSync(sourceDir, join(f.cwd, "alias"));
+  writeFileSync(f.source, "outside baseline\n");
+  await f.run("review " + id);
+  await assert.rejects(
+    f.selectReviewSource({ source: "files", paths: ["../outside"] }),
+    /project-relative/,
+  );
+  await assert.rejects(
+    f.selectReviewSource({ source: "files", paths: ["alias/code.ts"] }),
+    /Not a reviewable/,
+  );
+  await f.selectReviewSource({ source: "files", paths: ["src/"] });
+  assert.doesNotMatch(
+    await f.selectReviewSource({ source: "refresh" }),
+    /Prior repair proposals/,
+  );
+  writeFileSync(selected, "export const value = 2;\n");
+  writeFileSync(join(sourceDir, "new.ts"), "export {};\n");
+  await f.run("next");
+  assert.match(f.notices.at(-1)!, /diverged from the Intake preview/);
+  assert.match(
+    await f.selectReviewSource({ source: "refresh" }),
+    /Prior repair proposals/,
+  );
+  f.setIntakeChanges(["Change the initializer to 3."]);
+  await f.run("accept");
+  assert.equal(f.state().phase, "implement", f.notices.join("\n"));
+  assert.ok(!f.activeTools().includes("task_select_review_source"));
+
+  writeFileSync(selected, "export const value = 3;\n");
+  writeFileSync(join(sourceDir, "repair.ts"), "export {};\n");
+  writeFileSync(f.source, "unrelated change\n");
+  await f.settle();
+  assert.equal(f.state().phase, "review", f.notices.join("\n"));
+  const diff = readFileSync(
+    join(dirname(f.contextPath), "implementation-1.diff"),
+    "utf8",
+  );
+  assert.match(diff, /-export const value = 2;\n\+export const value = 3;/);
+  assert.match(diff, /repair\.ts/);
+  assert.doesNotMatch(diff, /example\.ts|new\.ts/);
 });
 
 it("lists only the reviewed step's files in the saved Manual review message", async (t) => {

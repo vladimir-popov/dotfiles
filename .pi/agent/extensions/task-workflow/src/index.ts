@@ -63,7 +63,9 @@ import {
   sessionFor,
   setSessionFor,
   TASK_PHASES,
+  type FileReviewSource,
   type Phase,
+  type ReviewSource,
   type SessionRefs,
   type TaskState,
 } from "./phase-model.ts";
@@ -103,7 +105,7 @@ import {
   taskIndexRecordsForTask,
   assertTaskIndexRecordsUnchanged,
 } from "./task-catalog.ts";
-import { parseArguments, parseReviewScope } from "./task-arguments.ts";
+import { parseArguments } from "./task-arguments.ts";
 import { formatTaskContextStats } from "./task-context-stats.ts";
 import {
   appendManualReviewHistory,
@@ -136,6 +138,8 @@ import {
   RESEARCH_CONTEXT_RULE,
   reviewRoundScope,
   reviewIntakeInstructions,
+  reviewScopePreviewPath,
+  manualReviewInput,
 } from "./phase-prompts.ts";
 import {
   applyTaskArtifact,
@@ -164,6 +168,8 @@ import {
   implementationDiff,
   intakeDiff,
   resolveReviewSource,
+  resolveReviewFilePaths,
+  reviewFileScopeIsCurrent,
   reviewFileHash,
   isLegacyReviewDigest,
   matchesManualCommitHash,
@@ -198,6 +204,7 @@ const {
 } = createTaskConfig(parseColor);
 
 const ARTIFACT_TOOL = "task_write_artifact";
+const REVIEW_SCOPE_TOOL = "task_select_review_source";
 const ARTIFACT_OPERATION_RULE =
   "Use task_write_artifact to edit standard and custom Markdown artifacts in every task phase. Every call requires an operation: create, append, replace_text, or replace. create fails if the file exists; other operations require an existing file. replace_text needs one unique exact partial oldText match; use replace for full-file replacement. Standard artifact paths are selected by kind and optional step; custom artifacts are Markdown basenames in the task context directory.";
 const ARTIFACT_LANGUAGE_RULE =
@@ -235,7 +242,13 @@ function configuredPhaseTools(
       ? config.additionalPhaseTools?.implement
       : undefined) ??
     [];
-  return includeArtifactTool(phase, baseTools, additionalTools, ARTIFACT_TOOL);
+  const tools = includeArtifactTool(
+    phase,
+    baseTools,
+    additionalTools,
+    ARTIFACT_TOOL,
+  ).filter((tool) => tool !== REVIEW_SCOPE_TOOL);
+  return phase === "review-intake" ? [...tools, REVIEW_SCOPE_TOOL] : tools;
 }
 
 function phaseActiveTools(
@@ -256,7 +269,7 @@ function phaseActiveTools(
       ARTIFACT_TOOL,
       ...(config.additionalPhaseTools?.implement || []),
     ]),
-  ];
+  ].filter((tool) => tool !== REVIEW_SCOPE_TOOL);
 }
 
 function researchAllowedTools(pi: Pick<ExtensionAPI, "getAllTools">): string[] {
@@ -282,7 +295,6 @@ const HELP = `Task workflow
 /task TASK-ID              Start or continue a task after confirmation
 /task new TASK-ID           Create a new task (choose fresh or copy current session)
 /task review TASK-ID        Start a semi-auto task in Review Intake
-/task review-scope          Select or refresh the Intake scope: --worktree | --base REF
 /task or /task list         List tasks in the current project
 /task list all              List tasks across indexed projects
                             Enter continues, s shows status, x starts deletion
@@ -1821,7 +1833,7 @@ type TransitionAssessment = {
 
 const REVIEW_INTAKE_RULE = `
 
-For Review Intake also return intakeChanges (array of nonempty standalone strings). Scope is selected explicitly by the user; do not assess or infer the Git scope. intakeChanges lists concrete code repairs currently proposed by either participant, including proposals already agreed in discussion. Exclude withdrawn or rejected repairs, mere suspicions for automated review, and optional ideas not proposed for implementation. For /task accept, report only the repairs the user is accepting, preserving settled details and applying the note when it clarifies a proposal. Do not invent repairs from a command note alone. If there are multiple materially different proposals and the choice is unclear, ask for clarification. Do not use pendingProposal for Intake. Reserve openQuestions for decisions needed from the user before the handoff, not uncertainties for automated review. These rules override the generic command rules for Review Intake.`;
+For Review Intake also return intakeChanges (array of nonempty standalone strings). Scope is selected explicitly by the user; do not assess or infer the review scope. intakeChanges lists concrete code repairs currently proposed by either participant, including proposals already agreed in discussion. Exclude withdrawn or rejected repairs, mere suspicions for automated review, and optional ideas not proposed for implementation. For /task accept, report only the repairs the user is accepting, preserving settled details and applying the note when it clarifies a proposal. Do not invent repairs from a command note alone. If there are multiple materially different proposals and the choice is unclear, ask for clarification. Do not use pendingProposal for Intake. Reserve openQuestions for decisions needed from the user before the handoff, not uncertainties for automated review. These rules override the generic command rules for Review Intake.`;
 
 const MANUAL_REVIEW_FEEDBACK_RULE = `
 
@@ -3033,7 +3045,7 @@ function phaseHint(state: TaskState): string {
   if (state.phase === "review-intake")
     return state.reviewSource
       ? "Proposed repairs? Use /task accept. No proposed repairs? Use /task next for automated review."
-      : "Select a source: /task review-scope --worktree or /task review-scope --base REF.";
+      : "Say what to review: uncommitted changes, changes relative to a Git ref, or current files.";
   if (state.phase === "implement") return "Ready for review? Use /task next.";
   if (state.phase === "review")
     return state.reviewPaused
@@ -3316,7 +3328,7 @@ function phaseKickoff(state: TaskState, phase: Phase, step: number): string {
     return `This is the preparation session for step ${step}${total ? ` of ${total}` : ""}. Planned work: ${summary}. Begin by briefly explaining this scope and making clear that this is the final discussion before coding. Read ${roadmapPath(state)}; read ${stepPath(state, step)} if it already exists.${previousResultInstruction} Discuss remaining implementation details and checks, and keep the agreed current-step design in ${stepPath(state, step)}. Do not edit project code yet. /task next checks for unresolved questions or proposals, finalizes ${stepPath(state, step)}, captures the implementation baseline, and starts coding.`;
   }
   if (phase === "manual-review")
-    return `The automated review found no remaining issues. This is the manual review phase for step ${step}. Read ${stepResultPath(state, step)} if relevant and available. Inspect implementation-${step}.diff and the changed project files. Do not edit project code. Use task_write_artifact for any agreed task-artifact updates. Use /task next when the discussion is settled; use /task accept to approve a proposed solution. Findings return to implementation; an empty review proceeds to commit.`;
+    return `The automated review found no remaining issues. This is the manual review phase for step ${step}. Read ${stepResultPath(state, step)} if relevant and available. ${manualReviewInput(state, step)} Do not edit project code. Use task_write_artifact for any agreed task-artifact updates. Use /task next when the discussion is settled; use /task accept to approve a proposed solution. Findings return to implementation; an empty review proceeds to commit.`;
   if (phase === "commit")
     return `Review has been accepted. This is the separate commit phase for step ${step}. Check the commit result shown in this session; if generation failed, use /task next to retry. Commit the reviewed files if a manual commit is pending, then use /task next to continue. If Git is unavailable, /task next retries detection and /task accept skips the commit and continues.`;
   return `Review step ${step}. ${reviewRoundScope(state, step)} Inspect relevant project code. Save the review at ${reviewPath(state, step)} using task_write_artifact with artifact "review", step ${step}, and operation "create" (or "replace" if revising an existing report). Do not edit project code or advance the workflow. Discuss findings with me and update their statuses only after we agree.`;
@@ -3354,7 +3366,7 @@ function resumeKickoff(state: TaskState): string {
   if (state.phase === "prepare")
     return `Resume final preparation for step ${state.currentStep}. Continue discussing the roadmap summary and agreed implementation/checks; read only relevant earlier step-result artifacts: ${previousStepResultPaths(state, state.currentStep).join(", ") || "none exist"}; update ${stepPath(state, state.currentStep)}. Do not edit project code until /task next finalizes the design and captures the baseline.`;
   if (state.phase === "manual-review")
-    return `Resume manual review for step ${state.currentStep}. Read ${stepResultPath(state, state.currentStep)} if relevant and available. Inspect the implementation diff and changed project files. Do not edit project code. Use task_write_artifact for any agreed task-artifact updates. Use /task next when discussion is settled; use /task accept to approve a proposal. Findings return to implementation; an empty review proceeds to commit.`;
+    return `Resume manual review for step ${state.currentStep}. Read ${stepResultPath(state, state.currentStep)} if relevant and available. ${manualReviewInput(state, state.currentStep)} Do not edit project code. Use task_write_artifact for any agreed task-artifact updates. Use /task next when discussion is settled; use /task accept to approve a proposal. Findings return to implementation; an empty review proceeds to commit.`;
   if (state.phase === "commit")
     return state.commitReady
       ? `Resume the separate commit phase for step ${state.currentStep}. Revisit the saved commit result, do not change project code, state, or implementation diffs, and wait for /task next before continuing. Task-artifact edits remain available through task_write_artifact.`
@@ -3660,12 +3672,36 @@ async function beginImplementation(
   return switched;
 }
 
-function originalReviewPath(state: TaskState): string {
-  return join(taskDir(state), "review-original.diff");
+type ReviewScopeSelection =
+  | { source: "worktree" }
+  | { source: "base"; ref: string }
+  | { source: "files"; paths: string[] };
+
+function fileScopeBaselineDir(
+  state: TaskState,
+  source: FileReviewSource,
+): string {
+  if (!/^implementation-[a-z0-9]{6}$/i.test(source.snapshot))
+    throw new Error("Invalid Review Intake snapshot name.");
+  return join(runtimeDir(state), "baselines", source.snapshot);
 }
 
-function reviewSourceDescription(state: TaskState): string {
-  const source = state.reviewSource!;
+function fileScopePreview(baseline: Baseline): string {
+  return (
+    "# Current files in scope\n\n" +
+    [...baseline.paths.keys()]
+      .map((file) => "- " + JSON.stringify(file))
+      .join("\n") +
+    "\n"
+  );
+}
+
+function reviewSourceDescription(source: ReviewSource): string {
+  if ("filePaths" in source)
+    return (
+      "Current files under " +
+      source.filePaths.map((path) => JSON.stringify(path)).join(", ")
+    );
   return source.baseRef === undefined
     ? "Working tree relative to " + source.head
     : "Branch commits from " +
@@ -3676,63 +3712,129 @@ function reviewSourceDescription(state: TaskState): string {
         source.head;
 }
 
-function inspectReviewScope(state: TaskState, baseRef?: string) {
-  const source = resolveReviewSource(state, effectiveConfig(state), baseRef);
-  const original = intakeDiff(state, source, "original");
-  if (!original.files.length)
-    throw new Error(
-      "No changes match this review scope and the configured file filters.",
-    );
-  return { source, original };
+async function saveReviewScope(
+  state: TaskState,
+  selection: ReviewScopeSelection,
+) {
+  validateTaskContextDirectory(state.projectRoot, state.id, taskDir(state));
+  const config = effectiveConfig(state);
+  const previous = state.reviewSource;
+  let newBaseline: Baseline | undefined;
+  let saved = false;
+  try {
+    let source: ReviewSource;
+    let files: string[];
+    let preview: string;
+    let sameSource: boolean;
+    if (selection.source === "files") {
+      const filePaths = resolveReviewFilePaths(state, selection.paths);
+      newBaseline = await captureBaseline(
+        state,
+        false,
+        config,
+        undefined,
+        true,
+        filePaths,
+      );
+      source = {
+        filePaths,
+        include: config.include,
+        exclude: config.exclude,
+        snapshot: basename(newBaseline.directory),
+      };
+      files = [...newBaseline.paths.keys()];
+      preview = fileScopePreview(newBaseline);
+      sameSource = false;
+      if (previous && "filePaths" in previous) {
+        const previousDir = fileScopeBaselineDir(state, previous);
+        sameSource =
+          JSON.stringify({ ...previous, snapshot: source.snapshot }) ===
+            JSON.stringify(source) &&
+          existsSync(join(previousDir, "manifest.json")) &&
+          (await reviewFileScopeIsCurrent(
+            state,
+            loadBaseline(previousDir),
+            previous,
+          ));
+      }
+      if (!(await reviewFileScopeIsCurrent(state, newBaseline, source)))
+        throw new Error(
+          "Files changed while capturing the scope. Select the scope again.",
+        );
+    } else {
+      source = resolveReviewSource(
+        state,
+        config,
+        selection.source === "base" ? selection.ref : undefined,
+      );
+      const original = intakeDiff(state, source, "original");
+      files = original.files;
+      preview = original.diff + "\n";
+      sameSource = JSON.stringify(previous) === JSON.stringify(source);
+    }
+    if (!files.length)
+      throw new Error(
+        "No files or changes match this review scope and the configured file filters.",
+      );
+    const previousPath = previous && reviewScopePreviewPath(state);
+    const path = reviewScopePreviewPath({ ...state, reviewSource: source });
+    const info = lstatSync(path, { throwIfNoEntry: false });
+    if (info && !info.isFile())
+      throw new Error("Not a regular review preview: " + path);
+    const changed =
+      !!previous &&
+      (!sameSource || !info || readFileSync(path, "utf8") !== preview);
+    writeFileSync(path, preview, "utf8");
+    state.reviewSource = source;
+    saveState(state);
+    saved = true;
+    if (previousPath && previousPath !== path)
+      rmSync(previousPath, { force: true });
+    if (previous && "filePaths" in previous)
+      rmSync(fileScopeBaselineDir(state, previous), {
+        recursive: true,
+        force: true,
+      });
+    return { changed, files };
+  } finally {
+    if (!saved && newBaseline)
+      rmSync(newBaseline.directory, { recursive: true, force: true });
+  }
 }
 
-function saveReviewScope(
-  state: TaskState,
-  scope: ReturnType<typeof inspectReviewScope>,
-) {
-  const path = originalReviewPath(state);
-  const previous = lstatSync(path, { throwIfNoEntry: false });
-  if (previous && !previous.isFile())
-    throw new Error("Not a regular review diff: " + path);
-  const diff = scope.original.diff + "\n";
-  const changed = Boolean(
-    state.reviewSource &&
-    (JSON.stringify(state.reviewSource) !== JSON.stringify(scope.source) ||
-      !previous ||
-      readFileSync(path, "utf8") !== diff),
-  );
-  writeFileSync(path, diff, "utf8");
-  state.reviewSource = scope.source;
-  saveState(state);
-  return changed;
+function describeReviewScope(state: TaskState, files: string[]): string {
+  const source = state.reviewSource!;
+  const excluded = "filePaths" in source ? [] : source.excludedLocalPaths;
+  return [
+    reviewSourceDescription(source) + ".",
+    "Review preview: " + reviewScopePreviewPath(state),
+    "Reviewed paths: " +
+      files
+        .slice(0, 12)
+        .map((file) => JSON.stringify(file))
+        .join(", ") +
+      (files.length > 12 ? " (and " + (files.length - 12) + " more)" : ""),
+    ...(excluded.length
+      ? [
+          "Excluded " +
+            excluded.length +
+            " unrelated local path(s); do not edit them during the review task.",
+        ]
+      : []),
+  ].join("\n");
 }
 
-function notifyReviewScope(
-  ctx: ExtensionContext,
+function intakeBaselineSettings(
   state: TaskState,
-  files: string[],
-) {
-  const excluded = state.reviewSource!.excludedLocalPaths;
-  ctx.ui.notify(
-    [
-      reviewSourceDescription(state) + ".",
-      "Original diff: " + originalReviewPath(state),
-      "Reviewed paths: " +
-        files
-          .slice(0, 12)
-          .map((file) => JSON.stringify(file))
-          .join(", ") +
-        (files.length > 12 ? " (and " + (files.length - 12) + " more)" : ""),
-      ...(excluded.length
-        ? [
-            "Excluded " +
-              excluded.length +
-              " unrelated local path(s); do not edit them during the review task.",
-          ]
-        : []),
-    ].join("\n"),
-    "info",
-  );
+  baseline: Baseline,
+): Partial<TaskState> {
+  const gitRepository = hasGitRepository(state.projectRoot);
+  return {
+    pendingBaselineDir: baseline.directory,
+    pendingGitRepository: gitRepository,
+    pendingAutoCommitEligible:
+      gitRepository && changedPaths(state).length === 0,
+  };
 }
 
 async function leaveReviewIntake(
@@ -3751,41 +3853,66 @@ async function leaveReviewIntake(
       "No proposed repairs to accept. Use /task next for automated review.",
     );
   const source = state.reviewSource!;
-  const config = effectiveConfig(state);
-  const original = intakeDiff(state, source, "original");
-  if (
-    !original.files.length ||
-    readFileSync(originalReviewPath(state), "utf8") !== original.diff + "\n" ||
-    (source.baseRef !== undefined &&
-      intakeDiff(state, source, "worktree").files.length)
-  )
+  const fileScope = "filePaths" in source;
+  const path = reviewScopePreviewPath(state);
+  const preview = existsSync(path) ? readFileSync(path, "utf8") : undefined;
+  let baseline: Baseline | undefined;
+  let current: boolean;
+  if (fileScope) {
+    const directory = fileScopeBaselineDir(state, source);
+    if (existsSync(join(directory, "manifest.json")))
+      baseline = loadBaseline(directory);
+    current =
+      !!baseline &&
+      preview === fileScopePreview(baseline) &&
+      (await reviewFileScopeIsCurrent(state, baseline, source));
+  } else {
+    const original = intakeDiff(state, source, "original");
+    current =
+      !!original.files.length &&
+      preview === original.diff + "\n" &&
+      (source.baseRef === undefined ||
+        !intakeDiff(state, source, "worktree").files.length);
+  }
+  if (!current)
     throw new Error(
-      "Changes have diverged from the Intake preview. Check the worktree and refresh with /task review-scope before continuing.",
+      "Changes have diverged from the Intake preview. Ask to refresh the scope in the conversation before continuing.",
     );
-  const baseline = await captureBaseline(state, true, config, undefined, false);
+  const stepBaseline =
+    baseline ??
+    (await captureBaseline(
+      state,
+      true,
+      effectiveConfig(state),
+      undefined,
+      false,
+    ));
+  const excluded = fileScope ? [] : source.excludedLocalPaths;
   let switched = false;
   try {
     writeArtifact(
       state,
       "roadmap",
-      "# Roadmap\n\n1. **Review existing changes** — Review the selected Git scope and address agreed findings.",
+      "# Roadmap\n\n1. **Review code** — Review the selected scope and address agreed findings.",
     );
     writeArtifact(
       state,
       "step",
-      "# Review existing changes\n\nScope: " +
-        reviewSourceDescription(state) +
-        ".\n\nReview the original changes and verify any repairs with focused checks. Change only code needed to address findings. Keep unrelated local edits out of scope.\n" +
-        (source.excludedLocalPaths.length
+      "# Review code\n\nScope: " +
+        reviewSourceDescription(source) +
+        ".\n\n" +
+        (fileScope
+          ? "Review the current contents of the files listed in " + path + ".\n"
+          : "Review the original changes.\n") +
+        "Verify any repairs with focused checks. Change only code needed to address findings. Keep unrelated local edits out of scope.\n" +
+        (excluded.length
           ? "\nExcluded local paths (do not edit):\n" +
-            source.excludedLocalPaths
-              .map((path) => "- " + JSON.stringify(path))
-              .join("\n") +
+            excluded.map((path) => "- " + JSON.stringify(path)).join("\n") +
             "\n"
           : ""),
     );
     if (command === "next") {
-      switched = await beginReview(ctx, state, baseline);
+      switched = await beginReview(ctx, state, stepBaseline);
     } else {
       switched = await switchPhase(
         ctx,
@@ -3801,16 +3928,13 @@ async function leaveReviewIntake(
         },
         undefined,
         undefined,
-        {
-          pendingBaselineDir: baseline.directory,
-          pendingGitRepository: true,
-          pendingAutoCommitEligible: changedPaths(state).length === 0,
-        },
+        intakeBaselineSettings(state, stepBaseline),
       );
     }
     return switched;
   } finally {
-    if (!switched) rmSync(baseline.directory, { recursive: true, force: true });
+    if (!switched && !fileScope)
+      rmSync(stepBaseline.directory, { recursive: true, force: true });
   }
 }
 
@@ -3825,10 +3949,31 @@ async function collectStepReview(
     return {
       changes: await implementationDiff(state, baseline, config, onProgress),
     };
+  if ("filePaths" in source) {
+    if (
+      readFileSync(reviewScopePreviewPath(state), "utf8") !==
+      fileScopePreview(baseline)
+    )
+      throw new Error(
+        "The saved current-file scope no longer matches the Intake snapshot.",
+      );
+    return {
+      changes: await implementationDiff(
+        state,
+        baseline,
+        { ...config, include: source.include, exclude: source.exclude },
+        onProgress,
+        source.filePaths,
+      ),
+    };
+  }
   const worktree = intakeDiff(state, source, "worktree");
   if (source.baseRef === undefined) return { changes: worktree };
   const original = intakeDiff(state, source, "original");
-  if (readFileSync(originalReviewPath(state), "utf8") !== original.diff + "\n")
+  if (
+    readFileSync(reviewScopePreviewPath(state), "utf8") !==
+    original.diff + "\n"
+  )
     throw new Error(
       "The approved branch review scope no longer matches the saved preview.",
     );
@@ -3903,11 +4048,7 @@ async function beginReview(
       writeFileSync(join(snapshot, "commit.diff"), branchRepairs.diff, "utf8");
     const commitFiles = branchRepairs?.files ?? changes.files;
     const updates: Partial<TaskState> = {
-      ...(intakeBaseline && {
-        pendingBaselineDir: intakeBaseline.directory,
-        pendingGitRepository: true,
-        pendingAutoCommitEligible: changedPaths(state).length === 0,
-      }),
+      ...(intakeBaseline && intakeBaselineSettings(state, intakeBaseline)),
       reviewRound: (state.reviewRound ?? -1) + 1,
       reviewDiscussionPaused: undefined,
       reviewApprovals: undefined,
@@ -4335,9 +4476,10 @@ async function completeReviewedStep(
   )
     return beginCommitPhase(appVersion, ctx, state, step, checkpointExit);
 
-  const diffPath = join(taskDir(state), `implementation-${step}.diff`);
   const files =
-    state.reviewSource?.baseRef === undefined && state.pendingFiles?.length
+    state.reviewSource?.baseRef === undefined &&
+    state.pendingFiles?.length &&
+    !(state.reviewSource && "filePaths" in state.reviewSource)
       ? `\n\nFiles to review (relative to the project root):\n\n${[
           ...state.pendingFiles,
         ]
@@ -4350,7 +4492,7 @@ async function completeReviewedStep(
     state,
     "manual-review",
     step,
-    `Automated review found no remaining issues. This is the manual review phase for step ${step}. Inspect ${diffPath} and the changed project files.${files}\n\nUse /task next when the discussion is settled; use /task accept to approve a proposed solution. Findings return to implementation; an empty review proceeds to commit.`,
+    `Automated review found no remaining issues. This is the manual review phase for step ${step}. ${manualReviewInput(state, step)}${files}\n\nUse /task next when the discussion is settled; use /task accept to approve a proposed solution. Findings return to implementation; an empty review proceeds to commit.`,
     async (fresh) => setPhaseWidget(appVersion, fresh, state, true),
     checkpointExit,
   );
@@ -5074,7 +5216,8 @@ async function finishCommitPhase(
   delete state.reviewApprovals;
   delete state.reviewNeedsFull;
   if (!more) {
-    if (state.reviewSource) rmSync(originalReviewPath(state), { force: true });
+    if (state.reviewSource)
+      rmSync(reviewScopePreviewPath(state), { force: true });
     rmSync(join(runtimeDir(state), "baselines"), {
       recursive: true,
       force: true,
@@ -6190,6 +6333,84 @@ export default function taskExtension(
     });
   }
   pi.registerTool({
+    name: REVIEW_SCOPE_TOOL,
+    label: "Select Review Source",
+    description:
+      "Save the scope requested by the user in Review Intake. Refresh reuses the saved selection. Do not call before the user has specified what to review.",
+    defaultActive: false,
+    executionMode: "sequential",
+    parameters: Type.Object({
+      source: Type.Union([
+        Type.Literal("worktree"),
+        Type.Literal("base"),
+        Type.Literal("files"),
+        Type.Literal("refresh"),
+      ]),
+      ref: Type.Optional(
+        Type.String({
+          description: "Git base ref; required with source: base.",
+        }),
+      ),
+      paths: Type.Optional(
+        Type.Array(Type.String({ minLength: 1 }), {
+          minItems: 1,
+          description:
+            "Literal project-relative file or directory paths; required with source: files. Directories are recursive.",
+        }),
+      ),
+    }),
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      const state = requireTask(ctx);
+      if (state.phase !== "review-intake" || !sessionMatches(ctx, state))
+        throw new Error(
+          "The review source can only be selected in the active Review Intake session.",
+        );
+      if (
+        (params.source === "base") !== (params.ref !== undefined) ||
+        (params.source === "files") !== (params.paths !== undefined)
+      )
+        throw new Error(
+          "Use ref only with base and paths only with files; both are required for their respective sources.",
+        );
+      let selection: ReviewScopeSelection;
+      if (params.source === "refresh") {
+        const saved = state.reviewSource;
+        if (!saved) throw new Error("There is no selected source to refresh.");
+        selection =
+          "filePaths" in saved
+            ? { source: "files", paths: saved.filePaths }
+            : saved.baseRef === undefined
+              ? { source: "worktree" }
+              : { source: "base", ref: saved.baseRef };
+      } else if (params.source === "files") {
+        selection = { source: "files", paths: params.paths! };
+      } else if (params.source === "base") {
+        if (!params.ref!.trim())
+          throw new Error("Specify a non-empty Git base ref.");
+        selection = { source: "base", ref: params.ref!.trim() };
+      } else {
+        selection = { source: "worktree" };
+      }
+      const { changed, files } = await saveReviewScope(state, selection);
+      const reset =
+        "The review scope or preview changed. Prior repair proposals are not carried forward; restate any proposals that still apply.";
+      if (changed)
+        pi.sendMessage({
+          customType: REVIEW_SCOPE_RESET_TYPE,
+          content: reset,
+          display: true,
+        });
+      const summary = describeReviewScope(state, files);
+      setPhaseWidget(appVersion, ctx, state, true);
+      return {
+        content: [
+          { type: "text", text: changed ? summary + "\n" + reset : summary },
+        ],
+        details: {},
+      };
+    },
+  });
+  pi.registerTool({
     name: ARTIFACT_TOOL,
     label: "Edit Task Artifact",
     description:
@@ -6282,7 +6503,9 @@ export default function taskExtension(
       );
       const reminder =
         params.artifact === "review"
-          ? " In your response to the user, include each finding's exact fenced diff excerpt beside its explanation; do not only report that the review was saved."
+          ? state.reviewSource && "filePaths" in state.reviewSource
+            ? " In your response to the user, include exact source or repair-diff excerpts beside each finding; do not only report that the review was saved."
+            : " In your response to the user, include each finding's exact fenced diff excerpt beside its explanation; do not only report that the review was saved."
           : "";
       return {
         content: [
@@ -6495,7 +6718,6 @@ export default function taskExtension(
         "list all",
         "new",
         "review",
-        "review-scope",
         "delete",
         "status",
         "resume",
@@ -6594,7 +6816,6 @@ export default function taskExtension(
                   "browse",
                   "new",
                   "review",
-                  "review-scope",
                   "delete",
                   "status",
                   "config",
@@ -7445,26 +7666,6 @@ export default function taskExtension(
           return;
         }
         const state = acceptState ?? requireTask(ctx);
-        if (command === "review-scope") {
-          if (state.phase !== "review-intake" || !sessionMatches(ctx, state))
-            throw new Error(
-              "/task review-scope is only available in the active Review Intake session.",
-            );
-          const scope = inspectReviewScope(
-            state,
-            parseReviewScope(args).baseRef,
-          );
-          if (saveReviewScope(state, scope))
-            pi.sendMessage({
-              customType: REVIEW_SCOPE_RESET_TYPE,
-              content:
-                "The review scope or diff changed. Prior repair proposals are not carried forward; restate any proposals that still apply.",
-              display: true,
-            });
-          notifyReviewScope(ctx, state, scope.original.files);
-          setPhaseWidget(appVersion, ctx, state, true);
-          return;
-        }
         if (command === "next" || command === "accept") {
           transitionCommand = command;
           ctx.ui.setStatus(
@@ -7526,7 +7727,7 @@ export default function taskExtension(
           }
           if (state.phase === "review-intake" && !state.reviewSource)
             throw new Error(
-              "Select the review scope first: /task review-scope --worktree or /task review-scope --base REF.",
+              "Select the review scope first: say what you want to review in the conversation.",
             );
           const researchContext =
             state.phase === "research" ? readResearchContext(state) : undefined;

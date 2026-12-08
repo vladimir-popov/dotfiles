@@ -1,13 +1,5 @@
 type Argument = { value: string; quoted: boolean };
 
-/** Parse the explicit source selection for a review task. */
-export function parseReviewScope(args: string[]): { baseRef?: string } {
-  if (args.length === 1 && args[0] === "--worktree") return {};
-  if (args.length === 2 && args[0] === "--base" && args[1].trim())
-    return { baseRef: args[1] };
-  throw new Error("Specify --worktree or --base REF.");
-}
-
 /** Parse task command arguments, retaining whether each value was quoted. */
 export function parseArguments(input: string): Argument[] {
   const args: Argument[] = [];

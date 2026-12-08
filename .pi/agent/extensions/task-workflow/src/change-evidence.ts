@@ -13,17 +13,30 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
 import picomatch from "picomatch";
 import { MANUAL_REVIEW_HISTORY_DIR } from "./manual-review-history.ts";
-import type { DiffRevision, ReviewSource, TaskState } from "./phase-model.ts";
+import type {
+  DiffRevision,
+  FileReviewSource,
+  GitReviewSource,
+  TaskState,
+} from "./phase-model.ts";
 import {
   DEFAULT_SNAPSHOT_MAX_FILES,
   DEFAULT_SNAPSHOT_MAX_MIB,
   type Config,
 } from "./task-config.ts";
 import { git, diffNoIndex } from "./task-git.ts";
-import { runtimeDir, taskDir } from "./task-state.ts";
+import { pathWithin, runtimeDir, taskDir } from "./task-state.ts";
 
 function exclusions(state: TaskState): string[] {
   const paths = [taskDir(state), runtimeDir(state), state.contextPath];
@@ -46,23 +59,87 @@ export type Baseline = {
   gitRepository: boolean;
 };
 
+function fileScopeEntry(state: TaskState, file: string) {
+  const path = join(state.projectRoot, file);
+  if (
+    !pathWithin(state.projectRoot, path) ||
+    relative(state.projectRoot, path).split(sep).includes(".git") ||
+    [
+      taskDir(state),
+      runtimeDir(state),
+      join(state.projectRoot, ".agents", "task-workflow"),
+    ].some((directory) => pathWithin(directory, path))
+  )
+    return undefined;
+  let parent = state.projectRoot;
+  for (const part of relative(parent, path).split(sep).slice(0, -1)) {
+    parent = join(parent, part);
+    if (!worktreeEntry(parent)?.isDirectory()) return undefined;
+  }
+  const entry = worktreeEntry(path);
+  return entry?.isDirectory() || entry?.isFile() ? entry : undefined;
+}
+
+/** Resolve literal project-relative files or directories without following symlinks. */
+export function resolveReviewFilePaths(
+  state: TaskState,
+  paths: string[],
+): string[] {
+  if (!paths.length) throw new Error("Specify files or directories to review.");
+  return [
+    ...new Set(
+      paths.map((input) => {
+        const file = input.replace(/^@/, "");
+        if (
+          !file.trim() ||
+          isAbsolute(file) ||
+          file.includes("\0") ||
+          file.split(sep).includes("..")
+        )
+          throw new Error(
+            "Use a project-relative file or directory: " +
+              JSON.stringify(input),
+          );
+        const normalized =
+          relative(state.projectRoot, resolve(state.projectRoot, file)) || ".";
+        if (!fileScopeEntry(state, normalized))
+          throw new Error(
+            "Not a reviewable file or directory: " + JSON.stringify(input),
+          );
+        return normalized;
+      }),
+    ),
+  ].sort();
+}
+
 async function projectFiles(
   state: TaskState,
   onProgress?: (message: string) => void,
-  maxFiles?: number,
+  filePaths?: readonly string[],
 ): Promise<Set<string>> {
   const files = new Set<string>();
   const excludedDirectories = new Set([
     resolve(taskDir(state)),
     resolve(runtimeDir(state)),
+    ...(filePaths ? [join(state.projectRoot, ".agents", "task-workflow")] : []),
   ]);
-  const stack = [state.projectRoot];
+  const stack: string[] = [];
+  for (const file of filePaths ?? ["."]) {
+    const entry = filePaths ? fileScopeEntry(state, file) : undefined;
+    if (entry?.isFile()) files.add(file);
+    if (!filePaths || entry?.isDirectory())
+      stack.push(join(state.projectRoot, file));
+  }
   let inspected = 0;
   while (stack.length) {
     const directory = stack.pop()!;
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
       const path = join(directory, entry.name);
-      if (excludedDirectories.has(resolve(path)) || entry.isSymbolicLink())
+      if (
+        excludedDirectories.has(resolve(path)) ||
+        entry.isSymbolicLink() ||
+        (filePaths && entry.name === ".git")
+      )
         continue;
       if (entry.isDirectory()) {
         const isHistory =
@@ -72,10 +149,6 @@ async function projectFiles(
         if (entry.name !== ".git" && !isHistory) stack.push(path);
       } else if (entry.isFile()) {
         files.add(relative(state.projectRoot, path));
-        if (maxFiles && files.size > maxFiles)
-          throw new Error(
-            `Snapshot limit exceeded: more than ${maxFiles} files. No files were copied. Raise snapshotMaxFiles in task-workflow.json to allow this project.`,
-          );
       }
       if (++inspected % 100 === 0) {
         onProgress?.(`Scanning project files: ${inspected} entries`);
@@ -144,6 +217,7 @@ export async function captureBaseline(
   config: Config,
   onProgress?: (message: string) => void,
   snapshotLocalChanges = true,
+  filePaths?: readonly string[],
 ): Promise<Baseline> {
   const maxFiles = config.snapshotMaxFiles ?? DEFAULT_SNAPSHOT_MAX_FILES;
   const maxMiB = config.snapshotMaxMiB ?? DEFAULT_SNAPSHOT_MAX_MIB;
@@ -155,8 +229,9 @@ export async function captureBaseline(
       ? []
       : gitRepository
         ? changedPaths(state)
-        : [...(await projectFiles(state, onProgress))]
+        : [...(await projectFiles(state, onProgress, filePaths))]
   ).filter(matchesFilters);
+  if (filePaths) files.sort();
   let copyCount = 0;
   let totalBytes = 0;
   for (const [index, file] of files.entries()) {
@@ -191,7 +266,14 @@ export async function captureBaseline(
         continue;
       }
       const snapshot = join(directory, String(index));
+      const scoped = filePaths ? fileScopeEntry(state, file) : undefined;
+      if (filePaths && !scoped?.isFile())
+        throw new Error(
+          "File changed while capturing the review scope: " +
+            JSON.stringify(file),
+        );
       await fsPromises.copyFile(source, snapshot, fsConstants.COPYFILE_FICLONE);
+      if (scoped) await fsPromises.chmod(snapshot, scoped.mode & 0o777);
       paths.set(file, snapshot);
       hashes.set(file, fileHash(directory, String(index)));
       if (index % 100 === 0)
@@ -259,17 +341,46 @@ function resolveGitHead(root: string): string | null {
   }
 }
 
-/** Resolve an Intake selection without changing the index or the working tree. */
+/** Check that selected files still match their Intake snapshot, without invoking Git. */
+export async function reviewFileScopeIsCurrent(
+  state: TaskState,
+  baseline: Baseline,
+  source: FileReviewSource,
+): Promise<boolean> {
+  const matches = createFileFilter(
+    source.include?.length ? source.include : undefined,
+    source.exclude ?? [],
+  );
+  const files = [
+    ...(await projectFiles(state, undefined, source.filePaths)),
+  ].filter(matches);
+  return (
+    files.length === baseline.paths.size &&
+    files.every((file) => {
+      const snapshot = baseline.paths.get(file);
+      const current = fileScopeEntry(state, file);
+      if (!snapshot || !current?.isFile()) return false;
+      const before = statSync(snapshot);
+      return (
+        current.size === before.size &&
+        (current.mode & 0o111) === (before.mode & 0o111) &&
+        fileHash(state.projectRoot, file) === baseline.hashes.get(file)
+      );
+    })
+  );
+}
+
+/** Resolve a Git Intake selection without changing the index or the working tree. */
 export function resolveReviewSource(
   state: TaskState,
   config: Config,
   baseRef?: string,
-): ReviewSource {
+): GitReviewSource {
   const root = state.projectRoot;
   const head = resolveGitHead(root);
   if (!head)
     throw new Error(
-      "Review Intake requires a Git repository with a HEAD commit.",
+      "A Git comparison requires a repository with a HEAD commit. Select current files instead.",
     );
   const filters = { include: config.include, exclude: config.exclude };
   if (baseRef === undefined)
@@ -304,7 +415,7 @@ function pathsOverlap(a: string, b: string): boolean {
 /** Generate one side of an Intake review against pinned Git commits. */
 export function intakeDiff(
   state: TaskState,
-  source: ReviewSource,
+  source: GitReviewSource,
   kind: "original" | "worktree",
 ): ChangeEvidence {
   const root = state.projectRoot;
@@ -394,6 +505,7 @@ export async function implementationDiff(
   baseline: Baseline,
   config: Config,
   onProgress?: (message: string) => void,
+  filePaths?: readonly string[],
 ): Promise<{
   diff: string;
   files: string[];
@@ -409,12 +521,13 @@ export async function implementationDiff(
   const matchesFilters = createFileFilter(includes, excludes);
   const currentFiles = baseline.gitRepository
     ? undefined
-    : await projectFiles(state, onProgress);
+    : await projectFiles(state, onProgress, filePaths);
   const candidates = (
     baseline.gitRepository
       ? changedPaths(state)
       : [...new Set([...baseline.paths.keys(), ...currentFiles!])]
   ).filter(matchesFilters);
+  if (filePaths) candidates.sort();
   for (const [index, file] of candidates.entries()) {
     const current = join(state.projectRoot, file);
     let patch: string;
@@ -424,7 +537,11 @@ export async function implementationDiff(
         const before =
           baseline.hashes.get(file) ??
           fileHash(baseline.directory, basename(snapshot));
-        if (before === fileHash(state.projectRoot, file)) {
+        const sameMode =
+          !filePaths ||
+          (statSync(snapshot).mode & 0o111) ===
+            (statSync(current).mode & 0o111);
+        if (sameMode && before === fileHash(state.projectRoot, file)) {
           if (index % 100 === 0) {
             onProgress?.(
               `Comparing project files: ${index + 1}/${candidates.length}`,

@@ -14,17 +14,33 @@ import { taskDir } from "./task-state.ts";
 export const RESEARCH_CONTEXT_RULE =
   "Keep context.md as a standalone task summary with constraints, accepted decisions, and annotated links to supporting notes. Record durable findings in topical Markdown notes as you discover them, including evidence, rationale, and nonblocking uncertainties. Keep the links current; do not rely on the transition to recover findings from history.";
 
+/** Locate the persisted Intake preview for a Git comparison or a current-file scope. */
+export function reviewScopePreviewPath(state: TaskState): string {
+  return join(
+    taskDir(state),
+    state.reviewSource && "filePaths" in state.reviewSource
+      ? "review-files.md"
+      : "review-original.diff",
+  );
+}
+
 /** Instructions for the read-only entry to a review task. */
 export function reviewIntakeInstructions(state: TaskState): string {
   const scope = state.reviewSource
-    ? "Inspect the selected source in " +
-      join(taskDir(state), "review-original.diff") +
-      "."
-    : "Ask the user to choose the worktree or a branch base using /task review-scope --worktree or /task review-scope --base REF.";
+    ? "Inspect the selected scope in " + reviewScopePreviewPath(state) + "."
+    : "Ask what the user wants to review if they have not specified it: uncommitted changes, changes relative to a Git ref, or current files or directories (no Git repository required). Do not guess the source.";
   return (
     scope +
-    " Discuss any initial code concerns and separate concrete proposed repairs from questions for automated review. Do not edit code, commit, or write a review report. Use /task accept for proposed repairs or /task next if no repairs are proposed."
+    " Use task_select_review_source when the user names or asks to refresh the scope. After saving, tell the user what is included and where the preview is. For current files, read the listed project files directly; do not follow symlinks. Discuss any initial code concerns and separate concrete proposed repairs from questions for automated review. Do not edit code, commit, or write a review report. Use /task accept for proposed repairs or /task next if no repairs are proposed."
   );
+}
+
+/** Point Manual Review to the selected files or the ordinary step diff. */
+export function manualReviewInput(state: TaskState, step: number): string {
+  const diff = join(taskDir(state), `implementation-${step}.diff`);
+  if (state.reviewSource && "filePaths" in state.reviewSource)
+    return `Inspect the current files listed in ${reviewScopePreviewPath(state)} and any repairs in ${diff}.`;
+  return `Inspect ${diff} and the changed project files.`;
 }
 
 /** Describe the review inputs and scope for the saved round, including resumed turns. */
@@ -47,6 +63,8 @@ export function reviewRoundScope(state: TaskState, step: number): string {
       state.reviewSource?.baseRef !== undefined
         ? " If the diff contains separate original and repair sections, evaluate the resulting code after the repairs, not the original version in isolation."
         : "";
+    if (state.reviewSource && "filePaths" in state.reviewSource)
+      return `Read the approved design and acceptance checks in ${design}. Independently review the current project files listed in ${reviewScopePreviewPath(state)} and any files added by repairs in ${full}. This is a source review, even if the repair diff is empty. Do not follow symlinks. Use exact source excerpts with file and line references for findings outside the repair diff.${carry}`;
     return `Read the approved design and acceptance checks in ${design} and independently review the full step diff in ${full}.${branch}${carry}`;
   }
   return `This is a focused follow-up, not a fresh audit. Read the preceding report in ${previous}, the changes since that round in ${delta}, and the approved design and acceptance checks in ${design}. Verify open findings and the agreed checks, including adjacent scenarios that exercise the same rule, and check for regressions caused by the delta. Carry forward unresolved findings; explain the disposition of each earlier open finding. You may consult the full step diff in ${full} for context or evidence. Add a new unrelated finding only if it is substantial, concrete, and reproducible.`;
@@ -95,7 +113,7 @@ Start with # Review: step ${state.currentStep}, then include ## Summary and ## F
   "manual-review": {
     defaultSkill: "task-manual-review",
     prompt: ({ state }) =>
-      `This is the manual review phase for step ${state.currentStep}. Read ${stepResultPath(state, state.currentStep)} if relevant and available. The automated review found no remaining issues. Direct the user to inspect ${join(taskDir(state), `implementation-${state.currentStep}.diff`)} and the changed project files. Do not conduct another automated review, edit code, or commit. Use task_write_artifact for any agreed task-artifact updates. Manual-review findings route to implementation; an empty review proceeds to commit.`,
+      `This is the manual review phase for step ${state.currentStep}. Read ${stepResultPath(state, state.currentStep)} if relevant and available. The automated review found no remaining issues. ${manualReviewInput(state, state.currentStep)} Do not conduct another automated review, edit code, or commit. Use task_write_artifact for any agreed task-artifact updates. Manual-review findings route to implementation; an empty review proceeds to commit.`,
   },
   commit: {
     defaultSkill: "commit-message",
