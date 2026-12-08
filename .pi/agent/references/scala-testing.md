@@ -2,8 +2,9 @@
 
 ## Unit tests
 
-Use ScalaTest with `FreeSpec`. Do not use Cats Effect `IO` in unit tests. For code polymorphic in
-`F[_]`, choose the simplest type that meets the code's requirements:
+Use ScalaTest with `FreeSpec`. Write tests in BDD style and give unit test suites the `Spec`
+suffix. Do not use Cats Effect `IO` in unit tests. For code polymorphic in `F[_]`, choose the
+simplest type that meets the code's requirements:
 
 - `Id` for pure computations that do not need an error channel.
 - `Either` for computations with typed errors.
@@ -21,9 +22,20 @@ really requires `IO`, cover it with an integration test instead.
 
 ## Integration tests
 
-Use Weaver Test for integration tests that run on `IO`. Keep them in a separate build module:
-use a service-specific module such as `<service_name>_it` or a shared integration-test module
-such as `call-quality-it` when the scenarios belong together.
+Keep integration tests in separate build modules: a service-specific module such as
+`<service_name>_it`, or a shared module such as `call-quality-it` for related cross-service
+scenarios.
+
+### Service-local integration tests
+
+Use Weaver Test with Cats Effect `IO`. Verify how a single service works with an external
+system, typically a database. Do not write Kafka integration tests unless explicitly requested.
+
+### Cross-service integration tests
+
+Exercise real usage scenarios that span multiple services. Use real input data and verify the
+observable output. Do not use these tests to cover edge cases; cover those at the
+unit or service-local level instead.
 
 ### External systems
 
