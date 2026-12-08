@@ -33,6 +33,42 @@ it("accepts a body without a separator and retains its paragraphs", () => {
   });
 });
 
+it("wraps later body lines even when indentation or a list prefix fills the line", () => {
+  const word = "x".repeat(100);
+  for (const prefix of [
+    " ".repeat(70),
+    `${" ".repeat(68)}- `,
+    " ".repeat(80),
+  ]) {
+    const { body } = parseCommitMessage(
+      `Title\n\nFirst paragraph.\n${prefix}${word}`,
+      state,
+      1,
+    );
+    const [first, ...wrapped] = body.split("\n");
+    assert.equal(first, "First paragraph.");
+    assert.ok(wrapped.length > 1);
+    assert.ok(wrapped.every((line) => line.length <= 70));
+    assert.equal(wrapped.join(""), `${prefix.trim()}${word}`);
+  }
+});
+
+it("keeps the list marker when a long first word wraps", () => {
+  const word = "x".repeat(69);
+  for (const marker of ["- ", "10. "]) {
+    const capacity = 70 - marker.length;
+    const { body } = parseCommitMessage(
+      `Title\n\n${marker}${word} followed by text`,
+      state,
+      1,
+    );
+    assert.equal(
+      body,
+      `${marker}${word.slice(0, capacity)}\n${" ".repeat(marker.length)}${word.slice(capacity)} followed by text`,
+    );
+  }
+});
+
 it("marks the deterministic fallback when the model returns no title", () => {
   assert.deepEqual(parseCommitMessage(" \n\t\n", state, 1), {
     title: "Update example.ts",

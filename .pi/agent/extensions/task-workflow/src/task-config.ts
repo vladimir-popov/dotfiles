@@ -198,9 +198,10 @@ function validateBackgroundModels(value: unknown, path: string): void {
       typeof model.model !== "string" ||
       !model.model.trim() ||
       (model.thinkingLevel !== undefined &&
-        !["off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(
-          String(model.thinkingLevel),
-        ))
+        (typeof model.thinkingLevel !== "string" ||
+          !["off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(
+            model.thinkingLevel,
+          )))
     )
       throw new Error(
         `backgroundModels.${name} requires model and valid thinkingLevel (provider is optional): ${path}`,
@@ -228,12 +229,14 @@ export function createTaskConfig<Color>(
     validateBackgroundModels(values.backgroundModels, path);
     if (
       values.mode !== undefined &&
-      !["manual", "semi-auto"].includes(String(values.mode))
+      values.mode !== "manual" &&
+      values.mode !== "semi-auto"
     )
       throw new Error(`mode must be manual or semi-auto: ${path}`);
     if (
       values.help_language !== undefined &&
-      !["en", "ru"].includes(String(values.help_language))
+      values.help_language !== "en" &&
+      values.help_language !== "ru"
     )
       throw new Error(`help_language must be en or ru: ${path}`);
     if (
@@ -243,7 +246,8 @@ export function createTaskConfig<Color>(
       throw new Error(`autoCommit must be a boolean: ${path}`);
     if (
       values.deleteMode !== undefined &&
-      !["trash", "permanent"].includes(String(values.deleteMode))
+      values.deleteMode !== "trash" &&
+      values.deleteMode !== "permanent"
     )
       throw new Error(`deleteMode must be trash or permanent: ${path}`);
     if (

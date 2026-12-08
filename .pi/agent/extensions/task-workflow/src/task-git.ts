@@ -91,7 +91,10 @@ export function ignoreRuntimeDirectory(
   }
 }
 
-/** Compare two entries (or absence) and normalize output paths to the worktree name. */
+/**
+ * Compare two entries (or absence), naming every patch section after the worktree path.
+ * A file type change can produce separate deletion and addition sections.
+ */
 export function diffNoIndex(
   root: string,
   before: string | null,
@@ -137,10 +140,23 @@ export function diffNoIndex(
     };
     const source = quotePath("a/");
     const target = quotePath("b/");
+    let inHeader = false;
     const normalized = output
-      .replace(/^diff --git .*$/m, `diff --git ${source} ${target}`)
-      .replace(/^--- a\/.*$/m, `--- ${source}`)
-      .replace(/^\+\+\+ b\/.*$/m, `+++ ${target}`);
+      .split("\n")
+      .map((line) => {
+        if (line.startsWith("diff --git ")) {
+          inHeader = true;
+          return `diff --git ${source} ${target}`;
+        }
+        if (line.startsWith("@@ ") || line === "GIT binary patch")
+          inHeader = false;
+        if (inHeader && line.startsWith("--- ") && line !== "--- /dev/null")
+          return `--- ${source}`;
+        if (inHeader && line.startsWith("+++ ") && line !== "+++ /dev/null")
+          return `+++ ${target}`;
+        return line;
+      })
+      .join("\n");
     return `# ${file}\n${normalized}`;
   }
 }

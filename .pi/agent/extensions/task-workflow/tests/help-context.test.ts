@@ -32,11 +32,28 @@ test("selects the prompt answered by the latest assistant and retains the follow
 test("falls back to the most recent user when no assistant association exists", () => {
   const excerpt = buildHelpContext([
     message("user", "old prompt"),
-    message("tool", "tool output"),
+    message("toolResult", "tool output"),
     message("user", "latest prompt"),
   ]);
   assert.match(excerpt, /latest prompt/);
   assert.doesNotMatch(excerpt, /old prompt/);
+});
+
+test("keeps the excerpt bounded when pinned notice labels alone exhaust the budget", () => {
+  const branch: HelpSessionEntry[] = [
+    message("user", "x"),
+    ...Array.from({ length: 1000 }, (_, index) => ({
+      type: "custom_message",
+      content: `warning ${index}: ${"Details ".repeat(10)}end${index}`,
+    })),
+  ];
+  for (const maxChars of [64, 16_000]) {
+    const excerpt = buildHelpContext(branch, maxChars);
+    assert.ok(excerpt.length <= maxChars);
+    assert.match(excerpt, /^user: x\n/);
+    assert.match(excerpt, /workflow notice: /);
+    if (maxChars === 64) assert.match(excerpt, /9$/);
+  }
 });
 
 test("excludes hidden kickoff messages and prioritizes trimming older tool output", () => {
@@ -49,7 +66,13 @@ test("excludes hidden kickoff messages and prioritizes trimming older tool outpu
         content: "hidden kickoff text",
       },
       message("user", "preserve initiating prompt"),
-      message("tool", hugeTool),
+      {
+        type: "message",
+        message: {
+          role: "toolResult",
+          content: [{ type: "text", text: hugeTool }],
+        },
+      },
       message("assistant", "recent assistant response"),
       message("user", "/task next"),
       {
@@ -64,5 +87,7 @@ test("excludes hidden kickoff messages and prioritizes trimming older tool outpu
   assert.match(excerpt, /preserve initiating prompt/);
   assert.match(excerpt, /Transition check warning/);
   assert.doesNotMatch(excerpt, /hidden kickoff text/);
-  assert.doesNotMatch(excerpt, /irrelevant output\nrepeat/);
+  assert.match(excerpt, /toolResult: BEGIN TOOL OUTPUT/);
+  assert.match(excerpt, /assistant: recent assistant response/);
+  assert.doesNotMatch(excerpt, /END TOOL OUTPUT/);
 });

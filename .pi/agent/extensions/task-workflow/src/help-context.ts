@@ -62,7 +62,7 @@ function formatEntry(entry: HelpSessionEntry): FormattedEntry | undefined {
   return {
     role,
     text,
-    tool: role === "tool",
+    tool: role === "toolResult",
     pinned: /warning|error|failed|could not/i.test(text),
   };
 }
@@ -78,7 +78,10 @@ function excerptToolResult(text: string, limit = 3200): string {
   return `${head}\n[…older tool output omitted…]\n${tail}`;
 }
 
-/** Select the initiating user turn through branch end and bound it without dropping key events. */
+/**
+ * Bound the excerpt from the initiating user turn through branch end. Prefer pinned events,
+ * dropping the oldest after the initiating turn if they cannot all fit.
+ */
 export function buildHelpContext(
   branch: HelpSessionEntry[],
   maxChars = 16_000,
@@ -138,15 +141,31 @@ export function buildHelpContext(
   }
 
   if (render().length > maxChars) {
-    const pinned = window.filter((item) => item.pinned);
+    const pinned = window.filter((item) => item.text.trim());
+    // Account for the role, colon and space, separator, and at least one body character.
+    let minimum = pinned.reduce(
+      (size, item) => size + item.role.length + 5,
+      -2,
+    );
+    let keepFrom = 1;
+    while (minimum > maxChars && keepFrom < pinned.length) {
+      minimum -= pinned[keepFrom++].role.length + 5;
+    }
+    pinned.splice(1, keepFrom - 1);
     const budget = Math.max(
       1,
-      Math.floor((maxChars - pinned.length * 24) / pinned.length),
+      1 + Math.floor((maxChars - minimum) / pinned.length),
     );
     for (const item of pinned) {
-      if (item.text.length > budget)
-        item.text = `${item.text.slice(0, Math.floor(budget / 2))}…${item.text.slice(-Math.ceil(budget / 2))}`;
+      if (item.text.length <= budget) continue;
+      const head = Math.floor((budget - 1) / 2);
+      const tail = budget - 1 - head;
+      item.text = `${item.text.slice(0, head)}…${tail ? item.text.slice(-tail) : ""}`;
     }
+    return pinned
+      .map((item) => `${item.role}: ${item.text}`)
+      .join("\n\n")
+      .slice(0, maxChars);
   }
   return render();
 }

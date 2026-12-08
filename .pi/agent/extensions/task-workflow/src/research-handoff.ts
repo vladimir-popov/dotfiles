@@ -1,3 +1,4 @@
+import type { Nodes } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 
 type DiscussionMessage = { role: "user" | "assistant"; body: string };
@@ -37,6 +38,26 @@ function indentColumn(whitespace: string, column = 0): number {
   return column;
 }
 
+function quotedFenceLines(body: string): Map<number, number> {
+  const fences = new Map<number, number>();
+  function visit(node: Nodes, quoted = false) {
+    if (node.type === "code" && quoted && node.position) {
+      const { start, end } = node.position;
+      if (
+        start.offset !== undefined &&
+        /^(?:`{3,}|~{3,})/.test(body.slice(start.offset, start.offset + 3))
+      )
+        fences.set(start.line, end.line);
+    }
+    if ("children" in node) {
+      for (const child of node.children)
+        visit(child, quoted || node.type === "blockquote");
+    }
+  }
+  visit(fromMarkdown(body));
+  return fences;
+}
+
 function scanMarkdown(body: string): DiscussionPassage[] {
   const passages: DiscussionPassage[] = [];
   const listIndents: number[] = [];
@@ -59,7 +80,11 @@ function scanMarkdown(body: string): DiscussionPassage[] {
     code = [];
     fence = undefined;
   };
+  const quotedFences = quotedFenceLines(body);
+  let lineNumber = 0;
+  let quoteEnd = 0;
   for (const [line] of body.matchAll(/[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$/g)) {
+    lineNumber++;
     const [, whitespace, listMarker, padding, content] = line
       .replace(/(?:\r\n|\r|\n)$/, "")
       .match(/^([\t ]*)(?:([-+*]|[0-9]{1,9}[.)])([\t ]+))?([\s\S]*)$/)!;
@@ -67,6 +92,18 @@ function scanMarkdown(body: string): DiscussionPassage[] {
     const marker = content.match(/^(`{3,}|~{3,})([\s\S]*)$/);
     // A nonblank outdent ends an unclosed list fence; parse that same line outside it.
     if (fence && indent < fence.containerIndent && line.trim()) flushFence();
+    if (!fence) {
+      const end = quotedFences.get(lineNumber);
+      if (end !== undefined) {
+        flushProse();
+        quoteEnd = end;
+      }
+      if (lineNumber <= quoteEnd) {
+        code.push(line);
+        if (lineNumber === quoteEnd) flushFence();
+        continue;
+      }
+    }
     if (fence) {
       code.push(line);
       if (

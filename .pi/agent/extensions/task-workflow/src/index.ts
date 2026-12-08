@@ -1,3 +1,4 @@
+import { fromMarkdown } from "mdast-util-from-markdown";
 import picomatch from "picomatch";
 import trash from "trash";
 import {
@@ -1669,7 +1670,42 @@ function stepCount(state: TaskState): number {
 }
 
 function reviewFindingSections(report: string): string[] {
-  return report.split(/(?=^### )/m);
+  const starts = [0];
+  for (const node of fromMarkdown(report).children) {
+    const start = node.position?.start.offset;
+    if (
+      node.type === "heading" &&
+      node.depth === 3 &&
+      start !== undefined &&
+      start > 0 &&
+      node.position?.start.column === 1 &&
+      report.startsWith("### ", start)
+    )
+      starts.push(start);
+  }
+  return starts.map((start, index) => report.slice(start, starts[index + 1]));
+}
+
+function reviewStatusLines(section: string) {
+  return fromMarkdown(section).children.flatMap((node) => {
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (node.type !== "paragraph" || start === undefined || end === undefined)
+      return [];
+    return [
+      ...section.slice(start, end).matchAll(/^Status: [^\r\n]*/gm),
+    ].flatMap((match) => {
+      const from = start + match.index;
+      if (from && !/[\r\n]/.test(section[from - 1])) return [];
+      const to = from + match[0].length;
+      const newline = section.startsWith("\r\n", to)
+        ? 2
+        : /[\r\n]/.test(section[to] ?? "")
+          ? 1
+          : 0;
+      return [{ text: match[0], start: from, end: to + newline }];
+    });
+  });
 }
 
 function reviewFindingTitle(section: string): string {
@@ -1685,8 +1721,10 @@ function isOpenFinding(
   deferred: readonly string[] = [],
 ): boolean {
   const title = reviewFindingTitle(section);
-  const statuses = [...section.matchAll(/^Status: (\w+)[ \t]*\r?$/gm)];
-  const status = statuses.length === 1 ? statuses[0][1] : undefined;
+  const statuses = reviewStatusLines(section).flatMap(
+    ({ text }) => /^Status: (\w+)[ \t]*$/.exec(text)?.[1] ?? [],
+  );
+  const status = statuses.length === 1 ? statuses[0] : undefined;
   return (
     !!title &&
     status !== "resolved" &&
@@ -4770,8 +4808,12 @@ async function chooseReviewCheckpoint(
     const { title } = selection;
     const verified = selection.checkpoint.state;
     const index = titles.indexOf(title);
-    sections[index] = sections[index]
-      .replace(/^Status: [^\r\n]*(?:\r?\n|$)/gm, "")
+    const section = sections[index];
+    sections[index] = reviewStatusLines(section)
+      .reduceRight(
+        (body, { start, end }) => body.slice(0, start) + body.slice(end),
+        section,
+      )
       .replace(
         /^(### [^\r\n]+)(\r?\n|$)/,
         (_heading, line, eol) =>
@@ -6997,6 +7039,7 @@ export default function taskExtension(
           const path = state ? taskConfigPath(state) : projectPath;
           const inherited = {
             ...readConfig(),
+            ...readSelectedProfile(),
             ...(state ? readScopedConfig(projectPath) : {}),
           };
           const values = {

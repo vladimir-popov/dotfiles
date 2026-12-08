@@ -62,6 +62,7 @@ type State = {
   interruptedSession?: string;
   completedSteps?: readonly number[];
   pendingBaselineDir?: string;
+  pendingFiles?: string[];
   pendingHashes?: Record<string, string | null>;
   commitPendingHashes?: Record<string, string | null>;
   commitPendingFiles?: string[];
@@ -2262,6 +2263,33 @@ it("adds review tools independently to the automated and manual phases", async (
   assert.deepEqual(f.prompt().tools, [...defaults, "manual_tool"]);
 });
 
+it("initializes project and task config with the selected profile and parent overrides", async (t) => {
+  const f = fixture(t);
+  writeFileSync(
+    f.configPath,
+    JSON.stringify({
+      "task-workflow": { mode: "manual", autoCommit: true },
+      profile: "work",
+      profiles: { work: { mode: "semi-auto", autoCommit: false } },
+    }),
+  );
+  const projectPath = join(dirname(dirname(f.statePath)), "config.json");
+  await f.run("config init project");
+  const project = JSON.parse(readFileSync(projectPath, "utf8"));
+  assert.equal(project.mode, "semi-auto");
+  assert.equal(project.autoCommit, false);
+
+  // Task initialization should also respect project overrides.
+  writeFileSync(projectPath, JSON.stringify({ mode: "manual" }));
+  await f.open(f.savedPhase("prepare"));
+  await f.run("config init task");
+  const task = JSON.parse(
+    readFileSync(join(dirname(f.statePath), "config.json"), "utf8"),
+  );
+  assert.equal(task.mode, "manual");
+  assert.equal(task.autoCommit, false);
+});
+
 it("uses task-scoped snapshot filters, including null overriding an inherited include", async (t) => {
   const f = fixture(t);
   await f.open(f.savedPhase("prepare"));
@@ -2519,6 +2547,73 @@ it("starts read-only Review Intake, checks the selected scope, and reviews workt
   assert.equal(f.state().phase, "commit", f.notices.join("\n"));
   assert.deepEqual(f.state().commitPendingFiles, ["example.ts", "new.ts"]);
 });
+
+for (const { source, includeChild } of [
+  { source: "worktree", includeChild: false },
+  { source: "worktree", includeChild: true },
+  { source: "base", includeChild: false },
+] as const) {
+  it(`keeps Git Review Intake replacement patches within scope (${source}, include child: ${includeChild})`, async (t) => {
+    const f = fixture(t);
+    const git = initGit(f);
+    if (!includeChild) f.writeGlobalConfig({ include: ["example.ts"] });
+    if (source === "base") git("branch", "base");
+    git("rm", "--", "example.ts");
+    mkdirSync(f.source);
+    const child = "example.ts/child.ts";
+    const payload = "// Unique Intake replacement child";
+    writeFileSync(join(f.cwd, child), `${payload}\n`);
+    git("add", "--", child);
+    if (source === "base") {
+      git("commit", "-qm", "Replace tracked file with directory");
+      assert.equal(git("status", "--porcelain"), "");
+    }
+
+    await f.run("review " + id);
+    const selection = await f.selectReviewSource(
+      source === "base" ? { source, ref: "base" } : { source },
+    );
+    const paths = includeChild ? ["example.ts", child] : ["example.ts"];
+    assert.ok(
+      selection
+        .split("\n")
+        .includes(
+          `Reviewed paths: ${paths.map((file) => JSON.stringify(file)).join(", ")}`,
+        ),
+    );
+
+    await f.run("next");
+    const review = f.state();
+    assert.equal(review.phase, "review", f.notices.join("\n"));
+    if (source === "base") {
+      assert.deepEqual(review.pendingFiles, []);
+      assert.deepEqual(review.pendingHashes, {});
+    } else {
+      assert.deepEqual(review.pendingFiles, paths);
+      assert.deepEqual(Object.keys(review.pendingHashes ?? {}), paths);
+      assert.equal(review.pendingHashes?.["example.ts"], "missing");
+    }
+
+    for (const name of ["review-original.diff", "implementation-1.diff"]) {
+      const diff = readFileSync(join(dirname(f.contextPath), name), "utf8");
+      const headers = diff
+        .split("\n")
+        .filter((line) => line.startsWith("diff --git "));
+      assert.deepEqual(
+        headers,
+        paths.map((file) => `diff --git a/${file} b/${file}`),
+        name,
+      );
+      assert.match(diff, /^deleted file mode 100644$/m, name);
+      assert.match(diff, /^-export const value = 1;$/m, name);
+      assert.equal(
+        diff.split("\n").filter((line) => line === `+${payload}`).length,
+        includeChild ? 1 : 0,
+        name,
+      );
+    }
+  });
+}
 
 it("routes accepted Intake repairs through the normal branch review loop and proposes only a repair commit", async (t) => {
   const f = fixture(t);
@@ -3487,6 +3582,24 @@ for (const destination of ["commit", "manual-review"] as const) {
   });
 }
 
+it("ignores fenced headings and statuses when deferring a Review finding", async (t) => {
+  const f = await checkpointFixture(t);
+  const evidence =
+    "````markdown\nStatus: resolved\n```\n### [P2] Quoted heading\nStatus: open\n````\n";
+  await saveCheckpointReport(
+    f,
+    `### [P3] Optional cleanup\nStatus: open\n\n${evidence}`,
+  );
+  f.checkpointAnswers.push(deferReviewIssue, "#1 [P3] Optional cleanup");
+  await f.run("next");
+  assert.equal(f.state().phase, "commit", f.notices.join("\n"));
+  assert.match(f.checkpointPrompts[0].title, /1 open issue\./);
+  assert.equal(
+    readFileSync(f.report, "utf8"),
+    `### [P3] Optional cleanup\nStatus: deferred\n\n${evidence}`,
+  );
+});
+
 it("keeps the checkpoint action prompt bounded and shows the full open list separately", async (t) => {
   const f = await checkpointFixture(t);
   const titles = Array.from(
@@ -4406,6 +4519,102 @@ it("blocks semi-auto Commit until the user adds every reviewed new path", async 
   assert.equal(git("status", "--porcelain"), "");
 });
 
+it("starts Implementation with a staged file-to-directory replacement at baseline", async (t) => {
+  const f = fixture(t);
+  await f.open(f.savedPhase("prepare"));
+  const git = initGit(f);
+  f.writeGlobalConfig({ autoCommit: false, snapshotMaxFiles: 1 });
+  git("rm", "--", "example.ts");
+  mkdirSync(f.source);
+  const child = "example.ts/child.ts";
+  writeFileSync(join(f.cwd, child), "// Existing staged child\n");
+  git("add", "--", child);
+
+  await f.run("next");
+  assert.equal(f.state().phase, "implement", f.notices.join("\n"));
+  const directory = f.state().pendingBaselineDir!;
+  const manifest = JSON.parse(
+    readFileSync(join(directory, "manifest.json"), "utf8"),
+  );
+  const paths = new Map<string, string | null>(manifest.paths);
+  assert.equal(paths.get("example.ts"), null);
+  assert.equal(new Map(manifest.hashes).get("example.ts"), null);
+  assert.equal(
+    readFileSync(join(directory, paths.get(child)!), "utf8"),
+    "// Existing staged child\n",
+  );
+});
+
+it("reviews a deletion staged before entering Review", async (t) => {
+  const f = fixture(t);
+  await f.open(f.savedPhase("prepare"));
+  const git = initGit(f);
+  await f.run("next");
+  git("rm", "--", "example.ts");
+  await f.run("next");
+  assert.equal(f.state().phase, "review", f.notices.join("\n"));
+  const diff = readFileSync(
+    join(dirname(f.contextPath), "implementation-1.diff"),
+    "utf8",
+  );
+  assert.match(diff, /^deleted file mode 100644$/m);
+  assert.match(diff, /^-export const value = 1;$/m);
+  assert.deepEqual(f.state().pendingHashes, { "example.ts": "missing" });
+});
+
+it("blocks Review when a staged deletion leaves an edited worktree file", async (t) => {
+  const f = fixture(t);
+  await f.open(f.savedPhase("prepare"));
+  const git = initGit(f);
+  await f.run("next");
+  git("rm", "--cached", "--", "example.ts");
+  writeFileSync(f.source, "export const value = 2;\n");
+  await f.run("next");
+  assert.equal(f.state().phase, "implement");
+  assert.match(
+    f.notices.at(-1)!,
+    /Git index and worktree disagree about "example\.ts"/,
+  );
+  const diffPath = join(dirname(f.contextPath), "implementation-1.diff");
+  assert.ok(!existsSync(diffPath));
+
+  git("add", "--", "example.ts");
+  await f.run("next");
+  assert.equal(f.state().phase, "review", f.notices.join("\n"));
+  const diff = readFileSync(diffPath, "utf8");
+  assert.match(diff, /^-export const value = 1;$/m);
+  assert.match(diff, /^\+export const value = 2;$/m);
+});
+
+for (const filterChild of [true, false]) {
+  it(`reviews a staged file-to-directory replacement without leaking or duplicating child patches (filtered: ${filterChild})`, async (t) => {
+    const f = fixture(t);
+    await f.open(f.savedPhase("prepare"));
+    const git = initGit(f);
+    if (filterChild) f.writeGlobalConfig({ include: ["example.ts"] });
+    await f.run("next");
+    git("rm", "--", "example.ts");
+    mkdirSync(f.source);
+    writeFileSync(join(f.source, "child.ts"), "// Child source\n");
+    git("add", "--", "example.ts/child.ts");
+    await f.run("next");
+    assert.equal(f.state().phase, "review", f.notices.join("\n"));
+    const diff = readFileSync(
+      join(dirname(f.contextPath), "implementation-1.diff"),
+      "utf8",
+    );
+    assert.match(diff, /^-export const value = 1;$/m);
+    assert.equal(
+      [...diff.matchAll(/^\+\/\/ Child source$/gm)].length,
+      filterChild ? 0 : 1,
+    );
+    assert.deepEqual(
+      Object.keys(f.state().pendingHashes ?? {}).sort(),
+      filterChild ? ["example.ts"] : ["example.ts", "example.ts/child.ts"],
+    );
+  });
+}
+
 it("auto-commits a reviewed unstaged deletion", async (t) => {
   const f = fixture(t);
   await f.open(f.savedPhase("prepare"));
@@ -4610,6 +4819,77 @@ for (const gitRepository of [false, true]) {
     assert.doesNotMatch(diff, /HISTORY_ONLY|manual-review-history/);
   });
 }
+
+it("reviews changes to pre-existing local paths even when Git is now clean", async (t) => {
+  const f = fixture(t);
+  await f.open(f.savedPhase("prepare"));
+  const git = initGit(f);
+  writeFileSync(f.source, "export const value = 2;\n");
+  const untracked = join(f.cwd, "local.ts");
+  writeFileSync(untracked, "// Pre-existing local file\n");
+  await f.run("next");
+  assert.equal(f.state().phase, "implement", f.notices.join("\n"));
+  git("restore", "--", "example.ts");
+  rmSync(untracked);
+  assert.equal(git("status", "--porcelain"), "");
+  await f.run("next");
+  assert.equal(f.state().phase, "review", f.notices.join("\n"));
+  const diff = readFileSync(
+    join(dirname(f.contextPath), "implementation-1.diff"),
+    "utf8",
+  );
+  assert.match(diff, /^-export const value = 2;$/m);
+  assert.match(diff, /^\+export const value = 1;$/m);
+  assert.match(diff, /^-\/\/ Pre-existing local file$/m);
+});
+
+it("preserves pre-existing Git symlinks as link targets in the implementation baseline", async (t) => {
+  const f = fixture(t);
+  await f.open(f.savedPhase("prepare"));
+  initGit(f);
+  symlinkSync("example.ts", join(f.cwd, "unchanged-link"));
+  const dangling = join(f.cwd, "dangling");
+  symlinkSync("old-missing-target", dangling);
+  await f.run("next");
+  assert.equal(f.state().phase, "implement", f.notices.join("\n"));
+  rmSync(dangling);
+  symlinkSync("new-missing-target", dangling);
+  await f.run("next");
+  assert.equal(f.state().phase, "review", f.notices.join("\n"));
+  const diff = readFileSync(
+    join(dirname(f.contextPath), "implementation-1.diff"),
+    "utf8",
+  );
+  assert.match(diff, /^-old-missing-target$/m);
+  assert.match(diff, /^\+new-missing-target$/m);
+  assert.doesNotMatch(diff, /unchanged-link|export const value/);
+  assert.deepEqual(Object.keys(f.state().pendingHashes ?? {}), ["dangling"]);
+});
+
+it("uses the review path in both sections of a symlink-to-file patch", async (t) => {
+  const f = fixture(t);
+  await f.open(f.savedPhase("prepare"));
+  initGit(f);
+  const path = join(f.cwd, "local link");
+  symlinkSync("example.ts", path);
+  await f.run("next");
+  rmSync(path);
+  writeFileSync(path, "++ b/content not a patch header\n");
+  await f.run("next");
+  assert.equal(f.state().phase, "review", f.notices.join("\n"));
+  const diff = readFileSync(
+    join(dirname(f.contextPath), "implementation-1.diff"),
+    "utf8",
+  );
+  const header = 'diff --git "a/local link" "b/local link"';
+  assert.deepEqual(
+    diff.split("\n").filter((line) => line.startsWith("diff --git ")),
+    [header, header],
+  );
+  assert.match(diff, /^--- "a\/local link"$/m);
+  assert.match(diff, /^\+\+\+ "b\/local link"$/m);
+  assert.match(diff, /^\+\+\+ b\/content not a patch header$/m);
+});
 
 it("reviews and commits a dangling symlink even when it is the only change", async (t) => {
   const f = fixture(t);

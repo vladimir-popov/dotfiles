@@ -19,9 +19,17 @@ function wrapCommitBody(body: string): string {
       const indentation = line.match(/^\s*/)?.[0] || "";
       const content = line.slice(indentation.length);
       const marker = content.match(/^(?:[-*+]|\d+[.)])\s+/)?.[0] || "";
-      const firstPrefix = `${indentation}${marker}`;
-      const continuationPrefix = `${indentation}${" ".repeat(marker.length)}`;
-      const words = content.slice(marker.length).trim().split(/\s+/);
+      // Discard oversized indentation and treat its marker as text so wrapping can advance.
+      const prefixFits =
+        indentation.length + marker.length < COMMIT_BODY_LINE_LIMIT;
+      const firstPrefix = prefixFits ? `${indentation}${marker}` : "";
+      const continuationPrefix = prefixFits
+        ? `${indentation}${" ".repeat(marker.length)}`
+        : "";
+      const words = content
+        .slice(prefixFits ? marker.length : 0)
+        .trim()
+        .split(/\s+/);
       const wrapped: string[] = [];
       let current = firstPrefix;
 
@@ -32,20 +40,19 @@ function wrapCommitBody(body: string): string {
           continue;
         }
 
-        if (current !== firstPrefix) wrapped.push(current);
-        current = continuationPrefix;
+        if (current !== firstPrefix) {
+          wrapped.push(current);
+          current = continuationPrefix;
+        }
         let remaining = word;
-        while (
-          `${current}${current === continuationPrefix ? "" : " "}${remaining}`
-            .length > COMMIT_BODY_LINE_LIMIT
-        ) {
+        while (current.length + remaining.length > COMMIT_BODY_LINE_LIMIT) {
           const available = COMMIT_BODY_LINE_LIMIT - current.length;
           const characters = Array.from(remaining);
           wrapped.push(`${current}${characters.slice(0, available).join("")}`);
           remaining = characters.slice(available).join("");
           current = continuationPrefix;
         }
-        current += `${current === continuationPrefix ? "" : " "}${remaining}`;
+        current += remaining;
       }
 
       if (current !== firstPrefix || wrapped.length === 0)

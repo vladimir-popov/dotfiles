@@ -4,7 +4,23 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
 import { writeArtifactOperation } from "../src/artifact-operations.ts";
-import { completeResearchHandoff } from "../src/research-handoff.ts";
+import {
+  completeResearchHandoff,
+  selectResearchEvidence,
+} from "../src/research-handoff.ts";
+
+it("selects a fenced example inside nested blockquotes intact or omits it", () => {
+  const fence = `> > ~~~text\r\n> > first example line\r\n${"> > ordinary example line\r\n".repeat(200)}> > unique evidence keyword\r\n> > ~~~\r\n`;
+  const prose = "Separate evidence.\r\n";
+  const source = { role: "assistant", body: `${fence}\r\n${prose}` } as const;
+  const full = selectResearchEvidence([source], "unique evidence", 8000);
+  assert.deepEqual(full.discussion, [
+    { role: "assistant", body: fence },
+    { role: "assistant", body: prose },
+  ]);
+  const limited = selectResearchEvidence([source], "unique evidence", 100);
+  assert.deepEqual(limited.discussion, [{ role: "assistant", body: prose }]);
+});
 
 const context =
   "# Task\r\n\r\nLegacy detail.\r\n\r\n- Name exports `daily.csv`.\r\n\r\n[Notes](research.md) — Evidence.\r\n";

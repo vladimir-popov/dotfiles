@@ -147,6 +147,25 @@ test("resolves help language and model override by scope and validates language"
   );
 });
 
+test("rejects singleton arrays for string enum settings before merging scopes", (t) => {
+  const root = withSettings(t, { profile: "work" });
+  for (const [value, diagnostic] of [
+    [{ mode: ["semi-auto"] }, /mode must be manual or semi-auto/],
+    [{ help_language: ["en"] }, /help_language must be en or ru/],
+    [{ deleteMode: ["trash"] }, /deleteMode must be trash or permanent/],
+    [
+      { backgroundModels: { help: { model: "help", thinkingLevel: ["off"] } } },
+      /requires model and valid thinkingLevel/,
+    ],
+  ] as const) {
+    writeFileSync(
+      join(root, "settings.json"),
+      JSON.stringify({ profile: "work", profiles: { work: value } }),
+    );
+    assert.throws(() => config.effectiveConfig(task(root)), diagnostic);
+  }
+});
+
 test("unset or empty selector skips profiles; unknown names and invalid selectors fail", (t) => {
   withSettings(t, {
     "task-workflow": { mode: "manual" },

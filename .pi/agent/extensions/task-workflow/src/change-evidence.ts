@@ -210,7 +210,10 @@ export function changedPaths(state: TaskState): string[] {
   return [...new Set(paths.filter(Boolean))];
 }
 
-/** Create a step baseline, optionally copying filtered worktree entries within snapshot limits. */
+/**
+ * Create a step baseline, optionally copying filtered worktree entries within snapshot limits.
+ * Git snapshots preserve symlink targets and treat replacement directories as absent entries.
+ */
 export async function captureBaseline(
   state: TaskState,
   gitRepository: boolean,
@@ -236,13 +239,14 @@ export async function captureBaseline(
   let totalBytes = 0;
   for (const [index, file] of files.entries()) {
     const source = join(state.projectRoot, file);
-    if (!existsSync(source)) continue;
+    const entry = worktreeEntry(source);
+    if (!entry || (gitRepository && entry.isDirectory())) continue;
     copyCount++;
     if (copyCount > maxFiles)
       throw new Error(
         `Snapshot limit exceeded: ${copyCount} files (limit ${maxFiles}). No files were copied. Raise snapshotMaxFiles in task-workflow.json to allow this project.`,
       );
-    totalBytes += (await fsPromises.stat(source)).size;
+    totalBytes += entry.size;
     if (totalBytes > maxMiB * 1024 * 1024)
       throw new Error(
         `Snapshot limit exceeded: more than ${maxMiB} MiB. No files were copied. Raise snapshotMaxMiB in task-workflow.json to allow this project.`,
@@ -260,7 +264,8 @@ export async function captureBaseline(
   try {
     for (const [index, file] of files.entries()) {
       const source = join(state.projectRoot, file);
-      if (!existsSync(source)) {
+      const entry = worktreeEntry(source);
+      if (!entry || (gitRepository && entry.isDirectory())) {
         paths.set(file, null);
         hashes.set(file, null);
         continue;
@@ -272,8 +277,19 @@ export async function captureBaseline(
           "File changed while capturing the review scope: " +
             JSON.stringify(file),
         );
-      await fsPromises.copyFile(source, snapshot, fsConstants.COPYFILE_FICLONE);
-      if (scoped) await fsPromises.chmod(snapshot, scoped.mode & 0o777);
+      if (gitRepository && entry.isSymbolicLink()) {
+        const target = await fsPromises.readlink(source, {
+          encoding: "buffer",
+        });
+        await fsPromises.symlink(target, snapshot);
+      } else {
+        await fsPromises.copyFile(
+          source,
+          snapshot,
+          fsConstants.COPYFILE_FICLONE,
+        );
+        if (scoped) await fsPromises.chmod(snapshot, scoped.mode & 0o777);
+      }
       paths.set(file, snapshot);
       hashes.set(file, fileHash(directory, String(index)));
       if (index % 100 === 0)
@@ -408,6 +424,11 @@ type ChangeEvidence = {
   revision: DiffRevision;
 };
 
+function exactEntryPathspecs(file: string): string[] {
+  // A literal pathspec can still select descendants; exclude them explicitly.
+  return [`:(top,literal)${file}`, `:(top,literal,exclude)${file}/`];
+}
+
 function pathsOverlap(a: string, b: string): boolean {
   return a === b || a.startsWith(b + "/") || b.startsWith(a + "/");
 }
@@ -477,13 +498,12 @@ export function intakeDiff(
     const patch = untracked.has(file)
       ? diffNoIndex(root, null, join(root, file), file)
       : git(root, [
-          "--literal-pathspecs",
           "diff",
           ...diffOptions,
           "--binary",
           ...revisions,
           "--",
-          file,
+          ...exactEntryPathspecs(file),
         ]);
     if (patch) patches.set(file, patch);
   }
@@ -499,7 +519,10 @@ export function intakeDiff(
   };
 }
 
-/** Generate a baseline-relative diff and identify the Git and local sources of its before state. */
+/**
+ * Generate a baseline-relative diff and identify the Git and local sources of its before state.
+ * In Git, saved local paths are compared even if they no longer appear as dirty.
+ */
 export async function implementationDiff(
   state: TaskState,
   baseline: Baseline,
@@ -522,11 +545,14 @@ export async function implementationDiff(
   const currentFiles = baseline.gitRepository
     ? undefined
     : await projectFiles(state, onProgress, filePaths);
-  const candidates = (
-    baseline.gitRepository
-      ? changedPaths(state)
-      : [...new Set([...baseline.paths.keys(), ...currentFiles!])]
-  ).filter(matchesFilters);
+  // A path can differ from its saved baseline even if it is now clean in Git.
+  const candidates = [
+    ...new Set(
+      currentFiles
+        ? [...baseline.paths.keys(), ...currentFiles]
+        : [...changedPaths(state), ...baseline.paths.keys()],
+    ),
+  ].filter(matchesFilters);
   if (filePaths) candidates.sort();
   for (const [index, file] of candidates.entries()) {
     const current = join(state.projectRoot, file);
@@ -557,25 +583,37 @@ export async function implementationDiff(
         currentFiles!.has(file) ? current : null,
         file,
       );
-    } else if (baseline.paths.has(file)) {
-      const before = baseline.paths.get(file) || null;
-      patch = diffNoIndex(
-        state.projectRoot,
-        before,
-        existsSync(current) ? current : null,
-        file,
-      );
     } else {
-      const tracked = git(state.projectRoot, ["ls-files", "--", file]);
-      patch = tracked
-        ? git(state.projectRoot, [
-            "diff",
-            "--binary",
-            gitHeadAtDiff ?? "HEAD",
-            "--",
-            file,
-          ])
-        : diffNoIndex(state.projectRoot, null, current, file);
+      const after = reviewEntry(current);
+      if (baseline.paths.has(file)) {
+        const before = baseline.paths.get(file) ?? null;
+        patch =
+          before || after
+            ? diffNoIndex(state.projectRoot, before, after, file)
+            : "";
+      } else {
+        const pathspecs = exactEntryPathspecs(file);
+        patch = gitHeadAtDiff
+          ? git(state.projectRoot, [
+              "diff",
+              "--binary",
+              gitHeadAtDiff,
+              "--",
+              ...pathspecs,
+            ])
+          : "";
+        if (
+          after &&
+          (!gitHeadAtDiff ||
+            !git(state.projectRoot, ["ls-files", "--", ...pathspecs]))
+        ) {
+          if (patch)
+            throw new Error(
+              `Git index and worktree disagree about ${JSON.stringify(file)}. Resolve the staged deletion before reviewing.`,
+            );
+          patch = diffNoIndex(state.projectRoot, null, after, file);
+        }
+      }
     }
     if (patch) patches.set(file, patch);
     if (index % 100 === 0) {
