@@ -3,6 +3,7 @@
 
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 
@@ -51,7 +52,8 @@ Settings are at the top of the script:
             tree check, not the commit comparison.
   PROJECTS  List of (name, path to the Git working tree root) pairs.
   COLORS    Terminal report colors; set NO_COLOR to disable them.
-Paths starting with ~ are expanded relative to the home directory.
+File paths in the report are relative to ~ when under the home directory,
+and absolute otherwise. Paths are quoted for Bash and Zsh when needed.
 
 Exit status: 0 — checks complete, 1 — checks incomplete, 2 — invalid arguments.""",
     # Before help when arguments are invalid.
@@ -148,7 +150,23 @@ def _git(prefix, *args, allow_missing=False):
     return result.stdout
 
 
-def _status(prefix, scope):
+def _quote_path(path):
+    if path.isprintable():
+        return shlex.quote(path)
+    # Keep control characters and undecodable bytes off the terminal.
+    escaped = "".join(f"\\x{byte:02x}" for byte in os.fsencode(path))
+    return f"$'{escaped}'"
+
+
+def _display_path(work_tree, raw_path):
+    path = work_tree / os.fsdecode(raw_path)
+    home = Path.home()
+    if path.is_relative_to(home):
+        return "~/" + _quote_path(str(path.relative_to(home)))
+    return _quote_path(str(path))
+
+
+def _status(prefix, work_tree, scope):
     args = ["status", "--porcelain=v2", "-z", "--branch", "--no-ahead-behind", "-uall"]
     if scope is not None:
         args.extend(["--", f":(top,literal){scope}"])
@@ -163,7 +181,7 @@ def _status(prefix, scope):
             headers[key] = os.fsdecode(value)
             continue
         if kind == b"?":
-            untracked.append(TEXT["path"].format(path=repr(os.fsdecode(record[2:]))))
+            untracked.append(TEXT["path"].format(path=_display_path(work_tree, record[2:])))
             continue
         field_count = {b"1": 8, b"2": 9, b"u": 10}.get(kind)
         if field_count is None:
@@ -171,12 +189,12 @@ def _status(prefix, scope):
         fields = record.split(b" ", field_count)
         if len(fields) != field_count + 1 or len(fields[1]) != 2:
             raise ValueError(TEXT["status_format"])
-        path = repr(os.fsdecode(fields[-1]))
+        path = _display_path(work_tree, fields[-1])
         if kind == b"2":
             old = next(records, b"")
             if not old:
                 raise ValueError(TEXT["status_format"])
-            path = TEXT["move"].format(old=repr(os.fsdecode(old)), new=path)
+            path = TEXT["move"].format(old=_display_path(work_tree, old), new=path)
         for flag, group in zip(fields[1].decode("ascii"), (staged, unstaged)):
             if flag != ".":
                 group.append(TEXT["change"].format(kind=flag, path=path))
@@ -246,14 +264,15 @@ def _compare(prefix, branch, oid, no_fetch):
     return refreshed
 
 
-def _check(name, path, prefix, scope, no_fetch):
+def _check(name, work_tree, prefix, scope, no_fetch):
+    path = work_tree / scope if scope is not None else work_tree
     _say("heading", style="heading", name=name, path=path)
     try:
         if scope is None:
             root = _git(prefix, "rev-parse", "--show-toplevel").removesuffix(b"\n")
             if Path(os.fsdecode(root)).resolve() != path.resolve():
                 raise ValueError(TEXT["wrong_root"])
-        headers, staged, unstaged, untracked = _status(prefix, scope)
+        headers, staged, unstaged, untracked = _status(prefix, work_tree, scope)
     except (OSError, RuntimeError, ValueError) as error:
         _error("status_error", error)
         return False
@@ -293,7 +312,7 @@ def _main(args):
     work_tree = Path(DOTFILES["work_tree"]).expanduser()
     prefix = [f"--git-dir={git_dir}", f"--work-tree={work_tree}"]
     scope = DOTFILES["scope"]
-    results.append(_check(DOTFILES["name"], work_tree / scope, prefix, scope, no_fetch))
+    results.append(_check(DOTFILES["name"], work_tree, prefix, scope, no_fetch))
     return 0 if all(results) else 1
 
 
