@@ -1,5 +1,6 @@
 /** Persisted workflow phases, in their usual progression order. */
 export const TASK_PHASES = [
+  "review-intake",
   "research",
   "roadmap",
   "prepare",
@@ -15,6 +16,7 @@ export type Phase = (typeof TASK_PHASES)[number];
 
 /** Saved session paths; step maps use stringified steps and rounds use append order. */
 export type SessionRefs = {
+  reviewIntake?: string;
   research?: string;
   roadmap?: string;
   prepare?: Record<string, string>;
@@ -33,6 +35,16 @@ export type DiffRevision = {
   baselinePaths: string[];
 };
 
+/** Git scope fixed during Intake. Branch mode excludes unrelated pre-existing local edits. */
+export type ReviewSource = {
+  head: string;
+  base: string;
+  baseRef?: string;
+  excludedLocalPaths: string[];
+  include?: string[] | null;
+  exclude?: string[];
+};
+
 /** Version-1 project-local workflow record, independent of the host and catalog. */
 export type TaskState = {
   version: 1;
@@ -42,6 +54,8 @@ export type TaskState = {
   phase: Phase;
   currentStep: number;
   completedSteps: number[];
+  /** Explicitly selected scope for a task created by /task review. */
+  reviewSource?: ReviewSource;
   awaitingReview?: number;
   pendingFiles?: string[];
   pendingHashes?: Record<string, string | null>;
@@ -92,6 +106,7 @@ export function sessionFor(
 ): string | undefined {
   const sessions = state.sessions;
   if (!sessions) return undefined;
+  if (phase === "review-intake") return sessions.reviewIntake;
   if (phase === "research") return sessions.research;
   if (phase === "roadmap") return sessions.roadmap;
   if (phase === "prepare") return sessions.prepare?.[String(step)];
@@ -118,7 +133,8 @@ export function setSessionFor(
   step = state.currentStep,
 ): void {
   const sessions = (state.sessions ??= {});
-  if (phase === "research") sessions.research = file;
+  if (phase === "review-intake") sessions.reviewIntake = file;
+  else if (phase === "research") sessions.research = file;
   else if (phase === "roadmap") sessions.roadmap = file;
   else if (phase === "prepare") (sessions.prepare ??= {})[String(step)] = file;
   else if (phase === "implement")

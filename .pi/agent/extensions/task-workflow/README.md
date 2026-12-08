@@ -323,6 +323,33 @@ the picker but takes a separate snapshot when opened, so the values can differ. 
 measurement appears as `Task size: —`. Plain output and the separate historical, moved, index,
 and warning detail views do not show this field.
 
+### Start from code review
+
+Use `/task review TASK-ID` to create a one-step task in **Review Intake**, without Research,
+Roadmap, or Step preparation. The new task starts in semi-auto mode with Manual review enabled and
+auto-commit disabled. These are task settings; the normal Commit phase still applies.
+
+Choose or refresh the source once in Intake:
+
+- `/task review-scope --worktree` previews the net staged and unstaged changes relative to
+  `HEAD`, including non-ignored untracked files.
+- `/task review-scope --base REF` previews the committed changes from the merge base with
+  `REF` to `HEAD`. Unrelated local changes are excluded from the task; local changes overlapping
+  the branch review must be moved aside first.
+
+The source requires a Git `HEAD` commit and uses the configured file filters. The extension saves
+the preview in `review-original.diff`. If
+an update changes the preview, restate any repair proposals that still apply.
+
+Discuss initial concerns read-only. Use `/task accept [NOTE]` to approve proposed repairs and go to
+Implementation. Use `/task next` only when no repairs are proposed to go directly to automated
+Review. Neither command leaves Intake without a selected, current preview.
+
+From there, the usual semi-auto loop applies: automated Review sends findings back to
+Implementation or opens Manual review; Manual review can request repairs or proceed to Commit.
+For a branch task, automated and manual review see both the original branch changes and the repairs,
+while Commit sees only changes made on top of the reviewed `HEAD`.
+
 ### Hotkeys
 
 The extension binds **Alt+N** to `/task next`, **Alt+A** to `/task accept`, **Alt+S** to
@@ -1002,7 +1029,7 @@ The model IDs above are examples. Use a provider and model available in your Pi 
 | `autoCommit`          | Boolean; `false`                                                                     | After a clear review in a Git project, `false` prepares an English commit title and body; `true` commits the reviewed code files when the step reaches commit. Automatic commit requires a clean code working tree when implementation starts. With no Git repository, neither mode creates a commit. It can be overridden per project and task.                                                                                                                                                                                                                      |
 | `deleteMode`          | `trash` or `permanent`; `trash`                                                      | Controls how selected task data is deleted. `trash` moves it to the OS trash; `permanent` removes it without using the trash and cannot be undone. The value resolves task → project → global → built-in default. A trash failure stops deletion; Pi asks separately before saving `permanent` for the task and retrying remaining paths. |
 | `statusColors`        | Object; bright green, bright black, blue, blue                                       | Colors for `taskName`, `currentSettings`, `currentPhase`, and `phaseDescription`, respectively. Each value accepts an ANSI color name (`black`, `red`, `green`, `yellow`, `blue`, `purple`, `cyan`, `white`, or a `bright`-prefixed variant), a 0–255 palette index, or a hex color such as `#RRGGBB`. Unspecified values use their defaults.                                                                                                                                                                                            |
-| `phaseModels`         | Object; `{}`                                                                         | Model overrides by phase. Valid keys: `research`, `roadmap`, `prepare`, `implement`, `review`. If `prepare` is omitted, it falls back to `implement`. Each value is a model object or `null`; omitted keys and `null` leave Pi's current model in place.                                                                                                                                                                                                                                                                     |
+| `phaseModels`         | Object; `{}`                                                                         | Model overrides by phase. Valid keys: `review-intake`, `research`, `roadmap`, `prepare`, `implement`, `review`. If `prepare` is omitted, it falls back to `implement`. Each value is a model object or `null`; omitted keys and `null` leave Pi's current model in place.                                                                                                                                                                                                                                                                     |
 | `skills`              | Object; [per-phase defaults](#phase-templates-and-skills) | Maps any phase to a Pi skill name or `null`. An omitted entry inherits that phase’s setting from broader scopes. A missing skill does not block the phase. |
 | `phaseTools`          | Object; built-in phase-specific tool sets                                                    | Optional replacement allowlists by phase, including `manual-review`. A configured list replaces the phase's built-in user-tool list. `prepare` falls back to the legacy `implement` list if omitted; coding does not use this allowlist. The internal `task_write_artifact` remains available in every phase, including Commit and Complete. Prefer `additionalPhaseTools` when you only want to grant extra extension tools without replacing defaults. |
 | `additionalPhaseTools`| Object; `{}`                                                                               | Maps phases, including `manual-review`, to arrays of extra tool names, added to that phase's normal allowlist. This is the recommended way to enable tools from other extensions while retaining defaults (including discovered read-only web tools in Research). If `prepare` is omitted, it falls back to `implement`. Implementation also enables active Pi tools plus `read`, `bash`, `edit`, and `write`. Entries resolve by phase across global → project → task scopes; a more local list replaces the same phase's broader list. |
@@ -1127,7 +1154,7 @@ owns tool access in task sessions, so `pi-modes` refuses mode changes from `/ro`
 with a warning.
 The artifact tool is always retained in active task phases, including when
 `phaseTools` replaces the default list; Complete exposes only `read` and artifact editing. Research, Roadmap,
-Step preparation, Review, Manual review, and Commit use read-only tools by default. `/task next`
+Review Intake, Step preparation, Review, Manual review, and Commit use read-only tools by default. `/task next`
 captures a baseline before switching from Step preparation to the writable Implementation session.
 Implementation includes `pi.getActiveTools()` plus `read`, `bash`, `edit`, and `write`.
 These are Pi tool controls, not operating system file permissions; a user command or another

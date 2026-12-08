@@ -16,7 +16,7 @@ import {
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import picomatch from "picomatch";
 import { MANUAL_REVIEW_HISTORY_DIR } from "./manual-review-history.ts";
-import type { DiffRevision, TaskState } from "./phase-model.ts";
+import type { DiffRevision, ReviewSource, TaskState } from "./phase-model.ts";
 import {
   DEFAULT_SNAPSHOT_MAX_FILES,
   DEFAULT_SNAPSHOT_MAX_MIB,
@@ -137,12 +137,13 @@ export function changedPaths(state: TaskState): string[] {
   return [...new Set(paths.filter(Boolean))];
 }
 
-/** Capture filtered worktree entries within the effective snapshot limits. */
+/** Create a step baseline, optionally copying filtered worktree entries within snapshot limits. */
 export async function captureBaseline(
   state: TaskState,
   gitRepository: boolean,
   config: Config,
   onProgress?: (message: string) => void,
+  snapshotLocalChanges = true,
 ): Promise<Baseline> {
   const maxFiles = config.snapshotMaxFiles ?? DEFAULT_SNAPSHOT_MAX_FILES;
   const maxMiB = config.snapshotMaxMiB ?? DEFAULT_SNAPSHOT_MAX_MIB;
@@ -150,9 +151,11 @@ export async function captureBaseline(
   const excludes = config.exclude ?? [];
   const matchesFilters = createFileFilter(includes, excludes);
   const files = (
-    gitRepository
-      ? changedPaths(state)
-      : [...(await projectFiles(state, onProgress))]
+    !snapshotLocalChanges
+      ? []
+      : gitRepository
+        ? changedPaths(state)
+        : [...(await projectFiles(state, onProgress))]
   ).filter(matchesFilters);
   let copyCount = 0;
   let totalBytes = 0;
@@ -254,6 +257,135 @@ function resolveGitHead(root: string): string | null {
     // An unborn repository has no commit, but may still have untracked changes.
     return null;
   }
+}
+
+/** Resolve an Intake selection without changing the index or the working tree. */
+export function resolveReviewSource(
+  state: TaskState,
+  config: Config,
+  baseRef?: string,
+): ReviewSource {
+  const root = state.projectRoot;
+  const head = resolveGitHead(root);
+  if (!head)
+    throw new Error(
+      "Review Intake requires a Git repository with a HEAD commit.",
+    );
+  const filters = { include: config.include, exclude: config.exclude };
+  if (baseRef === undefined)
+    return { head, base: head, excludedLocalPaths: [], ...filters };
+  const target = git(root, [
+    "rev-parse",
+    "--verify",
+    "--end-of-options",
+    `${baseRef}^{commit}`,
+  ]);
+  const base = git(root, ["merge-base", head, target]);
+  return {
+    head,
+    base,
+    baseRef,
+    excludedLocalPaths: changedPaths(state).sort(),
+    ...filters,
+  };
+}
+
+type ChangeEvidence = {
+  diff: string;
+  files: string[];
+  patches: Map<string, string>;
+  revision: DiffRevision;
+};
+
+function pathsOverlap(a: string, b: string): boolean {
+  return a === b || a.startsWith(b + "/") || b.startsWith(a + "/");
+}
+
+/** Generate one side of an Intake review against pinned Git commits. */
+export function intakeDiff(
+  state: TaskState,
+  source: ReviewSource,
+  kind: "original" | "worktree",
+): ChangeEvidence {
+  const root = state.projectRoot;
+  if (resolveGitHead(root) !== source.head)
+    throw new Error(
+      "HEAD changed since Review Intake. Restore the reviewed HEAD before continuing (or select the scope again in Intake).",
+    );
+  const committed = kind === "original" && source.baseRef !== undefined;
+  const from = committed ? source.base : source.head;
+  const revisions = committed ? [from, source.head] : [from];
+  const diffOptions = ["--no-ext-diff", "--no-textconv", "--no-renames"];
+  const tracked = new Set(
+    git(root, [
+      "diff",
+      ...diffOptions,
+      "--name-only",
+      "-z",
+      ...revisions,
+      "--",
+      ".",
+      ...exclusions(state),
+    ])
+      .split("\0")
+      .filter(Boolean),
+  );
+  const untracked = new Set(
+    committed
+      ? []
+      : git(root, [
+          "ls-files",
+          "--others",
+          "--exclude-standard",
+          "-z",
+          "--",
+          ".",
+          ...exclusions(state),
+        ])
+          .split("\0")
+          .filter(Boolean),
+  );
+  const matches = createFileFilter(
+    source.include?.length ? source.include : undefined,
+    source.exclude ?? [],
+  );
+  const patches = new Map<string, string>();
+  for (const file of [...new Set([...tracked, ...untracked])].sort()) {
+    if (!matches(file)) continue;
+    if (source.excludedLocalPaths.some((path) => pathsOverlap(file, path))) {
+      if (committed)
+        throw new Error(
+          `Local changes overlap the branch review at ${JSON.stringify(file)}. Move them aside or select a worktree review.`,
+        );
+      continue;
+    }
+    if (untracked.has(file) && tracked.has(file))
+      throw new Error(
+        `Git index and worktree disagree about ${JSON.stringify(file)}. Resolve the staged deletion before reviewing.`,
+      );
+    const patch = untracked.has(file)
+      ? diffNoIndex(root, null, join(root, file), file)
+      : git(root, [
+          "--literal-pathspecs",
+          "diff",
+          ...diffOptions,
+          "--binary",
+          ...revisions,
+          "--",
+          file,
+        ]);
+    if (patch) patches.set(file, patch);
+  }
+  return {
+    diff: [...patches.values()].join("\n\n"),
+    files: [...patches.keys()],
+    patches,
+    revision: {
+      gitHeadAtDiff: source.head,
+      baselineKind: "git-clean",
+      baselinePaths: [],
+    },
+  };
 }
 
 /** Generate a baseline-relative diff and identify the Git and local sources of its before state. */

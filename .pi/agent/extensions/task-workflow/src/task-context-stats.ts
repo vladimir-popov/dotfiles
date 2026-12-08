@@ -177,6 +177,7 @@ async function sessionFiles(state: TaskState, currentSession?: string) {
     files.set(path, phase ?? files.get(path));
   };
   const refs = state.sessions;
+  add(refs?.reviewIntake, "review-intake");
   add(refs?.research, "research");
   add(refs?.roadmap, "roadmap");
   for (const phase of ["prepare", "implement", "review", "commit"] as const) {

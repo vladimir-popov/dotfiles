@@ -103,7 +103,7 @@ import {
   taskIndexRecordsForTask,
   assertTaskIndexRecordsUnchanged,
 } from "./task-catalog.ts";
-import { parseArguments } from "./task-arguments.ts";
+import { parseArguments, parseReviewScope } from "./task-arguments.ts";
 import { formatTaskContextStats } from "./task-context-stats.ts";
 import {
   appendManualReviewHistory,
@@ -135,6 +135,7 @@ import {
   PHASE_DEFINITIONS,
   RESEARCH_CONTEXT_RULE,
   reviewRoundScope,
+  reviewIntakeInstructions,
 } from "./phase-prompts.ts";
 import {
   applyTaskArtifact,
@@ -161,6 +162,8 @@ import {
   captureReviewSnapshot,
   loadBaseline,
   implementationDiff,
+  intakeDiff,
+  resolveReviewSource,
   reviewFileHash,
   isLegacyReviewDigest,
   matchesManualCommitHash,
@@ -204,6 +207,7 @@ const REPAIR_KICKOFF_TYPE = "task-workflow-repair";
 const STALE_REVIEW_KICKOFF_TYPE = "task-workflow-stale-review";
 const REDESIGN_KICKOFF_TYPE = "task-workflow-approved-redesign";
 const STALE_REVIEW_NOTICE = "Project files changed since review began.";
+const REVIEW_SCOPE_RESET_TYPE = "task-workflow-review-scope-reset";
 const RESEARCH_RESUME_TYPE = "task-workflow-research-resume";
 const PHASE_WIDGET = "task-workflow-phase";
 const READ_TOOLS = ["read", "grep", "find", "ls"];
@@ -277,6 +281,8 @@ const HELP = `Task workflow
 
 /task TASK-ID              Start or continue a task after confirmation
 /task new TASK-ID           Create a new task (choose fresh or copy current session)
+/task review TASK-ID        Start a semi-auto task in Review Intake
+/task review-scope          Select or refresh the Intake scope: --worktree | --base REF
 /task or /task list         List tasks in the current project
 /task list all              List tasks across indexed projects
                             Enter continues, s shows status, x starts deletion
@@ -433,6 +439,9 @@ function rebaseSessionRefs(
         )
       : undefined;
   return {
+    reviewIntake: sessions.reviewIntake
+      ? rebaseMovedPath(sessions.reviewIntake, oldRoot, newRoot)
+      : undefined,
     research: sessions.research
       ? rebaseMovedPath(sessions.research, oldRoot, newRoot)
       : undefined,
@@ -1013,6 +1022,7 @@ function relocateTask(
   const addPath = (path?: string) => {
     if (path) referencedSessions.add(path);
   };
+  addPath(relocated.sessions?.reviewIntake);
   addPath(relocated.sessions?.research);
   addPath(relocated.sessions?.roadmap);
   for (const sessions of [
@@ -1211,6 +1221,7 @@ function taskLastSessionTime(
 ): number | undefined {
   const { state, relocatedFrom } = task;
   const sessions = [
+    state.sessions?.reviewIntake,
     state.sessions?.research,
     state.sessions?.roadmap,
     ...Object.values(state.sessions?.prepare || {}),
@@ -1249,6 +1260,7 @@ function taskProgress(state: TaskState): string {
   } catch {
     /* Roadmap may not exist yet. */
   }
+  if (state.phase === "review-intake") return "Scoping code review";
   if (state.phase === "research") return "Researching code";
   if (state.phase === "roadmap") return "Planning roadmap";
   if (state.phase === "prepare" || state.phase === "implement") {
@@ -1724,7 +1736,9 @@ async function draftCommitMessage(
   if (!model)
     throw new Error("Select a model before drafting the commit message.");
   const diff = readFileSync(
-    join(taskDir(state), `implementation-${step}.diff`),
+    state.reviewSource?.baseRef !== undefined
+      ? join(state.pendingBaselineDir!, state.reviewSnapshot!, "commit.diff")
+      : join(taskDir(state), `implementation-${step}.diff`),
     "utf8",
   );
   const user: Message = {
@@ -1796,6 +1810,7 @@ type TransitionAssessment = {
   openQuestions: string[];
   pendingProposal: string;
   approvalQuestion?: string;
+  intakeChanges?: string[];
   manualReviewFindings?: string[];
   manualReviewFeedback?: ManualReviewFeedback | null;
   manualReviewDiscussionExcerpted?: boolean;
@@ -1803,6 +1818,10 @@ type TransitionAssessment = {
   researchDiscussion?: ResearchDiscussion;
   reason: string;
 };
+
+const REVIEW_INTAKE_RULE = `
+
+For Review Intake also return intakeChanges (array of nonempty standalone strings). Scope is selected explicitly by the user; do not assess or infer the Git scope. intakeChanges lists concrete code repairs currently proposed by either participant, including proposals already agreed in discussion. Exclude withdrawn or rejected repairs, mere suspicions for automated review, and optional ideas not proposed for implementation. For /task accept, report only the repairs the user is accepting, preserving settled details and applying the note when it clarifies a proposal. Do not invent repairs from a command note alone. If there are multiple materially different proposals and the choice is unclear, ask for clarification. Do not use pendingProposal for Intake. Reserve openQuestions for decisions needed from the user before the handoff, not uncertainties for automated review. These rules override the generic command rules for Review Intake.`;
 
 const MANUAL_REVIEW_FEEDBACK_RULE = `
 
@@ -2012,6 +2031,14 @@ async function assessTransition(
   for (let index = 0; index < branch.length; index++) {
     const entry = branch[index];
     if (
+      state.phase === "review-intake" &&
+      entry.type === "custom_message" &&
+      entry.customType === REVIEW_SCOPE_RESET_TYPE
+    ) {
+      boundary = index + 1;
+      continue;
+    }
+    if (
       manualReview &&
       entry.type === "custom_message" &&
       entry.customType === "task-manual-review"
@@ -2119,7 +2146,9 @@ Put material choices or missing details still requiring user input after the com
         ? systemPrompt + RESEARCH_ASSESSMENT_RULE + RESEARCH_EXTRACTION_RULE
         : manualReview
           ? systemPrompt + MANUAL_REVIEW_FEEDBACK_RULE
-          : systemPrompt;
+          : state.phase === "review-intake"
+            ? systemPrompt + REVIEW_INTAKE_RULE
+            : systemPrompt;
     const readinessSource =
       manualReviewResumeBoundary > boundary
         ? discussionAfter(manualReviewResumeBoundary)
@@ -2186,11 +2215,11 @@ Put material choices or missing details still requiring user input after the com
       includeHandoff && researchDiscussion
         ? researchRequest(researchDiscussion, model, assessmentPrompt)
         : undefined;
-    function readinessText() {
+    function readinessText(discussionText = readinessDiscussion) {
       const recordedApprovals = reviewApprovals?.length
         ? `\n\nUser approvals recorded by the workflow for this review round (JSON; do not ask for approval of the same decisions again, but still check for new proposals and independent open questions):\n${JSON.stringify(reviewApprovals)}`
         : "";
-      return `Task: ${state.id}\nPhase: ${state.phase}\nApproved roadmap item for current step: ${approvedRoadmapItem}\nCommand: /task ${command}\nCommand note: ${note || "(none)"}${recordedApprovals}\n\nRecent discussion:\n${readinessDiscussion || "(none)"}\n\nCurrent review artifact, if any:\n${review || "(none)"}`;
+      return `Task: ${state.id}\nPhase: ${state.phase}\nApproved roadmap item for current step: ${approvedRoadmapItem}\nCommand: /task ${command}\nCommand note: ${note || "(none)"}${recordedApprovals}\n\nRecent discussion:\n${discussionText || "(none)"}\n\nCurrent review artifact, if any:\n${review || "(none)"}`;
     }
     const userMessage = (text: string): Message => ({
       role: "user",
@@ -2225,6 +2254,18 @@ Put material choices or missing details still requiring user input after the com
         if (evidence.discussion.length)
           assessmentInput += label + JSON.stringify(evidence.discussion);
       }
+    }
+    if (state.phase === "review-intake") {
+      assessmentInput = readinessText(JSON.stringify(discussion));
+      if (
+        Buffer.byteLength(assessmentInput + assessmentPrompt) +
+          model.maxTokens +
+          512 >
+        model.contextWindow
+      )
+        throw new Error(
+          "The complete Intake discussion does not fit in the selected model. Select a model with a larger context window; the phase is unchanged.",
+        );
     }
     const user = userMessage(assessmentInput);
     const requestOptions = {
@@ -2363,6 +2404,11 @@ Put material choices or missing details still requiring user input after the com
           ))) ||
       (state.phase === "manual-review" &&
         !Array.isArray(result.manualReviewFindings)) ||
+      (state.phase === "review-intake" &&
+        (!Array.isArray(result.intakeChanges) ||
+          result.intakeChanges.some(
+            (item) => typeof item !== "string" || !item.trim(),
+          ))) ||
       typeof result.reason !== "string"
     )
       throw new Error(
@@ -2434,6 +2480,13 @@ Put material choices or missing details still requiring user input after the com
               .map((item) => item.replace(/\s+/g, " ").slice(0, 1000)),
           }
         : {}),
+      ...(state.phase === "review-intake"
+        ? {
+            intakeChanges: (result.intakeChanges as string[]).map((item) =>
+              item.trim(),
+            ),
+          }
+        : {}),
       ...(manualReview
         ? {
             manualReviewFeedback: parseManualReviewFeedback(
@@ -2500,7 +2553,11 @@ async function showContextualHelp(ctx: ExtensionContext): Promise<void> {
           new RegExp(`^\\s*${state.currentStep}\\.`).test(line),
         ) ?? "";
   }
-  const facts = `Task: ${state.id}\nPhase: ${state.phase}\nStep: ${state.currentStep}\nCompleted steps: ${state.completedSteps.join(", ") || "none"}\nReview paused: ${Boolean(state.reviewPaused)}\nReview pending: ${Boolean(state.reviewPending)}\nStep context: ${stepContext || "none"}`;
+  const intakeHint =
+    state.phase === "review-intake"
+      ? `\nReview Intake: ${phaseHint(state)}`
+      : "";
+  const facts = `Task: ${state.id}\nPhase: ${state.phase}\nStep: ${state.currentStep}\nCompleted steps: ${state.completedSteps.join(", ") || "none"}\nReview paused: ${Boolean(state.reviewPaused)}\nReview pending: ${Boolean(state.reviewPending)}\nStep context: ${stepContext || "none"}${intakeHint}`;
   const result = await ctx.modelRegistry.complete(
     model,
     {
@@ -2917,6 +2974,7 @@ const STEP_PHASES: readonly Phase[] = [
 ];
 
 function phaseLabel(state: TaskState): string {
+  if (state.phase === "review-intake") return "Review Intake";
   const phase =
     state.phase === "research"
       ? "Research"
@@ -2972,6 +3030,10 @@ function phaseHint(state: TaskState): string {
     return "When agreed, use /task next (or /task accept for a proposal).";
   if (state.phase === "prepare")
     return `Final discussion for step ${state.currentStep}; /task next finalizes its plan, captures the baseline, and opens implementation.`;
+  if (state.phase === "review-intake")
+    return state.reviewSource
+      ? "Proposed repairs? Use /task accept. No proposed repairs? Use /task next for automated review."
+      : "Select a source: /task review-scope --worktree or /task review-scope --base REF.";
   if (state.phase === "implement") return "Ready for review? Use /task next.";
   if (state.phase === "review")
     return state.reviewPaused
@@ -3165,6 +3227,7 @@ function treeMatches(
 
 function sessionReferences(state: TaskState): string[] {
   return [
+    state.sessions?.reviewIntake,
     state.sessions?.research,
     state.sessions?.roadmap,
     state.interruptedSession,
@@ -3237,6 +3300,7 @@ function createPhaseSession(
 }
 
 function phaseKickoff(state: TaskState, phase: Phase, step: number): string {
+  if (phase === "review-intake") return reviewIntakeInstructions(state);
   if (phase === "research")
     return `First discuss the task, constraints, and expected outcome; then inspect the project and discuss feasibility and questions. ${RESEARCH_CONTEXT_RULE}`;
   if (phase === "roadmap")
@@ -3286,6 +3350,7 @@ const { switchPhase, continueTaskSession, ensurePhaseSession } =
   });
 
 function resumeKickoff(state: TaskState): string {
+  if (state.phase === "review-intake") return reviewIntakeInstructions(state);
   if (state.phase === "prepare")
     return `Resume final preparation for step ${state.currentStep}. Continue discussing the roadmap summary and agreed implementation/checks; read only relevant earlier step-result artifacts: ${previousStepResultPaths(state, state.currentStep).join(", ") || "none exist"}; update ${stepPath(state, state.currentStep)}. Do not edit project code until /task next finalizes the design and captures the baseline.`;
   if (state.phase === "manual-review")
@@ -3595,16 +3660,210 @@ async function beginImplementation(
   return switched;
 }
 
+function originalReviewPath(state: TaskState): string {
+  return join(taskDir(state), "review-original.diff");
+}
+
+function reviewSourceDescription(state: TaskState): string {
+  const source = state.reviewSource!;
+  return source.baseRef === undefined
+    ? "Working tree relative to " + source.head
+    : "Branch commits from " +
+        source.base +
+        " (merge base with " +
+        source.baseRef +
+        ") through " +
+        source.head;
+}
+
+function inspectReviewScope(state: TaskState, baseRef?: string) {
+  const source = resolveReviewSource(state, effectiveConfig(state), baseRef);
+  const original = intakeDiff(state, source, "original");
+  if (!original.files.length)
+    throw new Error(
+      "No changes match this review scope and the configured file filters.",
+    );
+  return { source, original };
+}
+
+function saveReviewScope(
+  state: TaskState,
+  scope: ReturnType<typeof inspectReviewScope>,
+) {
+  const path = originalReviewPath(state);
+  const previous = lstatSync(path, { throwIfNoEntry: false });
+  if (previous && !previous.isFile())
+    throw new Error("Not a regular review diff: " + path);
+  const diff = scope.original.diff + "\n";
+  const changed = Boolean(
+    state.reviewSource &&
+    (JSON.stringify(state.reviewSource) !== JSON.stringify(scope.source) ||
+      !previous ||
+      readFileSync(path, "utf8") !== diff),
+  );
+  writeFileSync(path, diff, "utf8");
+  state.reviewSource = scope.source;
+  saveState(state);
+  return changed;
+}
+
+function notifyReviewScope(
+  ctx: ExtensionContext,
+  state: TaskState,
+  files: string[],
+) {
+  const excluded = state.reviewSource!.excludedLocalPaths;
+  ctx.ui.notify(
+    [
+      reviewSourceDescription(state) + ".",
+      "Original diff: " + originalReviewPath(state),
+      "Reviewed paths: " +
+        files
+          .slice(0, 12)
+          .map((file) => JSON.stringify(file))
+          .join(", ") +
+        (files.length > 12 ? " (and " + (files.length - 12) + " more)" : ""),
+      ...(excluded.length
+        ? [
+            "Excluded " +
+              excluded.length +
+              " unrelated local path(s); do not edit them during the review task.",
+          ]
+        : []),
+    ].join("\n"),
+    "info",
+  );
+}
+
+async function leaveReviewIntake(
+  ctx: ExtensionCommandContext,
+  state: TaskState,
+  command: "next" | "accept",
+  assessment: TransitionAssessment,
+): Promise<boolean> {
+  const changes = assessment.intakeChanges!;
+  if (command === "next" && changes.length)
+    throw new Error(
+      "Repairs are proposed. Use /task accept to approve them or withdraw them in the discussion before /task next.",
+    );
+  if (command === "accept" && !changes.length)
+    throw new Error(
+      "No proposed repairs to accept. Use /task next for automated review.",
+    );
+  const source = state.reviewSource!;
+  const config = effectiveConfig(state);
+  const original = intakeDiff(state, source, "original");
+  if (
+    !original.files.length ||
+    readFileSync(originalReviewPath(state), "utf8") !== original.diff + "\n" ||
+    (source.baseRef !== undefined &&
+      intakeDiff(state, source, "worktree").files.length)
+  )
+    throw new Error(
+      "Changes have diverged from the Intake preview. Check the worktree and refresh with /task review-scope before continuing.",
+    );
+  const baseline = await captureBaseline(state, true, config, undefined, false);
+  let switched = false;
+  try {
+    writeArtifact(
+      state,
+      "roadmap",
+      "# Roadmap\n\n1. **Review existing changes** — Review the selected Git scope and address agreed findings.",
+    );
+    writeArtifact(
+      state,
+      "step",
+      "# Review existing changes\n\nScope: " +
+        reviewSourceDescription(state) +
+        ".\n\nReview the original changes and verify any repairs with focused checks. Change only code needed to address findings. Keep unrelated local edits out of scope.\n" +
+        (source.excludedLocalPaths.length
+          ? "\nExcluded local paths (do not edit):\n" +
+            source.excludedLocalPaths
+              .map((path) => "- " + JSON.stringify(path))
+              .join("\n") +
+            "\n"
+          : ""),
+    );
+    if (command === "next") {
+      switched = await beginReview(ctx, state, baseline);
+    } else {
+      switched = await switchPhase(
+        ctx,
+        state,
+        "implement",
+        state.currentStep,
+        {
+          customType: REPAIR_KICKOFF_TYPE,
+          content: repairInstructions(
+            "Approved Intake repairs:\n" +
+              changes.map((change) => "- " + change).join("\n"),
+          ),
+        },
+        undefined,
+        undefined,
+        {
+          pendingBaselineDir: baseline.directory,
+          pendingGitRepository: true,
+          pendingAutoCommitEligible: changedPaths(state).length === 0,
+        },
+      );
+    }
+    return switched;
+  } finally {
+    if (!switched) rmSync(baseline.directory, { recursive: true, force: true });
+  }
+}
+
+async function collectStepReview(
+  state: TaskState,
+  baseline: Baseline,
+  config: Config,
+  onProgress?: (message: string) => void,
+) {
+  const source = state.reviewSource;
+  if (!source)
+    return {
+      changes: await implementationDiff(state, baseline, config, onProgress),
+    };
+  const worktree = intakeDiff(state, source, "worktree");
+  if (source.baseRef === undefined) return { changes: worktree };
+  const original = intakeDiff(state, source, "original");
+  if (readFileSync(originalReviewPath(state), "utf8") !== original.diff + "\n")
+    throw new Error(
+      "The approved branch review scope no longer matches the saved preview.",
+    );
+  const patches = new Map([...original.patches, ...worktree.patches]);
+  return {
+    changes: {
+      ...original,
+      patches,
+      files: [...patches.keys()],
+      diff:
+        "# Original branch changes (" +
+        source.base +
+        ".." +
+        source.head +
+        ")\n\n" +
+        original.diff +
+        (worktree.diff
+          ? "\n\n# Repairs relative to the reviewed HEAD\n\n" + worktree.diff
+          : ""),
+    },
+    branchRepairs: worktree,
+  };
+}
+
 async function beginReview(
   ctx: ExtensionCommandContext,
   state: TaskState,
+  intakeBaseline?: Baseline,
 ): Promise<boolean> {
-  if (!state.pendingBaselineDir)
+  if (!intakeBaseline && !state.pendingBaselineDir)
     throw new Error(
       "The implementation baseline is missing. Restart the step before review.",
     );
   const n = state.currentStep;
-  const baseline = loadBaseline(state.pendingBaselineDir);
+  const baseline = intakeBaseline ?? loadBaseline(state.pendingBaselineDir!);
   const config = effectiveConfig(state);
   const previousDir =
     state.reviewSnapshot && /^review-[a-z0-9]{6}$/i.test(state.reviewSnapshot)
@@ -3627,7 +3886,7 @@ async function beginReview(
   let progressVisible = true;
   let switched = false;
   try {
-    const changes = await implementationDiff(
+    const { changes, branchRepairs } = await collectStepReview(
       state,
       baseline,
       config,
@@ -3640,7 +3899,15 @@ async function beginReview(
       previous,
       config,
     );
+    if (branchRepairs)
+      writeFileSync(join(snapshot, "commit.diff"), branchRepairs.diff, "utf8");
+    const commitFiles = branchRepairs?.files ?? changes.files;
     const updates: Partial<TaskState> = {
+      ...(intakeBaseline && {
+        pendingBaselineDir: intakeBaseline.directory,
+        pendingGitRepository: true,
+        pendingAutoCommitEligible: changedPaths(state).length === 0,
+      }),
       reviewRound: (state.reviewRound ?? -1) + 1,
       reviewDiscussionPaused: undefined,
       reviewApprovals: undefined,
@@ -3650,9 +3917,9 @@ async function beginReview(
       reviewNeedsFull: undefined,
       awaitingReview: n,
       pendingDiffRevision: changes.revision,
-      pendingFiles: changes.files,
+      pendingFiles: commitFiles,
       pendingHashes: Object.fromEntries(
-        changes.files.map((file) => [
+        commitFiles.map((file) => [
           file,
           reviewFileHash(state.projectRoot, file),
         ]),
@@ -3802,7 +4069,7 @@ async function reviewedDiffChanged(
   step: number,
 ): Promise<boolean> {
   if (!state.pendingBaselineDir) return false;
-  const current = await implementationDiff(
+  const { changes: current } = await collectStepReview(
     state,
     loadBaseline(state.pendingBaselineDir),
     effectiveConfig(state),
@@ -3836,7 +4103,12 @@ async function transitionNeedsInput(
   state: TaskState,
 ): Promise<boolean> {
   if (!ctx.hasUI) return false;
-  if (state.phase === "complete" || state.phase === "review") return false;
+  if (
+    state.phase === "complete" ||
+    state.phase === "review" ||
+    state.phase === "review-intake"
+  )
+    return false;
   if (
     !ctx.model &&
     !effectiveConfig(state).backgroundModels?.openQuestionsCheck
@@ -4064,14 +4336,15 @@ async function completeReviewedStep(
     return beginCommitPhase(appVersion, ctx, state, step, checkpointExit);
 
   const diffPath = join(taskDir(state), `implementation-${step}.diff`);
-  const files = state.pendingFiles?.length
-    ? `\n\nFiles to review (relative to the project root):\n\n${[
-        ...state.pendingFiles,
-      ]
-        .sort()
-        .map((file) => `- ${file}`)
-        .join("\n")}`
-    : "";
+  const files =
+    state.reviewSource?.baseRef === undefined && state.pendingFiles?.length
+      ? `\n\nFiles to review (relative to the project root):\n\n${[
+          ...state.pendingFiles,
+        ]
+          .sort()
+          .map((file) => `- ${file}`)
+          .join("\n")}`
+      : "";
   return openReviewedDestination(
     ctx,
     state,
@@ -4383,6 +4656,14 @@ async function completeManualReview(
   const step = state.currentStep;
   const findings = assessment.manualReviewFindings ?? [];
   const destination = findings.length ? "implement" : "commit";
+  if (
+    destination === "commit" &&
+    state.reviewSource &&
+    (await reviewedDiffChanged(state, step))
+  )
+    throw new Error(
+      "The reviewed changes are stale. Ask for a fresh automated review before continuing to Commit.",
+    );
   let record: ReturnType<typeof captureManualReviewHistory> | undefined;
   let captureError: unknown;
   try {
@@ -4792,11 +5073,13 @@ async function finishCommitPhase(
   delete state.reviewDeferredFindings;
   delete state.reviewApprovals;
   delete state.reviewNeedsFull;
-  if (!more)
+  if (!more) {
+    if (state.reviewSource) rmSync(originalReviewPath(state), { force: true });
     rmSync(join(runtimeDir(state), "baselines"), {
       recursive: true,
       force: true,
     });
+  }
   state.phase = more ? "prepare" : "complete";
   if (more) state.currentStep = n + 1;
   saveState(state);
@@ -6173,7 +6456,7 @@ export default function taskExtension(
       state.phase,
     );
     const contextEntry = `Start with the canonical context file: ${state.contextPath}. Use this path, not any older path in the conversation. Read it first on phase or mode entry, after resuming if needed to establish current context, or whenever it may have changed. Otherwise, reuse a current copy already read in this phase. Open linked notes and other files in the task's context directory only as needed.`;
-    const common = `Task ${state.id}. Phase ${state.phase}, step ${state.currentStep}. ${contextEntry} ${ARTIFACT_OPERATION_RULE} ${ARTIFACT_LANGUAGE_RULE} Only /task commands change phases. Do not edit state.json, implementation diffs, saved session files, or project code outside the Implementation phase. ${state.phase === "commit" ? "This is the separate commit phase; task-artifact edits are allowed, but do not edit project code." : state.phase === "manual-review" ? "This is the manual review phase; do not edit project code or commit." : state.phase === "complete" ? "The task is complete; do not edit project code." : ""}`;
+    const common = `Task ${state.id}. Phase ${state.phase}, step ${state.currentStep}. ${contextEntry} ${ARTIFACT_OPERATION_RULE} ${ARTIFACT_LANGUAGE_RULE} Only /task commands change phases. Do not edit state.json, review or implementation diffs, saved session files, or project code outside the Implementation phase. ${state.phase === "commit" ? "This is the separate commit phase; task-artifact edits are allowed, but do not edit project code." : state.phase === "manual-review" ? "This is the manual review phase; do not edit project code or commit." : state.phase === "complete" ? "The task is complete; do not edit project code." : ""}`;
     const retainKnowledge =
       writable ||
       state.phase === "review" ||
@@ -6211,6 +6494,8 @@ export default function taskExtension(
         "list",
         "list all",
         "new",
+        "review",
+        "review-scope",
         "delete",
         "status",
         "resume",
@@ -6285,15 +6570,17 @@ export default function taskExtension(
       let transitionCommand: "next" | "accept" | undefined;
       let sessionReplaced = false;
       try {
-        // Research approval notes are free-form text, not task-ID arguments.
+        // Intake and Research approval notes are free-form text, not task-ID arguments.
         const acceptPrefix = rawArgs.match(/^\s*accept(?=\s|$)/);
         const acceptState = acceptPrefix ? requireTask(ctx) : undefined;
-        const researchNote =
-          acceptPrefix && acceptState?.phase === "research"
+        const freeFormNote =
+          acceptPrefix &&
+          (acceptState?.phase === "research" ||
+            acceptState?.phase === "review-intake")
             ? rawArgs.slice(acceptPrefix[0].length).replace(/^[ \t]+/, "")
             : undefined;
         const parsed = parseArguments(
-          researchNote === undefined ? rawArgs : "accept",
+          freeFormNote === undefined ? rawArgs : "accept",
         );
         const requestedCommand =
           parsed.length === 0
@@ -6306,6 +6593,8 @@ export default function taskExtension(
                   "list",
                   "browse",
                   "new",
+                  "review",
+                  "review-scope",
                   "delete",
                   "status",
                   "config",
@@ -6996,9 +7285,14 @@ export default function taskExtension(
           }
           return;
         }
-        if (!command || command === "new") {
+        if (!command || command === "new" || command === "review") {
+          const intake = command === "review";
           if (args.length !== 1 || !args[0] || args[0].startsWith("--"))
-            throw new Error("A task ID is required. Usage: /task TASK-ID");
+            throw new Error(
+              intake
+                ? "Usage: /task review TASK-ID"
+                : "A task ID is required. Usage: /task TASK-ID",
+            );
           const root = projectRoot(ctx.cwd);
           const id = args[0];
           validateTaskId(id);
@@ -7006,6 +7300,10 @@ export default function taskExtension(
           const taskRuntime = parseRuntimeDir(root, id);
           const path = statePath(taskRuntime);
           if (existsSync(path)) {
+            if (intake)
+              throw new Error(
+                `Task ${id} already exists. Use /task ${id} to continue it.`,
+              );
             const mismatch = checkTaskLayout(path);
             if (mismatch)
               throw new Error(
@@ -7047,8 +7345,20 @@ export default function taskExtension(
             throw new Error(
               `Runtime directory already exists without task state: ${taskRuntime}`,
             );
+          const contextPath = join(artifactDir, "context.md");
+          const entry = intake ? "review-intake" : "research";
+          const state: TaskState = {
+            version: 1,
+            id,
+            projectRoot: root,
+            contextPath,
+            phase: entry,
+            currentStep: 1,
+            completedSteps: [],
+            sessions: {},
+          };
           let copyCurrentSession = false;
-          if (ctx.mode === "tui") {
+          if (!intake && ctx.mode === "tui") {
             const currentSession = ctx.sessionManager.getSessionFile();
             const choices = ["Start fresh"];
             if (
@@ -7064,26 +7374,21 @@ export default function taskExtension(
           mkdirSync(artifactDir, { recursive: true });
           mkdirSync(taskRuntime, { recursive: true });
           const ignoredRuntime = ignoreRuntimeDirectory(root, taskRuntime);
-          const contextPath = join(artifactDir, "context.md");
           writeFileSync(contextPath, `# ${id}\n`, "utf8");
-          const state: TaskState = {
-            version: 1,
-            id,
-            projectRoot: root,
-            contextPath,
-            phase: "research",
-            currentStep: 1,
-            completedSteps: [],
-            sessions: {},
-          };
+          if (intake)
+            updateTaskConfig(state, {
+              mode: "semi-auto",
+              manualReview: true,
+              autoCommit: false,
+            });
           const sourceSession = ctx.sessionManager.getSessionFile();
           if (!copyCurrentSession)
-            await selectPhaseModel(pi, ctx, state, "research", 1);
+            await selectPhaseModel(pi, ctx, state, entry, 1);
           const file =
             copyCurrentSession && sourceSession
               ? copyResearchSession(state, sourceSession, sessionDisplayName)
-              : createPhaseSession(state, "research", 1, sourceSession);
-          setSessionFor(state, "research", file);
+              : createPhaseSession(state, entry, 1, sourceSession);
+          setSessionFor(state, entry, file);
           saveState(state);
           try {
             rememberTask(state, taskStatePath(state));
@@ -7115,6 +7420,11 @@ export default function taskExtension(
                   `Task ${id} started in Research with a copy of the current session.`,
                   "info",
                 );
+              } else if (intake) {
+                fresh.ui.notify(
+                  `Task ${id} started in Review Intake. ${phaseHint(state)}`,
+                  "info",
+                );
               } else {
                 fresh.ui.notify(
                   `Task ${id} started in Research. Describe the problem, constraints, and expected outcome.`,
@@ -7135,6 +7445,26 @@ export default function taskExtension(
           return;
         }
         const state = acceptState ?? requireTask(ctx);
+        if (command === "review-scope") {
+          if (state.phase !== "review-intake" || !sessionMatches(ctx, state))
+            throw new Error(
+              "/task review-scope is only available in the active Review Intake session.",
+            );
+          const scope = inspectReviewScope(
+            state,
+            parseReviewScope(args).baseRef,
+          );
+          if (saveReviewScope(state, scope))
+            pi.sendMessage({
+              customType: REVIEW_SCOPE_RESET_TYPE,
+              content:
+                "The review scope or diff changed. Prior repair proposals are not carried forward; restate any proposals that still apply.",
+              display: true,
+            });
+          notifyReviewScope(ctx, state, scope.original.files);
+          setPhaseWidget(appVersion, ctx, state, true);
+          return;
+        }
         if (command === "next" || command === "accept") {
           transitionCommand = command;
           ctx.ui.setStatus(
@@ -7151,7 +7481,7 @@ export default function taskExtension(
             throw new Error(
               "/task next does not accept approval text. Use /task accept [NOTE].",
             );
-          const note = researchNote ?? args.join(" ").trim();
+          const note = freeFormNote ?? args.join(" ").trim();
           if (note.length > 4000)
             throw new Error(
               "Approval note is too long; keep it under 4000 characters.",
@@ -7194,6 +7524,10 @@ export default function taskExtension(
             );
             return;
           }
+          if (state.phase === "review-intake" && !state.reviewSource)
+            throw new Error(
+              "Select the review scope first: /task review-scope --worktree or /task review-scope --base REF.",
+            );
           const researchContext =
             state.phase === "research" ? readResearchContext(state) : undefined;
           const assessment = await assessTransition(
@@ -7203,6 +7537,22 @@ export default function taskExtension(
             note,
             researchContext,
           );
+          if (state.phase === "review-intake") {
+            if (
+              !transitionIsReady(ctx, command, {
+                ...assessment,
+                pendingProposal: "",
+              })
+            )
+              return;
+            sessionReplaced = await leaveReviewIntake(
+              ctx,
+              state,
+              command,
+              assessment,
+            );
+            return;
+          }
           if (!transitionIsReady(ctx, command, assessment)) return;
           if (state.phase === "manual-review") {
             sessionReplaced = await completeManualReview(

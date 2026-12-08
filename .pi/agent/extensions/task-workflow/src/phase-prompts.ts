@@ -14,6 +14,19 @@ import { taskDir } from "./task-state.ts";
 export const RESEARCH_CONTEXT_RULE =
   "Keep context.md as a standalone task summary with constraints, accepted decisions, and annotated links to supporting notes. Record durable findings in topical Markdown notes as you discover them, including evidence, rationale, and nonblocking uncertainties. Keep the links current; do not rely on the transition to recover findings from history.";
 
+/** Instructions for the read-only entry to a review task. */
+export function reviewIntakeInstructions(state: TaskState): string {
+  const scope = state.reviewSource
+    ? "Inspect the selected source in " +
+      join(taskDir(state), "review-original.diff") +
+      "."
+    : "Ask the user to choose the worktree or a branch base using /task review-scope --worktree or /task review-scope --base REF.";
+  return (
+    scope +
+    " Discuss any initial code concerns and separate concrete proposed repairs from questions for automated review. Do not edit code, commit, or write a review report. Use /task accept for proposed repairs or /task next if no repairs are proposed."
+  );
+}
+
 /** Describe the review inputs and scope for the saved round, including resumed turns. */
 export function reviewRoundScope(state: TaskState, step: number): string {
   const full = join(taskDir(state), `implementation-${step}.diff`);
@@ -30,7 +43,11 @@ export function reviewRoundScope(state: TaskState, step: number): string {
       previous && existsSync(previous)
         ? ` Read the preceding report in ${previous} and account for its unresolved findings.`
         : "";
-    return `Read the approved design and acceptance checks in ${design} and independently review the full step diff in ${full}.${carry}`;
+    const branch =
+      state.reviewSource?.baseRef !== undefined
+        ? " If the diff contains separate original and repair sections, evaluate the resulting code after the repairs, not the original version in isolation."
+        : "";
+    return `Read the approved design and acceptance checks in ${design} and independently review the full step diff in ${full}.${branch}${carry}`;
   }
   return `This is a focused follow-up, not a fresh audit. Read the preceding report in ${previous}, the changes since that round in ${delta}, and the approved design and acceptance checks in ${design}. Verify open findings and the agreed checks, including adjacent scenarios that exercise the same rule, and check for regressions caused by the delta. Carry forward unresolved findings; explain the disposition of each earlier open finding. You may consult the full step diff in ${full} for context or evidence. Add a new unrelated finding only if it is substantial, concrete, and reproducible.`;
 }
@@ -43,6 +60,10 @@ type PhaseDefinition = {
 
 /** Built-in instructions and default skill for every phase, including terminal sessions. */
 export const PHASE_DEFINITIONS: Readonly<Record<Phase, PhaseDefinition>> = {
+  "review-intake": {
+    defaultSkill: "task-review-intake",
+    prompt: ({ state }) => reviewIntakeInstructions(state),
+  },
   research: {
     defaultSkill: "task-research",
     prompt: ({ state, researchTools }) =>

@@ -55,7 +55,12 @@ export type Config = {
   >;
   phaseModels?: Partial<
     Record<
-      "research" | "roadmap" | "prepare" | "implement" | "review",
+      | "review-intake"
+      | "research"
+      | "roadmap"
+      | "prepare"
+      | "implement"
+      | "review",
       PhaseModel | null
     >
   >;
@@ -596,9 +601,14 @@ export function createTaskConfig<Color>(
         throw new Error(`phaseModels must be an object: ${path}`);
       for (const [phase, model] of Object.entries(values.phaseModels)) {
         if (
-          !["research", "roadmap", "prepare", "implement", "review"].includes(
-            phase,
-          )
+          ![
+            "review-intake",
+            "research",
+            "roadmap",
+            "prepare",
+            "implement",
+            "review",
+          ].includes(phase)
         )
           throw new Error(`Unknown phaseModels key ${phase}: ${path}`);
         if (model === null) continue;

@@ -38,6 +38,7 @@ type CommandContext = Parameters<Handler>[1];
 type Shortcut = Parameters<Host["registerShortcut"]>[1];
 type ArtifactTool = Parameters<Host["registerTool"]>[0];
 type Phase =
+  | "review-intake"
   | "research"
   | "roadmap"
   | "prepare"
@@ -63,6 +64,7 @@ type State = {
   pendingBaselineDir?: string;
   pendingHashes?: Record<string, string | null>;
   commitPendingHashes?: Record<string, string | null>;
+  commitPendingFiles?: string[];
   reviewPending?: boolean;
   reviewRound?: number;
   reviewSnapshot?: string;
@@ -184,6 +186,7 @@ function fixture(
   }
   let onStatus: (key: string, value?: string) => void = () => {};
   let onMessage: (message: Delivered) => void | Promise<void> = () => {};
+  let intakeChanges: string[] = [];
   let manualReviewFindings: string[] = [];
   let manualReviewFeedback: unknown = {
     agreedFindings: [],
@@ -546,6 +549,7 @@ function fixture(
                 typeof transitionProposal === "function"
                   ? transitionProposal(request.messages[0].content[0].text)
                   : transitionProposal,
+              intakeChanges,
               manualReviewFindings,
               manualReviewFeedback,
               researchHandoff: {
@@ -817,6 +821,9 @@ function fixture(
     },
     setMessageObserver: (observer: typeof onMessage) => {
       onMessage = observer;
+    },
+    setIntakeChanges: (changes: string[]) => {
+      intakeChanges = changes;
     },
     setManualFindings: (findings: string[]) => {
       manualReviewFindings = findings;
@@ -2436,6 +2443,187 @@ function initGit(f: Fixture) {
   git("commit", "-qm", "Baseline");
   return git;
 }
+
+it("rejects scope arguments on the command that creates a Review Intake task", async (t) => {
+  const f = fixture(t);
+  for (const flags of ["--worktree", "--base main"]) {
+    await f.run(`review ${id} ${flags}`);
+    assert.equal(f.notices.at(-1), "Usage: /task review TASK-ID");
+    assert.equal(existsSync(f.statePath), false);
+  }
+});
+
+it("starts read-only Review Intake, checks the selected scope, and reviews worktree changes without coding", async (t) => {
+  const f = fixture(t);
+  const git = initGit(f);
+  await f.run("review " + id);
+  assert.equal(f.state().phase, "review-intake", f.notices.join("\n"));
+  assert.ok(f.checkWrite()?.block);
+  await f.run("next");
+  assert.match(f.notices.at(-1)!, /Select the review scope first/);
+
+  writeFileSync(f.source, "export const value = 2;\n");
+  git("add", "example.ts");
+  writeFileSync(join(f.cwd, "new.ts"), "export const entry = 1;\n");
+  await f.run("review-scope --worktree");
+  const originalPath = join(dirname(f.contextPath), "review-original.diff");
+  assert.match(readFileSync(originalPath, "utf8"), /value = 2/);
+  assert.match(readFileSync(originalPath, "utf8"), /new\.ts/);
+  await f.run("accept");
+  assert.match(f.notices.at(-1)!, /No proposed repairs/);
+  f.setIntakeChanges(["Use value = 4."]);
+  await f.run("next");
+  assert.match(f.notices.at(-1)!, /Repairs are proposed/);
+  assert.equal(f.state().phase, "review-intake");
+  f.setIntakeChanges([]);
+
+  writeFileSync(f.source, "export const value = 3;\n");
+  await f.run("next");
+  assert.match(f.notices.at(-1)!, /diverged from the Intake preview/);
+  assert.equal(f.state().phase, "review-intake");
+  await f.run("review-scope --worktree");
+  f.cancelNextSwitch();
+  await f.run("next");
+  assert.equal(f.state().phase, "review-intake");
+  assert.equal(f.state().pendingBaselineDir, undefined);
+  await f.run("next");
+  assert.equal(f.state().phase, "review", f.notices.join("\n"));
+  assert.match(
+    readFileSync(join(dirname(f.contextPath), "implementation-1.diff"), "utf8"),
+    /value = 3/,
+  );
+  assert.equal(git("diff", "--cached", "--name-only"), "example.ts");
+  await f.editArtifact({
+    artifact: "review",
+    operation: "create",
+    content: "# Review\n\n## Findings\n\nNo findings.\n",
+  });
+  await f.settle();
+  assert.equal(f.state().phase, "manual-review", f.notices.join("\n"));
+  await f.run("next");
+  assert.equal(f.state().phase, "commit", f.notices.join("\n"));
+  assert.deepEqual(f.state().commitPendingFiles, ["example.ts", "new.ts"]);
+});
+
+it("routes accepted Intake repairs through the normal branch review loop and proposes only a repair commit", async (t) => {
+  const f = fixture(t);
+  const git = initGit(f);
+  git("branch", "base");
+  writeFileSync(f.source, "export const value = 2;\n");
+  git("commit", "-qam", "Original branch feature");
+  writeFileSync(join(f.cwd, "scratch.txt"), "Do not include this in review.\n");
+  await f.run("review " + id);
+  assert.equal(f.state().phase, "review-intake", f.notices.join("\n"));
+  await f.run("review-scope --base base");
+  assert.match(f.notices.join("\n"), /Excluded 1 unrelated local path/);
+  f.saveUserMessage("Please use a different initializer.");
+  f.setIntakeChanges(["Change the initializer to 3 in example.ts."]);
+  await f.run("accept use JavaScript's literal 3");
+  assert.equal(f.state().phase, "implement", f.notices.join("\n"));
+  assert.match(
+    f.messages.at(-1)!.content,
+    /Approved Intake repairs:[\s\S]+initializer to 3/,
+  );
+  assert.match(f.modelCalls.at(-1)!.input, /JavaScript's literal 3/);
+  writeFileSync(f.source, "export const value = 3;\n");
+  await f.settle();
+  assert.equal(f.state().phase, "review", f.notices.join("\n"));
+  const diff = readFileSync(
+    join(dirname(f.contextPath), "implementation-1.diff"),
+    "utf8",
+  );
+  assert.match(diff, /Original branch changes[\s\S]+value = 2/);
+  assert.match(diff, /Repairs relative to the reviewed HEAD[\s\S]+value = 3/);
+  assert.doesNotMatch(diff, /scratch\.txt/);
+  const clearReview = async () => {
+    await f.editArtifact({
+      artifact: "review",
+      operation: "create",
+      content: "# Review\n\n## Findings\n\nNo findings.\n",
+    });
+    await f.settle();
+    assert.equal(f.state().phase, "manual-review", f.notices.join("\n"));
+  };
+  await clearReview();
+  f.setManualFindings(["Use value = 4 instead."]);
+  await f.run("next");
+  assert.equal(f.state().phase, "implement", f.notices.join("\n"));
+  writeFileSync(f.source, "export const value = 4;\n");
+  await f.settle();
+  assert.equal(f.state().phase, "review", f.notices.join("\n"));
+  f.setManualFindings([]);
+  await clearReview();
+  await f.run("next");
+  assert.equal(f.state().phase, "commit", f.notices.join("\n"));
+  const commit = f.modelCalls.findLast(({ systemPrompt }) =>
+    systemPrompt.startsWith("Draft an English Git commit message"),
+  );
+  assert.match(
+    commit!.input,
+    /-export const value = 2;\s+\+export const value = 4;/,
+  );
+  assert.doesNotMatch(commit!.input, /value = 1|scratch\.txt/);
+  assert.deepEqual(f.state().commitPendingFiles, ["example.ts"]);
+  git("commit", "-qam", "Repair branch feature");
+  await f.run("next");
+  assert.equal(f.state().phase, "complete", f.notices.join("\n"));
+});
+
+it("reviews an already committed branch from its merge base and reaches Commit without a new patch", async (t) => {
+  const f = fixture(t);
+  const git = initGit(f);
+  git("checkout", "-qb", "base");
+  writeFileSync(
+    join(f.cwd, "base-only.txt"),
+    "Not part of the branch under review.\n",
+  );
+  git("add", "base-only.txt");
+  git("commit", "-qm", "Advance base independently");
+  git("checkout", "-qb", "feature", "HEAD^");
+  writeFileSync(f.source, "export const value = 2;\n");
+  git("commit", "-qam", "Original branch feature");
+  const head = git("rev-parse", "HEAD");
+  await f.run("review " + id);
+  await f.run("review-scope --base base");
+  await f.run("next");
+  assert.equal(f.state().phase, "review", f.notices.join("\n"));
+  const diff = readFileSync(
+    join(dirname(f.contextPath), "implementation-1.diff"),
+    "utf8",
+  );
+  assert.match(diff, /value = 2/);
+  assert.doesNotMatch(diff, /base-only\.txt/);
+  await f.editArtifact({
+    artifact: "review",
+    operation: "create",
+    content: "# Review\n\n## Findings\n\nNo findings.\n",
+  });
+  await f.settle();
+  assert.equal(f.state().phase, "manual-review", f.notices.join("\n"));
+  await f.run("next");
+  assert.equal(f.state().phase, "commit", f.notices.join("\n"));
+  assert.equal(f.state().commitPendingFiles, undefined);
+  await f.run("next");
+  assert.equal(f.state().phase, "complete", f.notices.join("\n"));
+  assert.equal(git("rev-parse", "HEAD"), head);
+});
+
+it("rejects branch Intake when local work overlaps the committed scope", async (t) => {
+  const f = fixture(t);
+  const git = initGit(f);
+  git("branch", "base");
+  writeFileSync(f.source, "export const value = 2;\n");
+  git("commit", "-qam", "Original branch feature");
+  writeFileSync(f.source, "export const value = 3;\n");
+  await f.run("review " + id);
+  await f.run("review-scope --base base");
+  assert.match(f.notices.at(-1)!, /Local changes overlap the branch review/);
+  assert.equal(f.state().phase, "review-intake");
+  assert.equal(
+    existsSync(join(dirname(f.contextPath), "review-original.diff")),
+    false,
+  );
+});
 
 it("lists only the reviewed step's files in the saved Manual review message", async (t) => {
   const f = fixture(t);
