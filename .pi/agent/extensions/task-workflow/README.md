@@ -1,14 +1,22 @@
 # Task workflow
 
-**Version: 2.13.1**
+**Version: 2.14.0**
 
 A [Pi](https://pi.dev/) extension for LLM-assisted coding tasks with phase-specific context and tool permissions. It guides tasks through research, planning, implementation, and review, using purpose-specific sessions and artifacts to manage context while limiting tool access at each stage.
 
 ## Changelog
 
-### 2.13.1
+### 2.14.0
 
 - Let users start a task with either a fresh Research session or a copy of the current conversation.
+- Start a task directly in Review Intake with `/task review TASK-ID`. Review local changes
+  or committed branch changes against a base ref. Explicitly accept proposed repairs, or
+  continue directly to automated Review when none are proposed. For branch reviews, Commit
+  includes only the repairs, not the original branch changes.
+- Keep interrupted phases paused while you discuss clarifications or reopen the saved session.
+  Use `/task resume` to continue in the same session without changing the workflow mode.
+- Combine Status and Statistics in `/task status`. Press Tab to switch views in the terminal
+  UI; plain output includes both. This replaces the separate `/task statistic` command.
 
 ### 2.13.0
 
