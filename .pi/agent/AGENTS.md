@@ -1,12 +1,3 @@
-## Response language
-
-Reply in the same language as the user's prompt. In particular, if the user writes in Russian,
-respond in Russian.
-
-## Markdown
-
-Markdown: 100 characters per line; links and tables exempt. Align table columns.
-
 ## Project knowledge base
 
 The project knowledge base is located at ~/.pi/agent/knowledge/projects/
