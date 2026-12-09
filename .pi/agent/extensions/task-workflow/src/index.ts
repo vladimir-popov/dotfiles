@@ -172,7 +172,7 @@ import {
   reviewFileHash,
   isLegacyReviewDigest,
   matchesManualCommitHash,
-  assertReviewedPathsTracked,
+  reviewedPathsToAdd,
   commitStep,
 } from "./change-evidence.ts";
 import {
@@ -4964,11 +4964,11 @@ async function prepareCommitPhase(
       );
     const autoCommit = effectiveSetting(state, "autoCommit");
     if (autoCommit) {
-      assertReviewedPathsTracked(state);
       if (!state.pendingAutoCommitEligible)
         throw new Error(
           "This step began with existing changes, so it cannot be committed automatically.",
         );
+      reviewedPathsToAdd(state);
     }
     const message = await draftCommitMessage(
       ctx,

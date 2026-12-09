@@ -4435,20 +4435,23 @@ for (const format of [
   });
 }
 
-it("blocks semi-auto Commit until the user adds every reviewed new path", async (t) => {
+it("auto-adds reviewed new files only after rechecking their contents", async (t) => {
   const f = fixture(t);
   await f.open(f.savedPhase("prepare"));
   const git = initGit(f);
-  const initialHead = git("rev-parse", "HEAD");
   f.writeGlobalConfig({
     mode: "semi-auto",
     autoCommit: true,
     manualReview: false,
   });
+  const exclude = join(f.cwd, ".git", "info", "exclude");
+  writeFileSync(exclude, "/.agents/\n/local1.ts\n");
   await f.run("next");
-  writeFileSync(join(f.cwd, "new.ts"), baselineSource);
+  const added = join(f.cwd, "new.ts");
+  writeFileSync(added, baselineSource);
   writeFileSync(join(f.cwd, "local[1].ts"), baselineSource);
-  rmSync(f.source);
+  writeFileSync(join(f.cwd, "local1.ts"), "// Unrelated ignored file\n");
+  git("rm", "--", "example.ts");
   await f.run("next");
   assert.equal(f.state().phase, "review", f.notices.join("\n"));
   f.writeArtifact(
@@ -4457,46 +4460,78 @@ it("blocks semi-auto Commit until the user adds every reviewed new path", async 
   );
   f.writeState({ ...f.state(), reviewPending: false });
 
+  f.setCommitDraft("");
   await f.run("next");
-  assert.equal(f.state().phase, "commit", f.notices.join("\n"));
-  const waiting = f.state();
-  assert.ok(!waiting.commitReady);
-  const notice = f.notices.at(-1)!;
-  assert.match(notice, /not tracked by Git/);
-  assert.match(notice, /- "new\.ts"/);
-  assert.match(notice, /- "local\[1\]\.ts"/);
-  assert.match(notice, /\/task next to retry/);
-  assert.deepEqual(f.dispatchedCommands, []);
-  assert.ok(
-    !f.modelCalls.some(({ systemPrompt }) =>
-      systemPrompt?.startsWith("Draft an English Git commit message"),
-    ),
-  );
-  assert.equal(git("diff", "--cached", "--name-only"), "");
-  assert.equal(git("rev-parse", "HEAD"), initialHead);
+  assert.equal(f.state().phase, "commit");
+  assert.match(f.notices.at(-1)!, /returned no commit title/);
 
-  git("add", "new.ts");
-  git("add", "-u", "--", "example.ts");
-  writeFileSync(
-    join(f.cwd, ".git", "info", "exclude"),
-    "/.agents/\n/local*.ts\n",
-  );
+  f.setCommitDraft("Add reviewed files and remove example");
+  writeFileSync(added, "// Modified after review\n");
   await f.run("next");
-  assert.deepEqual(f.state(), waiting);
-  assert.match(f.notices.at(-1)!, /- "local\[1\]\.ts"/);
-  assert.doesNotMatch(f.notices.at(-1)!, /new\.ts/);
-  assert.equal(git("rev-parse", "HEAD"), initialHead);
+  assert.equal(f.state().phase, "commit");
+  assert.match(f.notices.at(-1)!, /File changed after review: new\.ts/);
+  assert.equal(git("diff", "--cached", "--name-status"), "D\texample.ts");
 
-  git("--literal-pathspecs", "add", "-f", "--", "local[1].ts");
-  await f.run("accept");
-  assert.deepEqual(f.state(), waiting);
-  assert.match(f.notices.at(-1)!, /Use \/task next to retry auto-commit/);
-  assert.equal(git("rev-parse", "HEAD"), initialHead);
+  writeFileSync(added, baselineSource);
   await f.run("next");
   assert.equal(f.state().phase, "complete", f.notices.join("\n"));
   assert.equal(git("ls-tree", "--name-only", "HEAD"), "local[1].ts\nnew.ts");
   assert.equal(git("status", "--porcelain"), "");
 });
+
+for (const legacy of [false, true]) {
+  it(`requires manual staging when ${legacy ? "the baseline predates auto-add" : "a reviewed file was ignored at step start"}`, async (t) => {
+    const f = fixture(t);
+    await f.open(f.savedPhase("prepare"));
+    const git = initGit(f);
+    const initialHead = git("rev-parse", "HEAD");
+    f.writeGlobalConfig({
+      mode: "semi-auto",
+      autoCommit: true,
+      manualReview: false,
+    });
+    const exclude = join(f.cwd, ".git", "info", "exclude");
+    const local = "local/existing.ts";
+    if (!legacy) {
+      writeFileSync(exclude, "/.agents/\n/local/\n");
+      mkdirSync(join(f.cwd, "local"));
+      writeFileSync(join(f.cwd, local), baselineSource);
+    }
+    await f.run("next");
+    if (legacy) {
+      const path = join(f.state().pendingBaselineDir!, "manifest.json");
+      const manifest = JSON.parse(readFileSync(path, "utf8"));
+      delete manifest.autoAdd;
+      writeFileSync(path, JSON.stringify(manifest));
+    }
+    const manual = legacy ? "new.ts" : local;
+    writeFileSync(exclude, "/.agents/\n");
+    writeFileSync(join(f.cwd, "new.ts"), baselineSource);
+    await f.run("next");
+    assert.equal(f.state().phase, "review", f.notices.join("\n"));
+    f.writeArtifact(
+      "review-1-round-0.md",
+      "# Review: step 1\n\n## Findings\n\nNo findings.\n",
+    );
+    f.writeState({ ...f.state(), reviewPending: false });
+
+    await f.run("next");
+    assert.equal(f.state().phase, "commit", f.notices.join("\n"));
+    assert.ok(!f.state().commitReady);
+    const notice = f.notices.at(-1)!;
+    assert.match(notice, /could not be verified as new in this step/);
+    assert.ok(notice.includes(`- ${JSON.stringify(manual)}`));
+    if (!legacy) assert.doesNotMatch(notice, /- "new\.ts"/);
+    assert.equal(git("diff", "--cached", "--name-only"), "");
+    assert.equal(git("rev-parse", "HEAD"), initialHead);
+
+    git("add", "--", manual);
+    await f.run("next");
+    assert.equal(f.state().phase, "complete", f.notices.join("\n"));
+    assert.equal(git("status", "--porcelain"), "");
+    assert.equal(git("show", "HEAD:new.ts") + "\n", baselineSource);
+  });
+}
 
 it("starts Implementation with a staged file-to-directory replacement at baseline", async (t) => {
   const f = fixture(t);
@@ -5175,7 +5210,7 @@ it("does not auto-commit an empty model response", async (t) => {
   f.writeGlobalConfig({ autoCommit: true });
   f.setCommitDraft(" \n\n");
   await f.run("next");
-  writeFileSync(f.source, "export const value = 6;\n");
+  writeFileSync(join(f.cwd, "new.ts"), baselineSource);
   await f.run("next");
   assert.equal(f.state().phase, "review", f.notices.join("\n"));
   f.writeArtifact(
@@ -5187,6 +5222,7 @@ it("does not auto-commit an empty model response", async (t) => {
   assert.equal(f.state().phase, "commit", f.notices.join("\n"));
   assert.notEqual(f.state().commitReady, true);
   assert.match(f.notices.at(-1) ?? "", /returned no commit title/);
+  assert.equal(git("ls-files", "--", "new.ts"), "");
   assert.equal(git("rev-parse", "HEAD"), initialHead);
 });
 

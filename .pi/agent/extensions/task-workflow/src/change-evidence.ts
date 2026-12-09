@@ -57,6 +57,8 @@ export type Baseline = {
   paths: Map<string, string | null>;
   hashes: Map<string, string | null>;
   gitRepository: boolean;
+  /** Starting HEAD and ignored entries for a clean Git baseline; absent in older manifests. */
+  autoAdd?: { head: string | null; ignoredPaths: string[] };
 };
 
 function fileScopeEntry(state: TaskState, file: string) {
@@ -213,6 +215,7 @@ export function changedPaths(state: TaskState): string[] {
 /**
  * Create a step baseline, optionally copying filtered worktree entries within snapshot limits.
  * Git snapshots preserve symlink targets and treat replacement directories as absent entries.
+ * Clean Git baselines also record ignored entries so unignoring them does not count as creation.
  */
 export async function captureBaseline(
   state: TaskState,
@@ -227,11 +230,28 @@ export async function captureBaseline(
   const includes = config.include?.length ? config.include : undefined;
   const excludes = config.exclude ?? [];
   const matchesFilters = createFileFilter(includes, excludes);
+  const gitChanges = gitRepository ? changedPaths(state) : [];
+  const autoAdd =
+    gitRepository && gitChanges.length === 0
+      ? {
+          head: resolveGitHead(state.projectRoot),
+          ignoredPaths: git(state.projectRoot, [
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "-z",
+          ])
+            .split("\0")
+            .filter(Boolean),
+        }
+      : undefined;
   const files = (
     !snapshotLocalChanges
       ? []
       : gitRepository
-        ? changedPaths(state)
+        ? gitChanges
         : [...(await projectFiles(state, onProgress, filePaths))]
   ).filter(matchesFilters);
   if (filePaths) files.sort();
@@ -310,10 +330,11 @@ export async function captureBaseline(
         snapshot ? basename(snapshot) : null,
       ]),
       hashes: [...hashes],
+      autoAdd,
     }),
     "utf8",
   );
-  return { directory, paths, hashes, gitRepository };
+  return { directory, paths, hashes, gitRepository, autoAdd };
 }
 
 /** Load a previously captured baseline, including legacy manifest data. */
@@ -324,10 +345,12 @@ export function loadBaseline(directory: string): Baseline {
     gitRepository: boolean;
     paths: Array<[string, string | null]>;
     hashes?: Array<[string, string | null]>;
+    autoAdd?: Baseline["autoAdd"];
   };
   return {
     directory,
     gitRepository: manifest.gitRepository,
+    autoAdd: manifest.autoAdd,
     paths: new Map(
       manifest.paths.map(([file, snapshot]) => [
         file,
@@ -784,10 +807,13 @@ export function matchesManualCommitHash(
   );
 }
 
-/** Require each reviewed path to be in the index or be a reviewed, staged deletion. */
-export function assertReviewedPathsTracked(state: TaskState): void {
+/**
+ * Plan additions without modifying Git. Only reviewed entries proven absent from the
+ * clean step baseline can be added automatically; tracked paths need no preparation.
+ */
+export function reviewedPathsToAdd(state: TaskState): string[] {
   const files = state.pendingFiles || [];
-  if (!files.length) return;
+  if (!files.length) return [];
   const indexed = new Set(
     git(state.projectRoot, [
       "--literal-pathspecs",
@@ -799,7 +825,7 @@ export function assertReviewedPathsTracked(state: TaskState): void {
     ]).split("\0"),
   );
   const absent = files.filter((file) => !indexed.has(file));
-  if (!absent.length) return;
+  if (!absent.length) return [];
   const stagedDeletions = new Set(
     git(state.projectRoot, [
       "--literal-pathspecs",
@@ -817,18 +843,53 @@ export function assertReviewedPathsTracked(state: TaskState): void {
     (file) =>
       state.pendingHashes?.[file] !== "missing" || !stagedDeletions.has(file),
   );
-  if (untracked.length)
+  if (!untracked.length) return [];
+  const directory = state.pendingBaselineDir;
+  const baseline =
+    state.pendingAutoCommitEligible &&
+    directory &&
+    existsSync(join(directory, "manifest.json"))
+      ? loadBaseline(directory).autoAdd
+      : undefined;
+  const blocked =
+    !baseline || resolveGitHead(state.projectRoot) !== baseline.head
+      ? untracked
+      : untracked.filter((file) => {
+          const hash = state.pendingHashes?.[file];
+          if (!(hash?.startsWith("file:") || hash?.startsWith("symlink:")))
+            return true;
+          const ignored = baseline.ignoredPaths.some(
+            (path) =>
+              path === file || (path.endsWith("/") && file.startsWith(path)),
+          );
+          return (
+            ignored ||
+            !!(
+              baseline.head &&
+              git(state.projectRoot, [
+                "--literal-pathspecs",
+                "ls-tree",
+                "--full-tree",
+                baseline.head,
+                "--",
+                file,
+              ])
+            )
+          );
+        });
+  if (blocked.length)
     throw new Error(
       [
-        "Auto-commit is blocked. These reviewed paths are not tracked by Git:",
-        ...untracked.map((file) => `- ${JSON.stringify(file)}`),
+        "Auto-commit is blocked. These reviewed paths are not tracked by Git and could not be verified as new in this step:",
+        ...blocked.map((file) => `- ${JSON.stringify(file)}`),
         "",
-        "Add the listed files to Git yourself, then run /task next to retry.",
+        "If they belong in this commit, add them to Git yourself, then run /task next to retry.",
       ].join("\n"),
     );
+  return untracked;
 }
 
-/** Verify the reviewed paths and digests, then commit those tracked paths only. */
+/** Verify the reviewed paths and digests, stage proven new entries, and commit only those reviewed paths. */
 export function commitStep(
   state: TaskState,
   title: string,
@@ -855,7 +916,9 @@ export function commitStep(
       );
     }
   }
-  assertReviewedPathsTracked(state);
+  const additions = reviewedPathsToAdd(state);
+  if (additions.length)
+    git(state.projectRoot, ["--literal-pathspecs", "add", "--", ...additions]);
   git(state.projectRoot, [
     "--literal-pathspecs",
     "commit",
