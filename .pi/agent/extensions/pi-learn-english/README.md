@@ -39,6 +39,12 @@ are ignored by this extension. Run `/reload` after editing the file.
   and look for another improvement. This is model guidance, not an exact filter on the note's
   **Why** field. Omit the setting or use `[]` to skip no rules.
 
+`model` and `provider` also accept a whole-value environment variable reference, such as
+`"model": "$LLM_MODEL"`. Set it when launching Pi (for example, `LLM_MODEL=exact-model-id pi`).
+The extension reads the variable from Pi's environment when it loads settings. Unset, empty,
+or invalid values warn and fall back to the conversation model. Other settings are read as JSON
+literals.
+
 Run `/pi-learn-english` to see the loaded check probability, the feedback model and thinking
 level the extension would use in the current session, skipped rules, and any configuration
 warnings. The command does not change settings or send a feedback request.

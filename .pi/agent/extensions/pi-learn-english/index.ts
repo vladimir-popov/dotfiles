@@ -58,6 +58,12 @@ function identifier(value: unknown): value is string {
 	return typeof value === "string" && value.length > 0 && value === value.trim() && !UNSAFE_TEXT.test(value);
 }
 
+function resolveEnvReference(value: unknown): unknown {
+	if (typeof value !== "string") return value;
+	const reference = /^\$([A-Za-z_][A-Za-z0-9_]*)$/.exec(value);
+	return reference ? process.env[reference[1]] : value;
+}
+
 function thinkingLevel(value: unknown): value is ModelThinkingLevel {
 	return THINKING_LEVELS.some((level) => level === value);
 }
@@ -88,14 +94,16 @@ function loadSettings(): Settings {
 			settings.issues.push("chance must be a number from 0 to 1; checks disabled");
 		}
 	}
-	if (Object.hasOwn(section, "model") && !identifier(section.model)) {
-		settings.issues.push("model must be an exact model ID; using the conversation model if available");
+	const model = resolveEnvReference(section.model);
+	const provider = resolveEnvReference(section.provider);
+	if (Object.hasOwn(section, "model") && !identifier(model)) {
+		settings.issues.push("model must resolve to an exact model ID; using the conversation model if available");
 	}
-	if (Object.hasOwn(section, "provider") && !identifier(section.provider)) {
-		settings.issues.push("provider must be an exact provider ID; using the conversation model if available");
+	if (Object.hasOwn(section, "provider") && !identifier(provider)) {
+		settings.issues.push("provider must resolve to an exact provider ID; using the conversation model if available");
 	} else {
-		if (identifier(section.model)) settings.model = section.model;
-		if (identifier(section.provider)) settings.provider = section.provider;
+		if (identifier(model)) settings.model = model;
+		if (identifier(provider)) settings.provider = provider;
 	}
 	if (Object.hasOwn(section, "thinkingLevel")) {
 		if (thinkingLevel(section.thinkingLevel)) settings.thinkingLevel = section.thinkingLevel;
@@ -221,17 +229,19 @@ export default function learnEnglish(pi: ExtensionAPI) {
 		handler: async (_args, ctx) => {
 			if (!settings || ctx.mode !== "tui") return;
 			const { model, configured, reasoning, issues } = resolveModel(settings, ctx);
-			const feedbackModel = model
-				? `${model.provider}/${model.id} (${configured ? "configured" : "conversation model"})`
-				: "none (checks skipped)";
+			const settingValue = (value: string | undefined) => value ?? "(unset or unresolved)";
+			const fallbackModel = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "none";
 			ctx.ui.notify([
 				"Learn English settings",
 				`Chance: ${settings.chance}${settings.chance === 0 ? " (checks disabled)" : ""}`,
-				`Feedback model: ${feedbackModel}`,
+				`Configured model ID: ${settingValue(settings.model)}`,
+				`Configured provider ID: ${settingValue(settings.provider)}`,
+				`Fallback model: ${fallbackModel}`,
 				`Thinking level: ${model ? (reasoning ?? "off") : "n/a"}`,
 				settings.skipRules.length ? "Skipped rules:" : "Skipped rules: none",
 				...settings.skipRules.map((rule) => `  - ${rule}`),
 				...issues.map((issue) => `Warning: ${issue}`),
+				model ? (configured ? "Used configured model" : "Used fallback model") : "No model available",
 			].join("\n"), "info");
 		},
 	});

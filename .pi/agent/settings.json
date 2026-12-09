@@ -57,7 +57,8 @@
   },
   "learnEnglish": {
     "chance": 0.8,
-    "model": "gpt-6-luna",
+    "model": "$LLM_MODEL",
+    "provider": "$LLM_PROVIDER",
     "thinkingLevel": "low",
     "skipRules": [
       "Capitalize the first word of a sentence",
