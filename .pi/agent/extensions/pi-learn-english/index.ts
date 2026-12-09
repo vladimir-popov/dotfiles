@@ -31,6 +31,7 @@ interface Settings {
 	model?: string;
 	provider?: string;
 	thinkingLevel: ModelThinkingLevel;
+	skipRules: string[];
 	issues: string[];
 	warned: boolean;
 }
@@ -62,7 +63,9 @@ function thinkingLevel(value: unknown): value is ModelThinkingLevel {
 }
 
 function loadSettings(): Settings {
-	const settings: Settings = { chance: DEFAULT_CHANCE, thinkingLevel: "off", issues: [], warned: false };
+	const settings: Settings = {
+		chance: DEFAULT_CHANCE, thinkingLevel: "off", skipRules: [], issues: [], warned: false,
+	};
 	let root: unknown;
 	try {
 		root = JSON.parse(readFileSync(join(getAgentDir(), "settings.json"), "utf8").replace(/^\uFEFF/, ""));
@@ -98,10 +101,21 @@ function loadSettings(): Settings {
 		if (thinkingLevel(section.thinkingLevel)) settings.thinkingLevel = section.thinkingLevel;
 		else settings.issues.push("thinkingLevel is invalid; using off");
 	}
+	if (Object.hasOwn(section, "skipRules")) {
+		const { skipRules } = section;
+		if (!Array.isArray(skipRules)) {
+			settings.issues.push("skipRules must be an array; ignoring it");
+		} else {
+			settings.skipRules = skipRules.filter((rule) => noteField(rule, 300)).map((rule) => rule.trim());
+			if (settings.skipRules.length !== skipRules.length) {
+				settings.issues.push("skipRules entries must be non-empty single-line strings up to 300 characters; ignoring invalid entries");
+			}
+		}
+	}
 	return settings;
 }
 
-function selectModel(settings: Settings, ctx: ExtensionContext) {
+function resolveModel(settings: Settings, ctx: ExtensionContext) {
 	const active = ctx.model;
 	const provider = settings.provider ?? active?.provider;
 	const configured = settings.model && provider ? ctx.modelRegistry.find(provider, settings.model) : undefined;
@@ -117,12 +131,17 @@ function selectModel(settings: Settings, ctx: ExtensionContext) {
 		issues.push("thinkingLevel is unsupported by the feedback model; using off");
 		reasoning = "off";
 	}
-	if (!settings.warned && issues.length > 0) {
-		settings.warned = true;
-		ctx.ui.notify(`Learn English: ${issues.join(". ")}.`, "warning");
-	}
 	// Pi's main agent also leaves provider-neutral reasoning unset for off.
-	return { model, reasoning: reasoning === "off" ? undefined : reasoning };
+	return { model, configured: configured !== undefined, reasoning: reasoning === "off" ? undefined : reasoning, issues };
+}
+
+function selectModel(settings: Settings, ctx: ExtensionContext) {
+	const selection = resolveModel(settings, ctx);
+	if (!settings.warned && selection.issues.length > 0) {
+		settings.warned = true;
+		ctx.ui.notify(`Learn English: ${selection.issues.join(". ")}.`, "warning");
+	}
+	return selection;
 }
 
 function noteField(value: unknown, limit: number): value is string {
@@ -137,7 +156,7 @@ function validateNote(value: unknown): Note | undefined {
 	return { original, rewrite, reason };
 }
 
-/** Adds isolated English checks and transcript-only feedback to interactive Pi sessions. */
+/** Adds isolated English checks, transcript-only feedback, and a settings command to interactive Pi sessions. */
 export default function learnEnglish(pi: ExtensionAPI) {
 	let settings: Settings | undefined;
 	let current: Check | undefined;
@@ -164,12 +183,16 @@ export default function learnEnglish(pi: ExtensionAPI) {
 		}
 	}
 
-	async function request(check: Check, ctx: ExtensionContext, selection: ReturnType<typeof selectModel>) {
+	async function request(check: Check, ctx: ExtensionContext, selection: ReturnType<typeof selectModel>, skipRules: string[]) {
 		if (check !== current || !selection.model) return;
 		if (performance.now() >= check.deadline) return discard(check);
 		try {
+			const systemPrompt = skipRules.length === 0 ? INSTRUCTIONS : `${INSTRUCTIONS}\n\n` +
+				"The following JSON array lists correction rules the user wants to skip. " +
+				"Do not suggest changes based on these rules. Suggest a different improvement if one exists; otherwise return null.\n" +
+				JSON.stringify(skipRules);
 			const response = await ctx.modelRegistry.streamSimple(selection.model, {
-				systemPrompt: INSTRUCTIONS,
+				systemPrompt,
 				messages: [{ role: "user", content: check.text, timestamp: Date.now() }],
 			}, {
 				signal: check.controller.signal,
@@ -193,10 +216,37 @@ export default function learnEnglish(pi: ExtensionAPI) {
 		}
 	}
 
-	pi.registerEntryRenderer(ENTRY_TYPE, (entry) => {
+	pi.registerCommand("pi-learn-english", {
+		description: "Show effective Learn English settings",
+		handler: async (_args, ctx) => {
+			if (!settings || ctx.mode !== "tui") return;
+			const { model, configured, reasoning, issues } = resolveModel(settings, ctx);
+			const feedbackModel = model
+				? `${model.provider}/${model.id} (${configured ? "configured" : "conversation model"})`
+				: "none (checks skipped)";
+			ctx.ui.notify([
+				"Learn English settings",
+				`Chance: ${settings.chance}${settings.chance === 0 ? " (checks disabled)" : ""}`,
+				`Feedback model: ${feedbackModel}`,
+				`Thinking level: ${model ? (reasoning ?? "off") : "n/a"}`,
+				settings.skipRules.length ? "Skipped rules:" : "Skipped rules: none",
+				...settings.skipRules.map((rule) => `  - ${rule}`),
+				...issues.map((issue) => `Warning: ${issue}`),
+			].join("\n"), "info");
+		},
+	});
+
+	pi.registerEntryRenderer(ENTRY_TYPE, (entry, _options, theme) => {
 		const note = validateNote(entry.data);
 		if (!note) return;
-		return new Text(`English note\nOriginal: ${note.original}\nSuggestion: ${note.rewrite}\nWhy: ${note.reason}`, 1, 0);
+		const line = (label: string, value: string) =>
+			`${theme.bold(theme.fg("muted", label))} ${theme.fg("muted", value)}`;
+		return new Text([
+			theme.bold(theme.fg("accent", "English note")),
+			line("Original:", note.original),
+			line("Suggestion:", note.rewrite),
+			line("Why:", note.reason),
+		].join("\n"), 1, 0);
 	});
 
 	pi.on("session_start", (event, ctx) => {
@@ -231,7 +281,8 @@ export default function learnEnglish(pi: ExtensionAPI) {
 			timer: setTimeout(() => discard(check), DEADLINE_MS),
 		};
 		current = check;
-		setImmediate(() => void request(check, ctx, selection));
+		const { skipRules } = settings;
+		setImmediate(() => void request(check, ctx, selection, skipRules));
 	});
 	pi.on("before_agent_start", (event, ctx) => {
 		if (current?.phase === "submitted" && event.messageType === "user" && event.prompt === current.text &&

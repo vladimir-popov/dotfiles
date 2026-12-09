@@ -11,6 +11,18 @@
     "alt+o": "/preview-files",
     "alt+r": "/reload"
   },
+  "packages": [
+    "npm:pi-web-access",
+    "npm:pi-fast"
+  ],
+  "extensions": [
+    "~/Projects/nvim/pi-nvim/pi/pi-nvim.ts",
+    "~/Projects/pi-nyathing/src/index.ts"
+  ],
+  "extensionChangelogVersions": {
+    "{\"source\":\"npm:pi-web-access\",\"scope\":\"user\"}": "0.48.0",
+    "{\"source\":\"npm:pi-fast\",\"scope\":\"user\"}": "0.4.3"
+  },
   "pi-file-preview": {
     "viewer": "bat",
     "batTheme": "Catppuccin Frappe"
@@ -43,17 +55,14 @@
       "codemode"
     ]
   },
-  "packages": [
-    "npm:pi-web-access",
-    "npm:pi-fast"
-  ],
-  "extensions": [
-    "~/Projects/nvim/pi-nvim/pi/pi-nvim.ts",
-    "~/Projects/pi-nyathing/src/index.ts"
-  ],
-  "extensionChangelogVersions": {
-    "{\"source\":\"npm:pi-web-access\",\"scope\":\"user\"}": "0.48.0",
-    "{\"source\":\"npm:pi-fast\",\"scope\":\"user\"}": "0.4.3"
+  "learnEnglish": {
+    "chance": 0.8,
+    "model": "gpt-6-luna",
+    "thinkingLevel": "low",
+    "skipRules": [
+      "Capitalize the first word of a sentence",
+      "Ignore obvious typing slips, such as a stray repeated letter or an accidental adjacent-key press, when the intended word is clear. Still flag likely spelling mistakes, such as 'definately' for 'definitely'."
+    ]
   },
   "task-workflow": {
     "mode": "semi-auto",
