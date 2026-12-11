@@ -1011,7 +1011,7 @@ for (const phase of ["manual-review", "complete"] as const) {
     const taskConfig = join(dirname(f.statePath), "config.json");
     const writeSkill = (path: string, value: string | null) =>
       writeFileSync(path, JSON.stringify({ skills: { [phase]: value } }));
-    writeSkill(f.configPath, "global-skill");
+    f.writeGlobalConfig({ skills: { [phase]: "global-skill" } });
     assert.match(f.prompt().text, /configured phase skill "global-skill"/);
     writeSkill(projectConfig, "project-skill");
     assert.match(f.prompt().text, /configured phase skill "project-skill"/);
@@ -1152,12 +1152,10 @@ it("renders the grouped and colored status for preparation", async (t) => {
     "roadmap.md",
     "1. **First** — Details\n2. **Second** — Details\n3. Third — Details\n",
   );
-  writeFileSync(
-    f.configPath,
-    JSON.stringify({
-      skills: { roadmap: "make-roadmap", review: "global-review" },
-    }),
-  );
+  f.writeGlobalConfig({
+    mode: "manual",
+    skills: { roadmap: "make-roadmap", review: "global-review" },
+  });
   writeFileSync(
     join(dirname(dirname(f.statePath)), "config.json"),
     JSON.stringify({ skills: { review: "project-review" } }),
@@ -2407,14 +2405,11 @@ it("supports independent preparation skills and preserves the legacy tool defaul
   f.writeGlobalConfig(legacy);
   assert.deepEqual(f.prompt().tools, ["grep", "task_write_artifact", "find"]);
   assert.match(f.prompt().text, /configured phase skill "task-prepare"/);
-  writeFileSync(
-    f.configPath,
-    JSON.stringify({
-      phaseTools: { ...legacy.phaseTools, prepare: ["read"] },
-      additionalPhaseTools: { ...legacy.additionalPhaseTools, prepare: [] },
-      skills: { ...legacy.skills, prepare: null },
-    }),
-  );
+  f.writeGlobalConfig({
+    phaseTools: { ...legacy.phaseTools, prepare: ["read"] },
+    additionalPhaseTools: { ...legacy.additionalPhaseTools, prepare: [] },
+    skills: { ...legacy.skills, prepare: null },
+  });
   assert.deepEqual(f.prompt().tools, ["read", "task_write_artifact"]);
   assert.doesNotMatch(f.prompt().text, /configured phase skill/);
   writeFileSync(f.source, baselineSource);
@@ -2469,10 +2464,7 @@ it("initializes project and task config with the selected profile and parent ove
 it("uses task-scoped snapshot filters, including null overriding an inherited include", async (t) => {
   const f = fixture(t);
   await f.open(f.savedPhase("prepare"));
-  writeFileSync(
-    f.configPath,
-    JSON.stringify({ include: ["never.ts"], exclude: ["*.ts"] }),
-  );
+  f.writeGlobalConfig({ include: ["never.ts"], exclude: ["*.ts"] });
   writeFileSync(
     join(dirname(dirname(f.statePath)), "config.json"),
     JSON.stringify({ include: ["other.ts"] }),
@@ -3028,14 +3020,11 @@ it("lists only the reviewed step's files in the saved Manual review message", as
   const f = fixture(t);
   await f.open(f.savedPhase("prepare"));
   initGit(f);
-  writeFileSync(
-    f.configPath,
-    JSON.stringify({
-      mode: "semi-auto",
-      manualReview: true,
-      autoCommit: false,
-    }),
-  );
+  f.writeGlobalConfig({
+    mode: "semi-auto",
+    manualReview: true,
+    autoCommit: false,
+  });
   writeFileSync(join(f.cwd, "pre-existing.ts"), "export {};\n");
   await f.run("next");
   assert.equal(f.state().phase, "implement", f.notices.join("\n"));
@@ -3071,14 +3060,11 @@ for (const destination of ["review", "manual-review", "commit"] as const) {
     const f = fixture(t);
     await f.open(f.savedPhase("prepare"));
     initGit(f);
-    writeFileSync(
-      f.configPath,
-      JSON.stringify({
-        mode: "semi-auto",
-        manualReview: destination === "manual-review",
-        autoCommit: true,
-      }),
-    );
+    f.writeGlobalConfig({
+      mode: "semi-auto",
+      manualReview: destination === "manual-review",
+      autoCommit: true,
+    });
     await f.run("next");
     const baseline = f.state().pendingBaselineDir;
     assert.ok(baseline, f.notices.join("\n"));
@@ -3622,14 +3608,11 @@ it("uses scoped checkpoint limits and defers only explicitly selected nonblockin
   const f = fixture(t);
   await f.open(f.savedPhase("prepare"));
   initGit(f);
-  writeFileSync(
-    f.configPath,
-    JSON.stringify({
-      mode: "semi-auto",
-      manualReview: false,
-      reviewCyclesBeforePause: 3,
-    }),
-  );
+  f.writeGlobalConfig({
+    mode: "semi-auto",
+    manualReview: false,
+    reviewCyclesBeforePause: 3,
+  });
   writeFileSync(
     join(dirname(dirname(f.statePath)), "config.json"),
     JSON.stringify({ reviewCyclesBeforePause: 1 }),
@@ -4209,7 +4192,7 @@ it("revisits the design without discarding the original step baseline", async (t
   const f = fixture(t);
   await f.open(f.savedPhase("prepare"));
   initGit(f);
-  writeFileSync(f.configPath, JSON.stringify({ autoCommit: true }));
+  f.writeGlobalConfig({ autoCommit: true });
   writeFileSync(
     join(dirname(f.statePath), "config.json"),
     JSON.stringify({ reviewCyclesBeforePause: 1 }),
@@ -5110,10 +5093,7 @@ it("finishes a saved manual Commit with a legacy symlink hash", async (t) => {
   const f = fixture(t);
   await f.open(f.savedPhase("prepare"));
   const git = initGit(f);
-  writeFileSync(
-    f.configPath,
-    JSON.stringify({ mode: "manual", autoCommit: false }),
-  );
+  f.writeGlobalConfig({ mode: "manual", autoCommit: false });
   await f.run("next");
   symlinkSync("example.ts", join(f.cwd, "reviewed-link"));
   await f.run("next");
@@ -5208,10 +5188,7 @@ it("accepts omitted reviewed files only after the reviewed paths are clean", asy
   f.setUiMode("tui");
   await f.open(f.savedPhase("prepare"));
   const git = initGit(f);
-  writeFileSync(
-    f.configPath,
-    JSON.stringify({ mode: "manual", autoCommit: false }),
-  );
+  f.writeGlobalConfig({ mode: "manual", autoCommit: false });
   await f.run("next");
   const omitted = join(f.cwd, "omitted.ts");
   writeFileSync(omitted, baselineSource);
@@ -5297,10 +5274,7 @@ it("rejects a committed symlink in place of a newly reviewed regular file", asyn
   const f = fixture(t);
   await f.open(f.savedPhase("prepare"));
   const git = initGit(f);
-  writeFileSync(
-    f.configPath,
-    JSON.stringify({ mode: "manual", autoCommit: false }),
-  );
+  f.writeGlobalConfig({ mode: "manual", autoCommit: false });
   await f.run("next");
   const path = join(f.cwd, "reviewed.ts");
   writeFileSync(path, baselineSource);
@@ -5338,10 +5312,7 @@ it("rejects a committed gitlink in place of a reviewed deletion", async (t) => {
   const f = fixture(t);
   await f.open(f.savedPhase("prepare"));
   const git = initGit(f);
-  writeFileSync(
-    f.configPath,
-    JSON.stringify({ mode: "manual", autoCommit: false }),
-  );
+  f.writeGlobalConfig({ mode: "manual", autoCommit: false });
   await f.run("next");
   rmSync(f.source);
   await f.run("next");
