@@ -170,6 +170,7 @@ import {
   resolveReviewFilePaths,
   reviewFileScopeIsCurrent,
   reviewFileHash,
+  resolveGitHead,
   isLegacyReviewDigest,
   matchesManualCommitHash,
   reviewedPathsToAdd,
@@ -189,6 +190,10 @@ import {
   type TaskLink,
 } from "./pi-task-session.ts";
 import { createPhaseSessionWorkflow } from "./phase-session-workflow.ts";
+import {
+  changesCurrentRoadmapStep,
+  parseRoadmapItems,
+} from "./roadmap-replan.ts";
 const {
   configuredHotkeys,
   effectiveConfig,
@@ -226,6 +231,7 @@ function configuredPhaseTools(
   config: Config,
   phase: Phase,
 ): string[] {
+  if (phase === "replan") return [...READ_TOOLS, ARTIFACT_TOOL];
   const defaults = phase === "research" ? researchAllowedTools(pi) : READ_TOOLS;
   const toolOverrides =
     phase === "complete" ? undefined : config.phaseTools?.[phase];
@@ -305,6 +311,8 @@ const HELP = `Task workflow
 /task config init project   Create a project config with inherited settings
 /task config init task      Create a task config with inherited settings
 /task resume                Return to an active task; resume an interrupted run
+/task replan [NOTE]         Discuss a revised roadmap in a separate session
+/task replan cancel         Discard the proposal and return to the paused phase
 /task next                  Advance the current phase when it is ready
 /task accept [NOTE]         Agree to pending proposals and advance; otherwise act like /task next
 /task show [FILE.md]        Select or view an existing Markdown artifact without adding it to the session
@@ -458,6 +466,9 @@ function rebaseSessionRefs(
       : undefined,
     roadmap: sessions.roadmap
       ? rebaseMovedPath(sessions.roadmap, oldRoot, newRoot)
+      : undefined,
+    replan: sessions.replan
+      ? rebaseMovedPath(sessions.replan, oldRoot, newRoot)
       : undefined,
     prepare: rebaseMap(sessions.prepare),
     implement: rebaseMap(sessions.implement),
@@ -1036,6 +1047,7 @@ function relocateTask(
   addPath(relocated.sessions?.reviewIntake);
   addPath(relocated.sessions?.research);
   addPath(relocated.sessions?.roadmap);
+  addPath(relocated.sessions?.replan);
   for (const sessions of [
     relocated.sessions?.prepare,
     relocated.sessions?.implement,
@@ -1235,6 +1247,7 @@ function taskLastSessionTime(
     state.sessions?.reviewIntake,
     state.sessions?.research,
     state.sessions?.roadmap,
+    state.sessions?.replan,
     ...Object.values(state.sessions?.prepare || {}),
     ...Object.values(state.sessions?.implement || {}),
     ...Object.values(state.sessions?.review || {}).flat(),
@@ -1274,6 +1287,8 @@ function taskProgress(state: TaskState): string {
   if (state.phase === "review-intake") return "Scoping code review";
   if (state.phase === "research") return "Researching code";
   if (state.phase === "roadmap") return "Planning roadmap";
+  if (state.phase === "replan")
+    return `Replanning (step ${state.currentStep} paused)`;
   if (state.phase === "prepare" || state.phase === "implement") {
     const action = state.phase === "prepare" ? "Preparing" : "Implementing";
     return `${action} step ${state.currentStep}${total ? `/${total}` : ""}`;
@@ -1442,7 +1457,7 @@ async function taskStatus(
       ),
     );
 
-  if (STEP_PHASES.includes(state.phase)) {
+  if (STEP_PHASES.includes(state.phase) || state.phase === "replan") {
     line();
     line(part("Steps:", { ...amber, bold: true }));
     try {
@@ -1641,26 +1656,8 @@ function writeArtifact(
   return path;
 }
 
-function roadmapSteps(state: TaskState): { number: number; title: string }[] {
-  const text = readFileSync(roadmapPath(state), "utf8");
-  const steps = [...text.matchAll(/^([1-9]\d*)\.[ \t]+(\S[^\r\n]*)/gm)].map(
-    ([, number, content]) => ({
-      number: Number(number),
-      title: (
-        content.match(/^\*\*(.+?)\*\*/)?.[1] ??
-        content.split(/\s+[-–—]\s+/, 1)[0]
-      ).trim(),
-    }),
-  );
-  if (
-    !steps.length ||
-    steps.some(({ number }, index) => number !== index + 1)
-  ) {
-    throw new Error(
-      "roadmap.md must contain a top-level numbered list with consecutive steps starting at 1.",
-    );
-  }
-  return steps;
+function roadmapSteps(state: TaskState) {
+  return parseRoadmapItems(readFileSync(roadmapPath(state), "utf8"));
 }
 
 function stepCount(state: TaskState): number {
@@ -2557,11 +2554,13 @@ async function showContextualHelp(ctx: ExtensionContext): Promise<void> {
           new RegExp(`^\\s*${state.currentStep}\\.`).test(line),
         ) ?? "";
   }
-  const intakeHint =
+  const actionHint =
     state.phase === "review-intake"
       ? `\nReview Intake: ${phaseHint(state)}`
-      : "";
-  const facts = `Task: ${state.id}\nPhase: ${state.phase}\nStep: ${state.currentStep}\nCompleted steps: ${state.completedSteps.join(", ") || "none"}\nReview paused: ${Boolean(state.reviewPaused)}\nReview pending: ${Boolean(state.reviewPending)}\nStep context: ${stepContext || "none"}${intakeHint}`;
+      : state.phase === "replan"
+        ? `\nReplan: ${phaseHint(state)}`
+        : "";
+  const facts = `Task: ${state.id}\nPhase: ${state.phase}\nStep: ${state.currentStep}\nCompleted steps: ${state.completedSteps.join(", ") || "none"}\nReview paused: ${Boolean(state.reviewPaused)}\nReview pending: ${Boolean(state.reviewPending)}\nStep context: ${stepContext || "none"}${actionHint}`;
   const result = await ctx.modelRegistry.complete(
     model,
     {
@@ -2934,16 +2933,7 @@ function stepTitle(
   step = state.currentStep,
 ): string | undefined {
   try {
-    const roadmap = readFileSync(roadmapPath(state), "utf8");
-    const line = roadmap
-      .split(/\r?\n/)
-      .find((value) => value.startsWith(`${step}. `));
-    const title = (
-      line?.match(/^\d+\.\s+\*\*(.+?)\*\*(?:\s+[-–—])?/)?.[1] ||
-      line?.replace(/^\d+\.\s+/, "")
-    )
-      ?.replace(/\s+/g, " ")
-      .trim();
+    const title = roadmapSteps(state)[step - 1]?.title.replace(/\s+/g, " ");
     return title ? truncateToWidth(title, 28) : undefined;
   } catch {
     return undefined;
@@ -2955,11 +2945,8 @@ function roadmapStepSummary(
   step = state.currentStep,
 ): string | undefined {
   try {
-    const line = readFileSync(roadmapPath(state), "utf8")
-      .split(/\r?\n/)
-      .find((value) => value.startsWith(`${step}. `));
-    const summary = line
-      ?.replace(/^\d+\.\s+/, "")
+    const summary = roadmapSteps(state)
+      [step - 1]?.source.replace(/^\d+\.\s+/, "")
       .replace(/\*\*/g, "")
       .replace(/\s+/g, " ")
       .trim();
@@ -2979,6 +2966,8 @@ const STEP_PHASES: readonly Phase[] = [
 
 function phaseLabel(state: TaskState): string {
   if (state.phase === "review-intake") return "Review Intake";
+  if (state.phase === "replan")
+    return `Replan · step ${state.currentStep} paused`;
   const phase =
     state.phase === "research"
       ? "Research"
@@ -3026,6 +3015,8 @@ function sessionDisplayName(
 }
 
 function phaseHint(state: TaskState): string {
+  if (state.phase === "replan")
+    return "Discuss the draft; /task accept applies it, /task replan cancel returns without applying it.";
   if (interruptionPaused(state))
     return "Interrupted: discuss here, then use /task resume to continue work.";
   if (state.phase === "research")
@@ -3234,6 +3225,7 @@ function sessionReferences(state: TaskState): string[] {
     state.sessions?.reviewIntake,
     state.sessions?.research,
     state.sessions?.roadmap,
+    state.sessions?.replan,
     state.interruptedSession,
     ...Object.values(state.sessions?.prepare || {}),
     ...Object.values(state.sessions?.implement || {}),
@@ -3270,7 +3262,7 @@ function configuredModel(
   const config = state ? effectiveConfig(state) : readConfig();
   if (phase === "complete" || phase === "commit" || phase === "manual-review")
     return undefined;
-  const model = config.phaseModels?.[phase];
+  const model = config.phaseModels?.[phase === "replan" ? "roadmap" : phase];
   return phase === "prepare" && model === undefined
     ? config.phaseModels?.implement
     : model;
@@ -3353,7 +3345,224 @@ const { switchPhase, continueTaskSession, ensurePhaseSession } =
     },
   });
 
+function readReplanArtifact(state: TaskState, name: string): string {
+  validateTaskContextDirectory(state.projectRoot, state.id, taskDir(state));
+  const path = join(taskDir(state), name);
+  if (!lstatSync(path).isFile())
+    throw new Error(`Expected a regular file: ${path}`);
+  return readFileSync(path, "utf8");
+}
+
+function roadmapDigest(markdown: string): string {
+  return createHash("sha256").update(markdown).digest("hex");
+}
+
+function requireReplanSession(
+  ctx: ExtensionCommandContext,
+  state: TaskState,
+): void {
+  if (!ctx.isIdle())
+    throw new Error(
+      "Wait for Pi to finish or cancel the current turn before replanning.",
+    );
+  if (!sessionMatches(ctx, state))
+    throw new Error(
+      `This is not the active task session. Use /task ${state.id} to continue ${state.phase}.`,
+    );
+}
+
+async function startReplan(
+  ctx: ExtensionCommandContext,
+  state: TaskState,
+  note: string,
+): Promise<void> {
+  requireReplanSession(ctx, state);
+  if (state.phase === "replan")
+    throw new Error(
+      "A replan is already open. Discuss the draft, use /task accept, or use /task replan cancel.",
+    );
+  if (
+    state.phase !== "prepare" &&
+    state.phase !== "implement" &&
+    state.phase !== "review" &&
+    state.phase !== "manual-review" &&
+    state.phase !== "commit"
+  )
+    throw new Error(
+      "Replan is available while working on an approved roadmap step.",
+    );
+  if (state.reviewSource)
+    throw new Error(
+      "A review-only task has a fixed review scope. Use a regular task to plan follow-up work.",
+    );
+
+  const original = readReplanArtifact(state, "roadmap.md");
+  if (!parseRoadmapItems(original)[state.currentStep - 1])
+    throw new Error(
+      `Current step ${state.currentStep} is missing from roadmap.md.`,
+    );
+  const replan = {
+    from: state.phase,
+    wasInterrupted: interruptionPaused(state),
+    roadmapDigest: roadmapDigest(original),
+    draftName: `roadmap-draft-${randomUUID()}.md`,
+  } satisfies NonNullable<TaskState["replan"]>;
+  const draftPath = writeTaskArtifact(
+    state,
+    "custom",
+    "create",
+    original,
+    undefined,
+    replan.draftName,
+  );
+  let switched = false;
+  try {
+    switched = await switchPhase(
+      ctx,
+      state,
+      "replan",
+      state.currentStep,
+      `The ${replan.from} session for step ${state.currentStep} is paused. Discuss the roadmap in this separate session; do not change project code or the approved plan.${note ? `\n\nUser's reason for replanning:\n${note}` : " Ask what the user wants to change."}`,
+      undefined,
+      undefined,
+      { replan },
+    );
+  } finally {
+    if (!switched) rmSync(draftPath, { force: true });
+  }
+}
+
+async function finishReplan(
+  appVersion: string,
+  ctx: ExtensionCommandContext,
+  state: TaskState,
+  accept: boolean,
+): Promise<void> {
+  requireReplanSession(ctx, state);
+  const replan = state.replan;
+  if (state.phase !== "replan" || !replan)
+    throw new Error("No roadmap replan is open.");
+  const { currentStep: step } = state;
+  const source = sessionFor(state, replan.from);
+  if (!source || !existsSync(source))
+    throw new Error("The paused phase session is missing.");
+  const resumeUpdates: Partial<TaskState> = {
+    replan: undefined,
+    interruptedSession: replan.wasInterrupted ? source : undefined,
+  };
+  if (!accept) {
+    await switchPhase(
+      ctx,
+      state,
+      replan.from,
+      step,
+      undefined,
+      source,
+      undefined,
+      resumeUpdates,
+    );
+    return;
+  }
+
+  const readUnchangedRoadmap = () => {
+    const original = readReplanArtifact(state, "roadmap.md");
+    if (roadmapDigest(original) !== replan.roadmapDigest)
+      throw new Error(
+        "roadmap.md changed outside this replan. Cancel and start a new replan from the updated roadmap.",
+      );
+    return original;
+  };
+  const original = readUnchangedRoadmap();
+  if (!/^roadmap-draft-[0-9a-f-]{36}\.md$/.test(replan.draftName))
+    throw new Error("Invalid roadmap draft name.");
+  const draft = readReplanArtifact(state, replan.draftName);
+  const redesign = changesCurrentRoadmapStep(original, draft, step);
+  if (
+    redesign &&
+    replan.from === "commit" &&
+    (!state.pendingDiffRevision ||
+      resolveGitHead(state.projectRoot) !==
+        state.pendingDiffRevision.gitHeadAtDiff)
+  )
+    throw new Error(
+      "Cannot revise the current step in Commit: the reviewed Git revision changed or is unknown. Keep this step and add a follow-up instead.",
+    );
+  if (
+    redesign &&
+    replan.from !== "prepare" &&
+    (!state.pendingBaselineDir ||
+      !existsSync(join(state.pendingBaselineDir, "manifest.json")))
+  )
+    throw new Error(
+      "The original implementation baseline is missing. Keep the current step and add a follow-up instead.",
+    );
+
+  await switchPhase(
+    ctx,
+    state,
+    redesign ? "prepare" : replan.from,
+    step,
+    undefined,
+    redesign ? undefined : source,
+    async (fresh) => {
+      // An external edit can arrive while the session switch is being prepared.
+      readUnchangedRoadmap();
+      if (draft !== original)
+        writeTaskArtifact(state, "roadmap", "replace", draft);
+      setPhaseWidget(appVersion, fresh, state, true);
+      fresh.ui.notify(
+        redesign
+          ? `Roadmap approved. Step ${step} returns to preparation.`
+          : `Roadmap approved. Returned to the paused ${replan.from} session.`,
+        "info",
+      );
+      if (!redesign) return;
+      try {
+        await fresh.sendMessage(
+          {
+            customType: KICKOFF_TYPE,
+            content: `The user approved a revised scope for step ${step}. Read the new roadmap item and the existing design, if any. Preserve the work already done. Discuss what still applies and what must change, then update the design and its acceptance checks before resuming implementation.`,
+            display: false,
+          },
+          { triggerTurn: true },
+        );
+      } catch {
+        // Publication already succeeded. Keep Preparation active even if its turn cannot start.
+        fresh.ui.notify(
+          "The preparation kickoff did not start. Continue the discussion in this session.",
+          "warning",
+        );
+      }
+    },
+    redesign
+      ? {
+          replan: undefined,
+          completedSteps: state.completedSteps.filter(
+            (number) => number !== step,
+          ),
+          awaitingReview: undefined,
+          reviewPending: undefined,
+          reviewPaused: undefined,
+          reviewDiscussionPaused: undefined,
+          reviewApprovals: undefined,
+          reviewDeferredFindings: undefined,
+          reviewRepairReturns: 0,
+          reviewNeedsFull: !!state.pendingBaselineDir,
+          pendingFiles: undefined,
+          pendingHashes: undefined,
+          pendingDiffRevision: undefined,
+          commitPendingFiles: undefined,
+          commitPendingHashes: undefined,
+          commitReady: undefined,
+          commitResult: undefined,
+        }
+      : resumeUpdates,
+  );
+}
+
 function resumeKickoff(state: TaskState): string {
+  if (state.phase === "replan")
+    return "Continue discussing the saved roadmap draft without applying it. The original phase is still paused.";
   if (state.phase === "review-intake") return reviewIntakeInstructions(state);
   if (state.phase === "prepare")
     return `Resume final preparation for step ${state.currentStep}. Continue discussing the roadmap summary and agreed implementation/checks; read only relevant earlier step-result artifacts: ${previousStepResultPaths(state, state.currentStep).join(", ") || "none exist"}; update ${stepPath(state, state.currentStep)}. Do not edit project code until /task next finalizes the design and captures the baseline.`;
@@ -4996,15 +5205,11 @@ async function prepareCommitPhase(
   state.commitPendingHashes = commitPendingHashes;
   state.commitResult = result;
   state.commitReady = true;
-  if (state.pendingBaselineDir)
-    rmSync(state.pendingBaselineDir, { recursive: true, force: true });
-  state.pendingBaselineDir = undefined;
+  // Keep the baseline and diff provenance until the step closes: a manual
+  // commit proposal can still be superseded by a revised roadmap.
   state.pendingFiles = undefined;
   state.pendingHashes = undefined;
   state.pendingSummary = undefined;
-  state.pendingAutoCommitEligible = undefined;
-  state.pendingGitRepository = undefined;
-  state.pendingDiffRevision = undefined;
   saveState(state);
   setPhaseWidget(appVersion, ctx, state, true);
   await sendResult(result);
@@ -6422,6 +6627,14 @@ export default function taskExtension(
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       const state = requireTask(ctx);
+      if (
+        state.phase === "replan" &&
+        (params.artifact !== "custom" ||
+          params.filename !== state.replan?.draftName)
+      )
+        throw new Error(
+          "Replan can edit only its draft. /task accept applies the approved roadmap.",
+        );
       if (params.artifact === "custom") {
         if (params.step !== undefined)
           throw new Error(
@@ -6602,7 +6815,13 @@ export default function taskExtension(
       saveState(state);
     }
     if (state) updatePhaseUi(appVersion, pi, ctx, state, true);
-    if (!active || event.aborted || interruptionPaused(state)) return;
+    if (
+      !active ||
+      event.aborted ||
+      interruptionPaused(state) ||
+      state.phase === "replan"
+    )
+      return;
 
     try {
       if (await transitionNeedsInput(ctx, state)) return;
@@ -6705,6 +6924,8 @@ export default function taskExtension(
         "delete",
         "status",
         "resume",
+        "replan",
+        "replan cancel",
         "next",
         "accept",
         "show",
@@ -6776,6 +6997,15 @@ export default function taskExtension(
       let transitionCommand: "next" | "accept" | undefined;
       let sessionReplaced = false;
       try {
+        const replanPrefix = rawArgs.match(/^\s*replan(?=\s|$)/);
+        if (replanPrefix) {
+          const note = rawArgs.slice(replanPrefix[0].length).trim();
+          const state = requireTask(ctx);
+          if (note === "cancel")
+            await finishReplan(appVersion, ctx, state, false);
+          else await startReplan(ctx, state, note);
+          return;
+        }
         // Intake and Research approval notes are free-form text, not task-ID arguments.
         const acceptPrefix = rawArgs.match(/^\s*accept(?=\s|$)/);
         const acceptState = acceptPrefix ? requireTask(ctx) : undefined;
@@ -7651,6 +7881,17 @@ export default function taskExtension(
           return;
         }
         const state = acceptState ?? requireTask(ctx);
+        if (
+          state.phase === "replan" &&
+          (command === "next" || command === "accept")
+        ) {
+          if (command === "next" || args.length)
+            throw new Error(
+              "Edit the draft in the discussion, then use /task accept without a note, or /task replan cancel.",
+            );
+          await finishReplan(appVersion, ctx, state, true);
+          return;
+        }
         if (command === "next" || command === "accept") {
           transitionCommand = command;
           ctx.ui.setStatus(

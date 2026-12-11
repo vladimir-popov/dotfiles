@@ -3,6 +3,7 @@ export const TASK_PHASES = [
   "review-intake",
   "research",
   "roadmap",
+  "replan",
   "prepare",
   "implement",
   "review",
@@ -19,6 +20,7 @@ export type SessionRefs = {
   reviewIntake?: string;
   research?: string;
   roadmap?: string;
+  replan?: string;
   prepare?: Record<string, string>;
   implement?: Record<string, string>;
   review?: Record<string, string[]>;
@@ -99,6 +101,13 @@ export type TaskState = {
   reviewDeferredFindings?: string[];
   /** Recheck the full step after approving a revised design. */
   reviewNeedsFull?: boolean;
+  /** Pending roadmap discussion. The source session is kept in its normal phase reference. */
+  replan?: {
+    from: "prepare" | "implement" | "review" | "manual-review" | "commit";
+    wasInterrupted: boolean;
+    roadmapDigest: string;
+    draftName: string;
+  };
   /** Active phase session paused by an interrupted run until explicit resume or phase exit. */
   interruptedSession?: string;
   sessions?: SessionRefs;
@@ -119,6 +128,7 @@ export function sessionFor(
   if (phase === "review-intake") return sessions.reviewIntake;
   if (phase === "research") return sessions.research;
   if (phase === "roadmap") return sessions.roadmap;
+  if (phase === "replan") return sessions.replan;
   if (phase === "prepare") return sessions.prepare?.[String(step)];
   if (phase === "implement") return sessions.implement?.[String(step)];
   if (phase === "manual-review")
@@ -146,6 +156,7 @@ export function setSessionFor(
   if (phase === "review-intake") sessions.reviewIntake = file;
   else if (phase === "research") sessions.research = file;
   else if (phase === "roadmap") sessions.roadmap = file;
+  else if (phase === "replan") sessions.replan = file;
   else if (phase === "prepare") (sessions.prepare ??= {})[String(step)] = file;
   else if (phase === "implement")
     (sessions.implement ??= {})[String(step)] = file;

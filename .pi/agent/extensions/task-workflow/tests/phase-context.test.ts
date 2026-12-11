@@ -2033,6 +2033,190 @@ it("opens fresh Roadmap and Implementation preparation with focused kickoffs", a
   assert.equal(readFileSync(f.contextPath, "utf8"), originalContext);
 });
 
+it("replans future steps in a saved read-only session and resumes the same implementation", async (t) => {
+  const f = fixture(t);
+  await f.open(f.savedPhase("prepare"));
+  writeFileSync(f.source, baselineSource);
+  await f.run("next");
+  const before = f.state();
+  const implementation = f.session();
+  const work = "export const value = 2;\n";
+  writeFileSync(f.source, work);
+  await f.settle(true);
+
+  await f.run("replan Add tests for the new value");
+  assert.equal(f.state().phase, "replan", f.notices.join("\n"));
+  const draft = f.state().replan!.draftName;
+  const planning = f.session();
+  assert.notEqual(planning, implementation);
+  assert.match(f.messages.at(-1)!.content, /Add tests for the new value/);
+  assert.match(f.prompt().text ?? "", /approved.*saved draft/);
+  assert.ok(f.checkWrite()?.block);
+  await assert.rejects(
+    f.editArtifact({
+      artifact: "roadmap",
+      operation: "replace",
+      content: "blocked",
+    }),
+    /only its draft/,
+  );
+  const revised = roadmap + "2. **Add coverage** — Test the new value.\n";
+  await f.editArtifact({
+    artifact: "custom",
+    filename: draft,
+    operation: "replace",
+    content: revised,
+  });
+  const approved = join(dirname(f.contextPath), "roadmap.md");
+  await f.run("next");
+  assert.equal(f.state().phase, "replan");
+  assert.equal(readFileSync(approved, "utf8"), roadmap);
+
+  await f.open(implementation);
+  await f.run(id);
+  assert.equal(f.session(), planning);
+  f.cancelNextSwitch();
+  await f.run("accept");
+  assert.equal(f.state().phase, "replan");
+  assert.equal(readFileSync(approved, "utf8"), roadmap);
+  await f.run("accept");
+  assert.equal(f.session(), implementation);
+  assert.equal(f.state().phase, "implement");
+  assert.equal(f.state().interruptedSession, implementation);
+  assert.equal(f.state().pendingBaselineDir, before.pendingBaselineDir);
+  assert.equal(f.state().replan, undefined);
+  assert.equal(readFileSync(approved, "utf8"), revised);
+  assert.equal(readFileSync(f.source, "utf8"), work);
+});
+
+it("rejects edits to earlier steps and externally changed plans, then can cancel the replan", async (t) => {
+  const f = fixture(t);
+  const preparation = f.savedPhase("prepare", {
+    currentStep: 2,
+    completedSteps: [1],
+  });
+  const original =
+    roadmap +
+    "   Keep the public API unchanged.\n2. **Add coverage** — Test the new value.\n";
+  f.writeArtifact("roadmap.md", original);
+  const approved = join(dirname(f.contextPath), "roadmap.md");
+  await f.open(preparation);
+  await f.run("replan");
+  const draft = f.state().replan!.draftName;
+  await f.editArtifact({
+    artifact: "custom",
+    filename: draft,
+    operation: "replace",
+    content: original.replace(
+      "Keep the public API unchanged.",
+      "Change the public API.",
+    ),
+  });
+  await f.run("accept");
+  assert.match(f.notices.at(-1) ?? "", /Earlier step 1 cannot be changed/);
+  assert.equal(readFileSync(approved, "utf8"), original);
+
+  const external = original + "3. **Document behavior** — Update the guide.\n";
+  f.writeArtifact("roadmap.md", external);
+  await f.run("accept");
+  assert.match(f.notices.at(-1) ?? "", /changed outside this replan/);
+  await f.run("replan cancel");
+  assert.equal(f.session(), preparation);
+  assert.equal(f.state().phase, "prepare");
+  assert.equal(f.state().currentStep, 2);
+  assert.deepEqual(f.state().completedSteps, [1]);
+  assert.equal(readFileSync(approved, "utf8"), external);
+});
+
+it("replans a step from Commit without losing its baseline, but protects a committed step", async (t) => {
+  const f = fixture(t);
+  const git = initGit(f);
+  f.writeGlobalConfig({
+    mode: "semi-auto",
+    manualReview: false,
+    autoCommit: false,
+  });
+  await f.open(f.savedPhase("prepare"));
+  await f.run("next");
+  const baseline = f.state().pendingBaselineDir;
+  assert.ok(baseline);
+  const work = "export const value = 2;\n";
+  writeFileSync(f.source, work);
+  await f.run("next");
+  await f.editArtifact({
+    artifact: "review",
+    operation: "create",
+    content: "# Review\n\nNo remaining issues.\n",
+  });
+  await f.run("next");
+  assert.equal(f.state().phase, "commit", f.notices.join("\n"));
+  assert.ok(f.state().commitReady);
+  assert.equal(f.state().pendingBaselineDir, baseline);
+  const commit = f.session();
+  const reviewed = roadmap.replace(
+    "Update the example.",
+    "Update and validate the example.",
+  );
+  await f.run("replan");
+  await f.editArtifact({
+    artifact: "custom",
+    filename: f.state().replan!.draftName,
+    operation: "replace",
+    content: reviewed,
+  });
+  await f.run("accept");
+  assert.equal(f.state().phase, "prepare", f.notices.join("\n"));
+  assert.notEqual(f.session(), commit);
+  assert.equal(f.state().pendingBaselineDir, baseline);
+  assert.deepEqual(f.state().completedSteps, []);
+  assert.equal(f.state().commitReady, undefined);
+  assert.equal(readFileSync(f.source, "utf8"), work);
+  await f.run("next");
+  await f.run("next");
+  assert.equal(f.state().phase, "review");
+  assert.equal(f.state().reviewRound, 1);
+  assert.equal(f.state().reviewFocused, false);
+  assert.match(
+    readFileSync(join(dirname(f.contextPath), "implementation-1.diff"), "utf8"),
+    /\+export const value = 2;/,
+  );
+  await f.editArtifact({
+    artifact: "review",
+    operation: "create",
+    content: "# Review\n\nNo remaining issues.\n",
+  });
+  await f.run("next");
+  assert.equal(f.state().phase, "commit");
+  git("add", "example.ts");
+  git("commit", "-qm", "Update value");
+  await f.run("replan");
+  const draft = f.state().replan!.draftName;
+  const approved = readFileSync(
+    join(dirname(f.contextPath), "roadmap.md"),
+    "utf8",
+  );
+  await f.editArtifact({
+    artifact: "custom",
+    filename: draft,
+    operation: "replace",
+    content: approved.replace("Update value", "Redefine value"),
+  });
+  await f.run("accept");
+  assert.match(f.notices.at(-1) ?? "", /reviewed Git revision changed/);
+  await f.editArtifact({
+    artifact: "custom",
+    filename: draft,
+    operation: "replace",
+    content: approved + "2. **Validate value** — Add validation.\n",
+  });
+  await f.run("accept");
+  await f.run("next");
+  assert.equal(f.state().phase, "prepare");
+  assert.equal(f.state().currentStep, 2);
+  assert.equal(git("log", "-1", "--format=%s"), "Update value");
+  assert.equal(existsSync(baseline), false);
+});
+
 it("opens Step preparation for the next roadmap item after Commit", async (t) => {
   const f = fixture(t);
   f.setUiMode("tui");

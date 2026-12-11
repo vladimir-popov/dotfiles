@@ -15,7 +15,7 @@ export type PhaseModel = {
 };
 
 /** Workflow phases that accept configurable tool lists. */
-export type ToolPhase = Exclude<Phase, "complete">;
+export type ToolPhase = Exclude<Phase, "complete" | "replan">;
 
 /** Configured mechanism for removing task files. */
 export type DeleteMode = "trash" | "permanent";

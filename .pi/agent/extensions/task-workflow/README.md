@@ -1,10 +1,20 @@
 # Task workflow
 
-**Version: 2.14.1**
+**Version: 2.15.0**
 
 A [Pi](https://pi.dev/) extension for LLM-assisted coding tasks with phase-specific context and tool permissions. It guides tasks through research, planning, implementation, and review, using purpose-specific sessions and artifacts to manage context while limiting tool access at each stage.
 
 ## Changelog
+
+### 2.15.0
+
+- Use `/task replan [NOTE]` to pause an active step and discuss a saved roadmap draft in a
+  separate session. Apply it with `/task accept`, or return without changes with `/task replan cancel`.
+- Resume the same session when only future steps change. If the current step changes, return
+  to preparation with the working tree and original baseline intact for a full review.
+  Earlier steps and committed work stay unchanged.
+- Auto-commit now stages reviewed files and symlinks that can be verified as new since the
+  step began. Files without that evidence still need to be staged manually.
 
 ### 2.14.1
 
@@ -288,6 +298,8 @@ run.
 | `/task config init task`    | Create `.agents/task-workflow/<task-id>/config.json` with inherited settings; refuses to overwrite an existing file.                                                                                                                                           |
 | `/task resume`              | Return to the active task in this project. If multiple tasks are available, choose one in the terminal UI; outside it, use `/task TASK-ID` to select. Explicitly resume paused work or a pending review; otherwise open the saved session without starting a turn. |
 | `/task show [FILE.md]`      | Select an existing Markdown artifact or show the named file without adding it to the conversation. File names have completion.                                                                                                                                   |
+| `/task replan [NOTE]`       | Pause the current step and discuss a revised roadmap in a separate session. |
+| `/task replan cancel`       | Return to the paused phase without applying the draft. |
 | `/task next`                | Advance after checking the current discussion. In implementation preparation, finalize the design and begin work. Manual-review findings return to implementation; an empty review proceeds to commit. In commit, verify files or retry Git detection. |
 | `/task accept [NOTE]`       | Agree to pending proposals and advance. In semi-auto manual review, accept the proposed solution; accepted findings return to implementation, otherwise proceed to commit. In Commit, accept differences from review if all reviewed paths are clean, or skip the commit if Git is unavailable. |
 | `/task help`                | Explain the active task's current stopping point and the specific user input needed, using recent session context. Supports `en` and `ru` via the scoped `help_language` setting. |
@@ -335,6 +347,26 @@ shows `Task size` directly below `Total Usage`. It uses the same units and measu
 the picker but takes a separate snapshot when opened, so the values can differ. An unavailable
 measurement appears as `Task size: —`. Plain output and the separate historical, moved, index,
 and warning detail views do not show this field.
+
+### Replan an active step
+
+Use `/task replan [NOTE]` in Step preparation, Implementation, Review, Manual review, or Commit.
+The extension opens a separate read-only planning session with a saved `roadmap-draft-*.md`.
+Discuss the changes there. `/task accept` applies the saved draft; `/task replan cancel` resumes the
+paused session without applying it. Opening the task again returns to the saved replan while it is pending.
+
+- **Future steps only:** add, remove, reorder, or redefine them, keeping the numbering consecutive.
+  Approval returns to the same session. It does not resume an interrupted implementation turn.
+- **Changed current step:** keep its number. Approval opens fresh Step preparation without touching
+  the working tree. If implementation already started, the original baseline is retained for a full
+  review against the revised design; prior review and commit approvals do not carry over.
+- **Earlier steps or a current step that has already been committed:** leave them unchanged and add
+  a follow-up step. In Commit, redefinition also requires the original baseline and the reviewed Git
+  revision; older tasks may no longer have this evidence.
+
+If `roadmap.md` was edited outside the replan session, cancel and start a new replan so the draft
+cannot overwrite those edits. The command is for active roadmap steps, not completed tasks or
+single-scope tasks created with `/task review`.
 
 ### Start from code review
 
@@ -1190,9 +1222,8 @@ Before editing begins, the extension captures a baseline under the task director
 copies existing changed files and later combines their before/after patches with Git's diff for
 newly changed files. Without Git, it snapshots regular project files except the task directory,
 `.git` directories, and symbolic links. It compares changed files using `git diff --no-index`, which
-requires the Git executable but not a repository. The baseline remains through repair and review
-rounds. It is removed once the commit result is ready, or during step cleanup if the commit is
-skipped.
+requires the Git executable but not a repository. The baseline remains through repair, review,
+and Commit so a replan can reuse it. It is removed when the step completes.
 
 The defaults limit a snapshot to 4,000 files and 100 MiB. The extension checks those limits before
 copying and does not start implementation when either is exceeded. `implementation-N.diff` contains

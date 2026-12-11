@@ -92,6 +92,11 @@ export const PHASE_DEFINITIONS: Readonly<Record<Phase, PhaseDefinition>> = {
     prompt: () =>
       `Discuss the roadmap. Update context.md when agreed facts change, then present a complete revised numbered roadmap. Draft roadmap.md as decisions settle.`,
   },
+  replan: {
+    defaultSkill: "task-roadmap",
+    prompt: ({ state }) =>
+      `Discuss a revised roadmap while the ${state.replan?.from} phase of step ${state.currentStep} is paused. Read the approved ${roadmapPath(state)} and the saved draft ${join(taskDir(state), state.replan?.draftName ?? "")}. Inspect the current design, relevant results or review evidence, and project files read-only as needed. Use task_write_artifact with artifact "custom", filename "${state.replan?.draftName}", and operation "replace" to save the complete revised numbered roadmap in English in the draft only. Preserve every earlier item verbatim, including multiline details. Keep the current number; if only later items change, preserve the current item verbatim too. If the current step already has a commit, plan any further changes as a new step. Summarize what changes and whether approval returns to the paused session or to step preparation. Only /task accept applies the draft. /task replan cancel returns to the paused phase without applying it.`,
+  },
   prepare: {
     defaultSkill: "task-prepare",
     prompt: ({ state }) =>

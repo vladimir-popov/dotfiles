@@ -38,7 +38,7 @@ export function createPhaseSessionWorkflow<Context, Fresh>(
     state: TaskState,
     phase: Phase,
     step: number,
-    kickoff: PhaseKickoff,
+    kickoff: PhaseKickoff | undefined,
     existing?: string,
     afterSwitch?: (fresh: Fresh) => Promise<void>,
     destinationUpdates?: Partial<TaskState>,
@@ -53,10 +53,10 @@ export function createPhaseSessionWorkflow<Context, Fresh>(
         step,
         parent,
       );
+    delete state.interruptedSession;
     Object.assign(state, destinationUpdates);
     state.phase = phase;
     state.currentStep = step;
-    delete state.interruptedSession;
     if (!existing) setSessionFor(state, phase, file, step);
     saveState(state);
     try {

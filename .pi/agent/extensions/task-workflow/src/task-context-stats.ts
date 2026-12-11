@@ -180,6 +180,7 @@ async function sessionFiles(state: TaskState, currentSession?: string) {
   add(refs?.reviewIntake, "review-intake");
   add(refs?.research, "research");
   add(refs?.roadmap, "roadmap");
+  add(refs?.replan, "replan");
   for (const phase of ["prepare", "implement", "review", "commit"] as const) {
     for (const entry of Object.values(refs?.[phase] ?? {}).flat())
       add(entry, phase);

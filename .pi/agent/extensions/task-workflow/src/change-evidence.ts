@@ -371,7 +371,8 @@ function worktreeEntry(path: string) {
   }
 }
 
-function resolveGitHead(root: string): string | null {
+/** Return the full HEAD commit, or null if HEAD cannot be resolved. */
+export function resolveGitHead(root: string): string | null {
   try {
     return git(root, ["rev-parse", "--verify", "HEAD^{commit}"]);
   } catch {
