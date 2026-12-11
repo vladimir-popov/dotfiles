@@ -169,6 +169,7 @@ export function configuredPhaseSkill(
   config: Config,
   phase: Phase,
 ): string | null {
+  if (phase === "commit") return null; // Pi discovers skills for the Commit turn.
   const skill = config.skills?.[phase];
   return skill === undefined ? PHASE_DEFINITIONS[phase].defaultSkill : skill;
 }

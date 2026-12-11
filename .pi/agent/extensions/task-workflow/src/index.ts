@@ -176,10 +176,7 @@ import {
   reviewedPathsToAdd,
   commitStep,
 } from "./change-evidence.ts";
-import {
-  type DraftedCommitMessage,
-  parseCommitMessage,
-} from "./task-commit-message.ts";
+import { parseCommitMessage } from "./task-commit-message.ts";
 import {
   applyPhaseModel,
   copyResearchSession,
@@ -209,6 +206,8 @@ const {
 
 const ARTIFACT_TOOL = "task_write_artifact";
 const REVIEW_SCOPE_TOOL = "task_select_review_source";
+const COMMIT_DRAFT_TOOL = "task_submit_commit_message";
+const COMMIT_DRAFT_KICKOFF = "task-workflow-commit-draft";
 const ARTIFACT_OPERATION_RULE =
   "Use task_write_artifact to edit standard and custom Markdown artifacts in every task phase. Every call requires an operation: create, append, replace_text, or replace. create fails if the file exists; other operations require an existing file. replace_text needs one unique exact partial oldText match; use replace for full-file replacement. Standard artifact paths are selected by kind and optional step; custom artifacts are Markdown basenames in the task context directory.";
 const ARTIFACT_LANGUAGE_RULE =
@@ -252,7 +251,7 @@ function configuredPhaseTools(
     baseTools,
     additionalTools,
     ARTIFACT_TOOL,
-  ).filter((tool) => tool !== REVIEW_SCOPE_TOOL);
+  ).filter((tool) => tool !== REVIEW_SCOPE_TOOL && tool !== COMMIT_DRAFT_TOOL);
   return phase === "review-intake" ? [...tools, REVIEW_SCOPE_TOOL] : tools;
 }
 
@@ -274,7 +273,7 @@ function phaseActiveTools(
       ARTIFACT_TOOL,
       ...(config.additionalPhaseTools?.implement || []),
     ]),
-  ].filter((tool) => tool !== REVIEW_SCOPE_TOOL);
+  ].filter((tool) => tool !== REVIEW_SCOPE_TOOL && tool !== COMMIT_DRAFT_TOOL);
 }
 
 function researchAllowedTools(pi: Pick<ExtensionAPI, "getAllTools">): string[] {
@@ -1771,74 +1770,37 @@ function backgroundModel(
     : model;
 }
 
-async function draftCommitMessage(
-  ctx: ExtensionCommandContext,
-  state: TaskState,
-  step: number,
-  config: Config,
-): Promise<DraftedCommitMessage> {
-  const model = backgroundModel(ctx, config, "commitMessage");
-  if (!model)
-    throw new Error("Select a model before drafting the commit message.");
-  const diff = readFileSync(
-    state.reviewSource?.baseRef !== undefined
-      ? join(state.pendingBaselineDir!, state.reviewSnapshot!, "commit.diff")
-      : join(taskDir(state), `implementation-${step}.diff`),
-    "utf8",
+function commitDraftPending(state: TaskState): boolean {
+  return (
+    state.phase === "commit" &&
+    !state.commitReady &&
+    !!state.pendingFiles?.length
   );
-  const user: Message = {
-    role: "user",
-    content: [
-      {
-        type: "text",
-        text: `Task: ${state.id}\nStep: ${step}\nWorker summary:\n${state.pendingSummary || "(none)"}\n\nChanges in this step:\n${diff}`,
-      },
-    ],
-    timestamp: Date.now(),
-  };
-  const skillName = configuredPhaseSkill(config, "commit");
-  const skill =
-    skillName &&
-    ctx
-      .getSystemPromptOptions()
-      .skills?.find(
-        (entry) => entry.name === skillName && !entry.disableModelInvocation,
-      );
-  let skillGuidance = "";
-  if (skill) {
-    try {
-      const instructions = readFileSync(skill.filePath, "utf8");
-      skillGuidance = `
+}
 
-Use the following skill as supplementary guidance, including its preference for whether to include a body.
-
-${instructions}`;
-    } catch {
-      // An unavailable skill does not block Commit.
-    }
-  }
-  const response = await ctx.modelRegistry.complete(
-    model,
-    {
-      systemPrompt: `Draft an English Git commit message for exactly the supplied changes. Return only the plain-text commit message, with a concise, specific, preferably imperative title on the first line. A body is optional; if included, place it after a blank line and explain substantive changes and purpose without duplicating the title. Do not add a preamble or wrap the message in Markdown fences. Write the body as natural prose or bullets; line wrapping is applied afterward. Describe only changes supported by the diff and summary; do not invent details, tests, or outcomes.${skillGuidance}`,
-      messages: [user],
-    },
-    {
-      cacheRetention: "none",
-      sessionId: uuidv7(),
-      ...backgroundThinkingOptions(config, "commitMessage"),
-    } as never,
-  );
-  if (response.stopReason === "error" || response.stopReason === "aborted")
-    throw new Error(
-      "Commit-message generation failed. The commit phase remains open; use /task next to retry.",
+function commitDraftOffered(ctx: ExtensionContext): boolean {
+  return ctx.sessionManager
+    .getEntries()
+    .some(
+      (entry) =>
+        entry.type === "custom_message" &&
+        entry.customType === COMMIT_DRAFT_KICKOFF,
     );
-  const text = response.content
-    .filter((part) => part.type === "text")
-    .map((part) => part.text)
-    .join("\n")
-    .trim();
-  return parseCommitMessage(text, state, step);
+}
+
+function commitDraftPath(state: TaskState): string {
+  return state.reviewSource?.baseRef !== undefined
+    ? join(state.pendingBaselineDir!, state.reviewSnapshot!, "commit.diff")
+    : join(taskDir(state), `implementation-${state.currentStep}.diff`);
+}
+
+function commitDraftKickoff(state: TaskState) {
+  const diff = commitDraftPath(state);
+  return {
+    customType: COMMIT_DRAFT_KICKOFF,
+    content: `Prepare a Git commit message. Read the supplied diff at ${diff}; it is the complete scope for this commit. Do not discover or select other changes. Use any applicable skill available in Pi. Submit only the finished commit message with ${COMMIT_DRAFT_TOOL}; do not commit or stage files.`,
+    display: false,
+  };
 }
 
 type ResearchDiscussion = {
@@ -3258,10 +3220,17 @@ function sessionMatches(ctx: ExtensionContext, state: TaskState): boolean {
 function configuredModel(
   phase: Phase,
   state?: TaskState,
+  provider?: string,
 ): PhaseModel | null | undefined {
   const config = state ? effectiveConfig(state) : readConfig();
-  if (phase === "complete" || phase === "commit" || phase === "manual-review")
+  if (phase === "commit") {
+    const setting = config.backgroundModels?.commitMessage;
+    const selectedProvider = setting?.provider ?? provider;
+    if (setting && selectedProvider)
+      return { ...setting, provider: selectedProvider };
     return undefined;
+  }
+  if (phase === "complete" || phase === "manual-review") return undefined;
   const model = config.phaseModels?.[phase === "replan" ? "roadmap" : phase];
   return phase === "prepare" && model === undefined
     ? config.phaseModels?.implement
@@ -3274,7 +3243,13 @@ async function selectPhaseModel(
   phase: Phase,
   step: number,
 ): Promise<void> {
-  await applyPhaseModel(pi, ctx, configuredModel(phase, state), phase, step);
+  await applyPhaseModel(
+    pi,
+    ctx,
+    configuredModel(phase, state, ctx.model?.provider),
+    phase,
+    step,
+  );
 }
 function createPhaseSession(
   state: TaskState,
@@ -3553,6 +3528,7 @@ async function finishReplan(
           pendingDiffRevision: undefined,
           commitPendingFiles: undefined,
           commitPendingHashes: undefined,
+          commitDraft: undefined,
           commitReady: undefined,
           commitResult: undefined,
         }
@@ -4665,6 +4641,7 @@ async function completeReviewedStep(
     commitPendingFiles: undefined,
     commitPendingHashes: undefined,
     commitResult: undefined,
+    commitDraft: undefined,
     commitReady: false,
   };
   // Preserve the pause on a cancelled switch, without changing the existing
@@ -5101,12 +5078,20 @@ function beginCommitPhase(
     async (fresh) => {
       try {
         await onEntry?.(fresh);
-        await prepareCommitPhase(appVersion, fresh, state, (content) =>
-          fresh.sendMessage(
-            { customType: "task-commit", content, display: true },
-            { triggerTurn: false },
-          ),
+        await prepareCommitPhase(
+          appVersion,
+          fresh,
+          state,
+          (content) =>
+            fresh.sendMessage(
+              { customType: "task-commit", content, display: true },
+              { triggerTurn: false },
+            ),
+          () =>
+            fresh.sendMessage(commitDraftKickoff(state), { triggerTurn: true }),
         );
+        // Pi can finish the drafting turn and replace this session before sendMessage returns.
+        if (commitDraftPending(state)) return;
         if (
           effectiveSetting(state, "mode") === "semi-auto" &&
           effectiveSetting(state, "autoCommit") &&
@@ -5143,9 +5128,10 @@ function autoCommitNeedsFreshReview(state: TaskState): boolean {
 
 async function prepareCommitPhase(
   appVersion: string,
-  ctx: ExtensionCommandContext,
+  ctx: ExtensionContext,
   state: TaskState,
   sendResult: (content: string) => Promise<void> | void,
+  requestDraft?: () => Promise<void> | void,
 ): Promise<void> {
   if (state.phase !== "commit" || state.commitReady) return;
   const n = state.currentStep;
@@ -5179,30 +5165,39 @@ async function prepareCommitPhase(
         );
       reviewedPathsToAdd(state);
     }
-    const message = await draftCommitMessage(
-      ctx,
-      state,
-      n,
-      effectiveConfig(state),
-    );
+    const diff = commitDraftPath(state);
+    if (!existsSync(diff) || !lstatSync(diff).isFile())
+      throw new Error(
+        `The reviewed commit diff is missing or not a regular file: ${diff}`,
+      );
+    if (!state.commitDraft) {
+      if (requestDraft) {
+        if (!backgroundModel(ctx, effectiveConfig(state), "commitMessage"))
+          throw new Error("Select a model before drafting the commit message.");
+        await requestDraft();
+      }
+      return;
+    }
+    const message = parseCommitMessage(state.commitDraft, state, n);
     const commitText = message.body
       ? `${message.title}\n\n${message.body}`
       : message.title;
+    if (message.fallback)
+      throw new Error(
+        "The model returned no commit title. Use /task next to retry.",
+      );
     if (autoCommit) {
-      if (message.fallback)
-        throw new Error(
-          "The model returned no commit title, so auto-commit was skipped. Use /task next to retry.",
-        );
       const sha = commitStep(state, message.title, message.body);
       result = `Committed step ${n} as ${sha}:\n\n${commitText}`;
     } else {
-      result = `${message.fallback ? "Fallback commit proposal" : `Suggested commit for step ${n}`}:\n\n${commitText}`;
+      result = `Suggested commit for step ${n}:\n\n${commitText}`;
       commitPendingFiles = [...state.pendingFiles];
       commitPendingHashes = { ...(state.pendingHashes || {}) };
     }
   }
   state.commitPendingFiles = commitPendingFiles;
   state.commitPendingHashes = commitPendingHashes;
+  delete state.commitDraft;
   state.commitResult = result;
   state.commitReady = true;
   // Keep the baseline and diff provenance until the step closes: a manual
@@ -5311,8 +5306,13 @@ async function finishCommitPhase(
       hasGitRepository(state.projectRoot)
     )
       return restartReviewForLegacyAutoCommit(ctx, state);
-    await prepareCommitPhase(appVersion, ctx, state, (content) =>
-      pi.sendMessage({ customType: "task-commit", content, display: true }),
+    await prepareCommitPhase(
+      appVersion,
+      ctx,
+      state,
+      (content) =>
+        pi.sendMessage({ customType: "task-commit", content, display: true }),
+      () => pi.sendMessage(commitDraftKickoff(state), { triggerTurn: true }),
     );
     if (
       !state.commitReady ||
@@ -5367,6 +5367,7 @@ async function finishCommitPhase(
   delete state.commitPendingFiles;
   delete state.commitPendingHashes;
   delete state.commitReady;
+  delete state.commitDraft;
   delete state.commitResult;
   if (state.pendingBaselineDir)
     rmSync(state.pendingBaselineDir, { recursive: true, force: true });
@@ -6478,6 +6479,7 @@ export default function taskExtension(
   appVersion: string,
   pi: ExtensionAPI,
 ): void {
+  let submittedCommitSession: string | undefined;
   for (const { command, key } of configuredHotkeys()) {
     const [action, ...shortcutArgs] = parseArguments(command);
     pi.registerShortcut(key, {
@@ -6521,6 +6523,46 @@ export default function taskExtension(
       },
     });
   }
+  pi.registerTool({
+    name: COMMIT_DRAFT_TOOL,
+    label: "Submit Commit Message",
+    description:
+      "Submit the finished plain-text commit message for the supplied diff. Does not stage or commit files.",
+    defaultActive: false,
+    executionMode: "sequential",
+    parameters: Type.Object({
+      message: Type.String({ minLength: 1, maxLength: 10000 }),
+    }),
+    async execute(_toolCallId, { message }, _signal, _onUpdate, ctx) {
+      const state = requireTask(ctx);
+      if (
+        !sessionMatches(ctx, state) ||
+        !commitDraftPending(state) ||
+        !commitDraftOffered(ctx) ||
+        interruptionPaused(state) ||
+        state.commitDraft
+      )
+        throw new Error(
+          "No commit message is awaiting submission in this session.",
+        );
+      if (!message.trim() || message.trimStart().startsWith("```"))
+        throw new Error(
+          "Submit a plain-text commit message with a non-empty title.",
+        );
+      state.commitDraft = message.trim();
+      saveState(state);
+      submittedCommitSession = ctx.sessionManager.getSessionFile();
+      return {
+        content: [
+          {
+            type: "text",
+            text: "Message submitted. The workflow will handle the commit outcome.",
+          },
+        ],
+        details: {},
+      };
+    },
+  });
   pi.registerTool({
     name: REVIEW_SCOPE_TOOL,
     label: "Select Review Source",
@@ -6738,6 +6780,17 @@ export default function taskExtension(
         reason:
           "This task session is not the active phase. Use /task TASK-ID to continue the current session.",
       };
+    if (commitDraftPending(state) && commitDraftOffered(ctx)) {
+      if (
+        event.toolName === "read" ||
+        (event.toolName === COMMIT_DRAFT_TOOL && !state.commitDraft)
+      )
+        return;
+      return {
+        block: true,
+        reason: "Commit drafting can only read files and submit the message.",
+      };
+    }
     if (state.phase === "implement") return;
     const allowed = new Set(
       configuredPhaseTools(pi, effectiveConfig(state), state.phase),
@@ -6810,6 +6863,8 @@ export default function taskExtension(
     const state = visibleTask(ctx);
     const session = ctx.sessionManager.getSessionFile();
     const active = state && sessionMatches(ctx, state);
+    const submittedThisTurn = !!session && session === submittedCommitSession;
+    if (submittedThisTurn) submittedCommitSession = undefined;
     if (event.aborted && active && state.phase !== "complete" && session) {
       state.interruptedSession = session;
       saveState(state);
@@ -6822,6 +6877,40 @@ export default function taskExtension(
       state.phase === "replan"
     )
       return;
+
+    if (state.phase === "commit" && !state.commitReady) {
+      if (!submittedThisTurn || !state.commitDraft) {
+        if (
+          !state.commitDraft &&
+          commitDraftPending(state) &&
+          commitDraftOffered(ctx)
+        )
+          ctx.ui.notify(
+            "The model did not submit a commit message. Use /task next to retry.",
+            "warning",
+          );
+        return;
+      }
+      try {
+        await prepareCommitPhase(appVersion, ctx, state, (content) =>
+          pi.sendMessage(
+            { customType: "task-commit", content, display: true },
+            { triggerTurn: false },
+          ),
+        );
+        if (
+          state.commitReady &&
+          effectiveSetting(state, "mode") === "semi-auto"
+        )
+          await advanceSemiAutomatically(pi, state);
+      } catch (error) {
+        ctx.ui.notify(
+          error instanceof Error ? error.message : String(error),
+          "error",
+        );
+      }
+      return;
+    }
 
     try {
       if (await transitionNeedsInput(ctx, state)) return;
@@ -6876,6 +6965,20 @@ export default function taskExtension(
     }
     const writable = state.phase === "implement";
     const config = effectiveConfig(state);
+    const draftingCommit =
+      commitDraftPending(state) &&
+      ((event.messageType === "custom" &&
+        event.message.customType === COMMIT_DRAFT_KICKOFF) ||
+        commitDraftOffered(ctx));
+    if (draftingCommit) {
+      const paused = interruptionPaused(state);
+      event.systemPromptOptions.selectedTools =
+        paused || state.commitDraft ? ["read"] : ["read", COMMIT_DRAFT_TOOL];
+      event.systemPromptOptions.sections.task_workflow = paused
+        ? "Commit drafting was interrupted. Discuss questions without submitting a message until the user resumes."
+        : "Draft a commit message for the supplied diff only. The workflow owns all Git actions.";
+      return;
+    }
     event.systemPromptOptions.selectedTools = phaseActiveTools(
       pi,
       config,
@@ -7924,6 +8027,10 @@ export default function taskExtension(
             return;
           }
           if (state.phase === "commit") {
+            if (!ctx.isIdle())
+              throw new Error(
+                "Wait for Pi to finish or cancel the Commit turn before advancing.",
+              );
             if (command === "accept" && note)
               throw new Error(
                 "The commit phase does not accept approval notes.",

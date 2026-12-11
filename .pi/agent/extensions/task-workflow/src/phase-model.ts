@@ -80,6 +80,8 @@ export type TaskState = {
   commitPendingFiles?: string[];
   commitPendingHashes?: Record<string, string | null>;
   commitReady?: boolean;
+  /** Message submitted by the Commit turn, retained until the outcome is saved. */
+  commitDraft?: string;
   /** Legacy marker migrated to the manual-review phase when loading state. */
   manualReviewPending?: boolean;
   commitResult?: string;

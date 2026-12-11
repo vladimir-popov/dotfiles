@@ -1,10 +1,17 @@
 # Task workflow
 
-**Version: 2.15.0**
+**Version: 2.15.1**
 
 A [Pi](https://pi.dev/) extension for LLM-assisted coding tasks with phase-specific context and tool permissions. It guides tasks through research, planning, implementation, and review, using purpose-specific sessions and artifacts to manage context while limiting tool access at each stage.
 
 ## Changelog
+
+### 2.15.1
+
+- Draft the commit message in a regular Pi turn so Pi can discover an applicable skill.
+  The reviewed commit diff fixes the scope; the draft does not stage or commit files.
+- Show the finished message with auto-commit off. With auto-commit on, use the same
+  message after rechecking the reviewed files. Keep Commit open if no message is submitted.
 
 ### 2.15.0
 
@@ -200,9 +207,10 @@ The full task directories contain local data; add them to `.gitignore` if desire
 
 ### Phase templates and skills
 
-Every phase has a built-in instruction template and a default Pi skill. Skills supplement the
-template; they cannot change allowed tools, artifacts, or transitions. In particular, Manual
-review helps the user inspect the diff and does not run another automated review.
+Every phase has a built-in instruction template. Most phases also name a default Pi skill.
+Skills supplement the template; they cannot change allowed tools, artifacts, or transitions.
+In particular, Manual review helps the user inspect the diff and does not run another automated
+review.
 
 | Phase key       | Default skill        |
 | --------------- | -------------------- |
@@ -212,14 +220,13 @@ review helps the user inspect the diff and does not run another automated review
 | `implement`     | `public-api-docs`    |
 | `review`        | `task-review`        |
 | `manual-review` | `task-manual-review` |
-| `commit`        | `commit-message`     |
+| `commit`        | Discovered by Pi     |
 | `complete`      | `task-complete`      |
 
 Use `skills.<phase>` to select another skill by name, or set it to `null` to use only the
 built-in template. Prepare has an independent skill; it no longer inherits the Implementation
-skill. An unavailable skill does not block the phase. The separate Commit drafting call reads
-the effective Commit skill from Pi's skill catalog when available. The skill can ask for a title
-only or a title with a body.
+skill. An unavailable skill does not block the phase. Commit is the exception: Pi discovers
+applicable skills during the drafting turn, and the old `skills.commit` setting is ignored.
 
 ## 🚀 Usage
 
@@ -844,7 +851,7 @@ temporary step artifacts and moves to the next step or marks the task complete.
 ready. When one is ready, they direct the model to explain it and avoid project-code edits. They
 also tell the user when a manual commit is pending. For a pending result, they direct the model not
 to invent one and explain how to retry or skip if Git is unavailable. Task-artifact edits remain
-available in either state.
+available outside the drafting turn.
 
 **Phase-specific extension instructions.** The extension adds one of these Commit instructions to
 the common task context, depending on whether a result is ready. These are phase-specific additions,
@@ -860,21 +867,22 @@ Ready-result instruction:
 
 Pending-result instruction:
 
-> The commit result is not ready. Do not invent one or edit project code. Task-artifact edits remain
-> available through task_write_artifact. Tell the user that /task next retries Git detection and
-> commit-message generation, while /task accept skips the commit and
-> continues if Git is unavailable. This is the separate commit phase.
+> The commit result is not ready. If the workflow asks you to prepare a commit message, use the
+> supplied commit diff as the complete scope and follow that request. Do not run Git, change
+> project files, or invent a commit result. /task next retries Git detection or message drafting;
+> /task accept can skip Commit when Git is unavailable.
 
-**Commit-message preparation.** Commit-message generation is a separate model call. The extension
-supplies the implementation summary and step diff and requests a plain-text English message grounded
-in those changes. The first non-empty line is the title; any remaining text is the optional body.
-With `autoCommit: true`, the extension commits eligible reviewed changes automatically; otherwise it
-proposes a message and waits for the user to commit. A title alone is valid. If the model returns no
-title, manual mode presents a labeled fallback based on changed file names and the implementation
-summary; auto-commit mode skips the commit and asks the user to retry.
+**Commit-message preparation.** When a reviewed patch needs a commit, the extension starts an
+ordinary Pi turn in the Commit session. It points the model to the exact commit diff: for a branch
+review, that means only the repairs. Pi can load an applicable skill from its catalog; the extension
+does not assign one by name. The model submits the finished plain-text message with
+`task_submit_commit_message`, which cannot modify Git. A title alone is valid. With `autoCommit`
+off, the extension displays the submitted message and waits for the user to commit. With it on,
+the extension verifies the reviewed paths again and creates the commit. If no message is submitted,
+Commit stays open and `/task next` retries; there is no fabricated fallback proposal.
 
-**Session message.** Commit has a separate session and no separate hidden kickoff. Its visible
-phase message introduces the phase and explains how to obtain or retry the result:
+**Session message.** Commit has a separate session. Its visible phase message introduces the phase
+before the hidden drafting kickoff (if needed):
 
 ```text
 Review accepted for step ${step}. This is the separate commit phase. The commit result will
@@ -885,9 +893,10 @@ The extension then displays the commit outcome or retry instructions as a separa
 message. Commit writes no separate report. The approved design remains in `step-N.md`;
 implementation knowledge is retained in `step-result-N.md`.
 
-**Tools and artifacts.** By default, Commit provides `read`, `grep`, `find`, `ls`, and
-`task_write_artifact`. `phaseTools` can replace the default tools and `additionalPhaseTools` can
-extend them, but the artifact tool remains available. Commit does not allow project-code edits.
+**Tools and artifacts.** Drafting uses only `read` and `task_submit_commit_message`. Outside drafting,
+Commit defaults to `read`, `grep`, `find`, `ls`, and `task_write_artifact`. `phaseTools` and
+`additionalPhaseTools` can configure that discussion tool set, but the artifact tool remains
+available. Commit does not allow project-code edits.
 
 **Transition and completion.** If Git is unavailable when entering Commit, the phase stays open
 and the session message explains how to continue. `/task next` checks for Git again and leaves
@@ -1113,17 +1122,18 @@ Add any supported phase to `phaseModels` using the same object shape. For exampl
 
 ### Background models
 
-Use `backgroundModels` to choose a Pi model and optional `thinkingLevel` for each operation
-without changing the interactive session's model. Each entry accepts `model` (the model ID from Pi's registry), an optional `provider`, and an
+Use `backgroundModels` to choose a Pi model and optional `thinkingLevel` for each operation.
+Each entry accepts `model` (the model ID from Pi's registry), an optional `provider`, and an
 optional `thinkingLevel`. When `provider` is omitted, the current session model's provider is used.
-A missing or `null` effective entry uses the session model. A model that cannot be found or
-used produces an error rather than silently falling back.
+A missing or `null` effective entry uses the session model. Background operations do not change
+that model. The existing `commitMessage` key instead selects the model for the separate Commit
+session, where drafting is an ordinary Pi turn.
 
 | Key                  | Background operation |
 | -------------------- | -------------------- |
 | `transitionCheck`    | Check readiness when advancing a phase, including `/task next` and `/task accept`. |
 | `openQuestionsCheck` | Look for unanswered questions or pending proposals after an assistant turn settles. |
-| `commitMessage`      | Draft the commit message from the reviewed changes. |
+| `commitMessage`      | Select the model for the Commit session. |
 | `decisionExtraction` | Extract and verify agreed Research decisions; finalize the roadmap and step design. |
 | `help` | Generate contextual `/task help` explanations without changing the interactive session model. An omitted override uses the session model. |
 

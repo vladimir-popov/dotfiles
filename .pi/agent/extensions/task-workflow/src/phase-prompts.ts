@@ -72,7 +72,7 @@ export function reviewRoundScope(state: TaskState, step: number): string {
 
 type PhasePromptInput = { state: TaskState; researchTools: readonly string[] };
 type PhaseDefinition = {
-  defaultSkill: string;
+  defaultSkill: string | null;
   prompt(input: PhasePromptInput): string;
 };
 
@@ -121,11 +121,11 @@ Start with # Review: step ${state.currentStep}, then include ## Summary and ## F
       `This is the manual review phase for step ${state.currentStep}. Read ${stepResultPath(state, state.currentStep)} if relevant and available. The automated review found no remaining issues. ${manualReviewInput(state, state.currentStep)} Do not conduct another automated review, edit code, or commit. Use task_write_artifact for any agreed task-artifact updates. Manual-review findings route to implementation; an empty review proceeds to commit.`,
   },
   commit: {
-    defaultSkill: "commit-message",
+    defaultSkill: null,
     prompt: ({ state }) =>
       state.commitReady
         ? `Present and explain the commit result already saved in this session. Do not implement, review, or edit project code. Task-artifact edits remain available through task_write_artifact. If a manual commit is pending, the user must commit the reviewed files before leaving; /task next verifies this. Only /task next (or /task accept) leaves this phase and starts the next step or completes the task.`
-        : "The commit result is not ready. Do not invent one or edit project code. Task-artifact edits remain available through task_write_artifact. Tell the user that /task next retries Git detection and commit-message generation, while /task accept skips the commit and continues if Git is unavailable.",
+        : "The commit result is not ready. If the workflow asks you to prepare a commit message, use the supplied commit diff as the complete scope and follow that request. Do not run Git, change project files, or invent a commit result. /task next retries Git detection or message drafting; /task accept can skip Commit when Git is unavailable.",
   },
   complete: {
     defaultSkill: "task-complete",

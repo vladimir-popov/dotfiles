@@ -1,6 +1,6 @@
 {
   "name": "task-workflow",
-  "version": "2.15.0",
+  "version": "2.15.1",
   "private": true,
   "scripts": {
     "test": "node --test tests/*.test.ts"

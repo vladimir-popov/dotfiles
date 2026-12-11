@@ -191,6 +191,13 @@ function fixture(
   let manualReviewFindings: string[] = [];
   let transitionQuestions: string[] = [];
   let transitionProposal: string | ((input: string) => string) = "";
+  const commitTurns: {
+    input: string;
+    kickoff: string;
+    prompt: ReturnType<typeof prompt>;
+  }[] = [];
+  const selectedModels: string[] = [];
+  let commitDraftAborted = false;
   const deliver = (message: Message, options?: { triggerTurn?: boolean }) => {
     const delivered = {
       ...message,
@@ -199,6 +206,11 @@ function fixture(
     };
     appendEntry({ type: "custom_message", ...message });
     messages.push(delivered);
+    if (
+      delivered.triggerTurn &&
+      message.customType === "task-workflow-commit-draft"
+    )
+      return runCommitTurn(delivered);
     return onMessage(delivered);
   };
   const hooks = new Map<
@@ -209,6 +221,7 @@ function fixture(
   let completeArguments: Command["getArgumentCompletions"];
   let artifactTool: ArtifactTool | undefined;
   let reviewScopeTool: ArtifactTool | undefined;
+  let commitDraftTool: ArtifactTool | undefined;
   let activeTools = ["read", "write"];
   let registeredTools: Pick<
     ReturnType<Host["getAllTools"]>[number],
@@ -229,6 +242,7 @@ function fixture(
     registerTool(tool: ArtifactTool) {
       if (tool.name === "task_write_artifact") artifactTool = tool;
       if (tool.name === "task_select_review_source") reviewScopeTool = tool;
+      if (tool.name === "task_submit_commit_message") commitDraftTool = tool;
     },
     registerShortcut(key: string, definition: Shortcut) {
       shortcuts.push([key, definition.description]);
@@ -241,6 +255,11 @@ function fixture(
       }
     },
     getActiveTools: () => [...activeTools],
+    async setModel(model: { id: string }) {
+      selectedModels.push(model.id);
+      return true;
+    },
+    setThinkingLevel: () => {},
     setActiveTools: (tools: string[]) => {
       activeTools = [...tools];
     },
@@ -270,11 +289,7 @@ function fixture(
     },
     isIdle: () => idle,
     model: { provider: "fixture", contextWindow: 128_000, maxTokens: 4096 },
-    getSystemPromptOptions: () => ({
-      skills: [
-        { name: "fixture-commit", filePath: join(temp, "commit-skill.md") },
-      ],
-    }),
+    getSystemPromptOptions: () => ({ skills: [] }),
     ui: {
       getEditorText: () => editorText,
       async input() {
@@ -470,6 +485,9 @@ function fixture(
       getLeafId: () => (entries.length ? "leaf" : null),
       getBranch: () => branch,
       getEntries: () => entries,
+      appendCustomEntry(customType: string, data: unknown) {
+        appendEntry({ type: "custom", customType, data });
+      },
       appendCustomMessageEntry(
         customType: string,
         content: string,
@@ -574,16 +592,12 @@ function fixture(
                     )
                   ? codingDesign
                   : systemPrompt.startsWith(
-                        "Draft an English Git commit message",
+                        "Explain the user's current task-workflow",
                       )
-                    ? commitDraft
-                    : systemPrompt.startsWith(
-                          "Explain the user's current task-workflow",
-                        )
-                      ? "The review is paused. Run /task next to choose how to proceed."
-                      : assert.fail(
-                          `Unexpected model call: ${systemPrompt.slice(0, 80)}`,
-                        );
+                    ? "The review is paused. Run /task next to choose how to proceed."
+                    : assert.fail(
+                        `Unexpected model call: ${systemPrompt.slice(0, 80)}`,
+                      );
         return { stopReason: "stop", content: [{ type: "text", text }] };
       },
     },
@@ -657,6 +671,33 @@ function fixture(
       text: systemPromptOptions.sections.task_workflow,
       tools: systemPromptOptions.selectedTools,
     };
+  }
+  async function runCommitTurn(message: Delivered) {
+    const turn = prompt(message);
+    assert.deepEqual(turn.tools, ["read", "task_submit_commit_message"]);
+    assert.ok(
+      (fire("tool_call", { toolName: "bash" }) as { block?: boolean })?.block,
+    );
+    const path = /Read the supplied diff at (.+?);/.exec(message.content)?.[1];
+    assert.ok(path);
+    commitTurns.push({
+      kickoff: message.content,
+      input: readFileSync(path, "utf8"),
+      prompt: turn,
+    });
+    await onMessage(message);
+    if (commitDraft.trim()) await submitCommitDraft(commitDraft);
+    await fire("agent_settled", { aborted: commitDraftAborted });
+  }
+  async function submitCommitDraft(message: string) {
+    assert.ok(commitDraftTool);
+    return commitDraftTool.execute(
+      "test",
+      { message },
+      undefined,
+      undefined,
+      ctx as unknown as CommandContext,
+    );
   }
   async function run(args: string, commandCwd = cwd) {
     assert.ok(handler);
@@ -839,8 +880,12 @@ function fixture(
     setManualFindings: (findings: string[]) => {
       manualReviewFindings = findings;
     },
-    setCommitDraft: (text: string) => {
+    commitTurns,
+    selectedModels,
+    submitCommitDraft,
+    setCommitDraft: (text: string, aborted = false) => {
       commitDraft = text;
+      commitDraftAborted = aborted;
     },
     checkWrite: () =>
       fire("tool_call", { toolName: "write" }) as
@@ -941,18 +986,8 @@ for (const [phase, state, instruction, skill] of [
   ["implement", {}, /Implement or repair/, "public-api-docs"],
   ["review", {}, /implementation diff/, "task-review"],
   ["manual-review", {}, /manual review phase/, "task-manual-review"],
-  [
-    "commit",
-    { commitReady: false },
-    /commit result is not ready/,
-    "commit-message",
-  ],
-  [
-    "commit",
-    { commitReady: true },
-    /commit result already saved/,
-    "commit-message",
-  ],
+  ["commit", { commitReady: false }, /commit result is not ready/, null],
+  ["commit", { commitReady: true }, /commit result already saved/, null],
   ["complete", { completedSteps: [1] }, /task is complete/, "task-complete"],
 ] as const) {
   it(`quietly reopens ${phase}: ${instruction.source}`, async (t) => {
@@ -973,7 +1008,9 @@ for (const [phase, state, instruction, skill] of [
     assert.deepEqual(startupTools, prompt.tools);
     assert.match(f.toolModeDenial() ?? "", /task phase controls tool access/);
     assert.match(prompt.text, instruction);
-    assert.ok(prompt.text.includes(`configured phase skill "${skill}"`));
+    if (skill)
+      assert.ok(prompt.text.includes(`configured phase skill "${skill}"`));
+    else assert.doesNotMatch(prompt.text, /configured phase skill/);
     assert.ok(prompt.tools.includes("read"));
     if (phase === "review") assertReviewHandoff(f, prompt.text);
     const writable = phase === "implement";
@@ -2833,9 +2870,7 @@ it("routes accepted Intake repairs through the normal branch review loop and pro
   await clearReview();
   await f.run("next");
   assert.equal(f.state().phase, "commit", f.notices.join("\n"));
-  const commit = f.modelCalls.findLast(({ systemPrompt }) =>
-    systemPrompt.startsWith("Draft an English Git commit message"),
-  );
+  const commit = f.commitTurns.at(-1);
   assert.match(
     commit!.input,
     /-export const value = 2;\s+\+export const value = 4;/,
@@ -3411,7 +3446,7 @@ it("routes background Research checks and handoff requests independently", async
   assert.equal(f.state().phase, "prepare", f.notices.join("\n"));
 });
 
-it("uses the configured transition and commit-message models without changing the session model", async (t) => {
+it("uses the transition model for background checks and the configured model for the Commit turn", async (t) => {
   const f = fixture(t);
   f.writeGlobalConfig({
     manualReview: false,
@@ -3447,7 +3482,9 @@ it("uses the configured transition and commit-message models without changing th
     reasoningEffort: "high",
   });
   assert.equal(id(f.modelCalls[1]), undefined);
-  assert.equal(id(f.modelCalls.at(-1)!), "commit");
+  assert.ok(f.modelCalls.every((call) => id(call) !== "commit"));
+  assert.deepEqual(f.selectedModels, ["commit"]);
+  assert.equal(f.commitTurns.length, 1);
 });
 
 it("shows effective background models and rejects unusable overrides", async (t) => {
@@ -4445,10 +4482,8 @@ it("carries automated and manual repairs through verified Commit and preserves r
   assert.match(reviewedDiff, /\+export const value = 7;/);
   await f.run("next");
   const beforeCommit = f.messages.length;
-  writeFileSync(
-    join(dirname(f.configPath), "commit-skill.md"),
-    "Fixture commit drafting guidance.",
-  );
+  const headBeforeProposal = git("rev-parse", "HEAD");
+  const stagedBeforeProposal = git("diff", "--cached");
   writeFileSync(
     join(dirname(f.statePath), "config.json"),
     JSON.stringify({
@@ -4458,6 +4493,8 @@ it("carries automated and manual repairs through verified Commit and preserves r
   await f.run("next");
   assert.equal(f.state().phase, "commit", f.notices.join("\n"));
   assert.equal(f.state().commitReady, true, f.notices.join("\n"));
+  assert.equal(git("rev-parse", "HEAD"), headBeforeProposal);
+  assert.equal(git("diff", "--cached"), stagedBeforeProposal);
   assert.ok(f.checkWrite()?.block);
   assertContextEntry(f);
   const archives = readdirSync(history);
@@ -4495,7 +4532,14 @@ it("carries automated and manual repairs through verified Commit and preserves r
         display,
         triggerTurn,
       })),
-    [{ customType: "task-commit", display: true, triggerTurn: false }],
+    [
+      {
+        customType: "task-workflow-commit-draft",
+        display: false,
+        triggerTurn: true,
+      },
+      { customType: "task-commit", display: true, triggerTurn: false },
+    ],
   );
   assert.ok(
     f
@@ -4510,16 +4554,18 @@ it("carries automated and manual repairs through verified Commit and preserves r
       .entryMessages()
       .some(({ customType }) => customType === "task-workflow-kickoff"),
   );
-  const draft = f.modelCalls.at(-1)!;
-  assert.match(draft.systemPrompt, /^Draft an English Git commit message/);
-  assert.match(draft.systemPrompt, /plain-text commit message/);
-  assert.match(draft.systemPrompt, /Fixture commit drafting guidance\./);
+  const draft = f.commitTurns.at(-1)!;
+  assert.match(draft.kickoff, /complete scope for this commit/);
+  assert.match(draft.kickoff, /Use any applicable skill available in Pi/);
+  assert.doesNotMatch(
+    draft.kickoff + draft.prompt.text,
+    /fixture-commit|configured phase skill/,
+  );
   assert.match(
     f.messages.at(-1)?.content ?? "",
     /Update example value\n\nUse the new value\.$/,
   );
-  assert.ok(draft.input.endsWith(reviewedDiff));
-  assert.ok(draft.input.includes(`Worker summary:\n${transcriptMarker}`));
+  assert.equal(draft.input, reviewedDiff);
   assert.ok(
     !draft.input.includes(contextMarker) && !draft.input.includes(noteMarker),
   );
@@ -4630,7 +4676,7 @@ it("auto-adds reviewed new files only after rechecking their contents", async (t
   f.setCommitDraft("");
   await f.run("next");
   assert.equal(f.state().phase, "commit");
-  assert.match(f.notices.at(-1)!, /returned no commit title/);
+  assert.match(f.notices.at(-1)!, /did not submit a commit message/);
 
   f.setCommitDraft("Add reviewed files and remove example");
   writeFileSync(added, "// Modified after review\n");
@@ -5376,25 +5422,53 @@ it("does not auto-commit an empty model response", async (t) => {
   await f.run("next");
   assert.equal(f.state().phase, "commit", f.notices.join("\n"));
   assert.notEqual(f.state().commitReady, true);
-  assert.match(f.notices.at(-1) ?? "", /returned no commit title/);
+  assert.match(f.notices.at(-1) ?? "", /did not submit a commit message/);
   assert.equal(git("ls-files", "--", "new.ts"), "");
   assert.equal(git("rev-parse", "HEAD"), initialHead);
 });
 
-it("finishes semi-auto Commit with a title-only message and no agent turn", async (t) => {
+it("does not commit after an aborted drafting turn and retries the saved message explicitly", async (t) => {
+  const f = fixture(t);
+  await f.open(f.savedPhase("prepare"));
+  const git = initGit(f);
+  const initialHead = git("rev-parse", "HEAD");
+  f.writeGlobalConfig({ autoCommit: true });
+  await f.run("next");
+  const newPath = join(f.cwd, "new.ts");
+  writeFileSync(newPath, baselineSource);
+  await f.run("next");
+  await f.editArtifact({
+    artifact: "review",
+    operation: "create",
+    content: "# Review\n\nNo findings.\n",
+  });
+  f.setCommitDraft("Add new example", true);
+  await f.run("next");
+  assert.equal(f.state().phase, "commit");
+  assert.equal(f.state().commitDraft, "Add new example");
+  assert.equal(git("rev-parse", "HEAD"), initialHead);
+  assert.equal(git("ls-files", "--", "new.ts"), "");
+
+  writeFileSync(newPath, "// Changed after drafting\n");
+  await f.run("next");
+  assert.match(f.notices.at(-1) ?? "", /File changed after review: new\.ts/);
+  assert.equal(git("rev-parse", "HEAD"), initialHead);
+  writeFileSync(newPath, baselineSource);
+  await f.run("next");
+  assert.equal(f.commitTurns.length, 1);
+  assert.equal(git("log", "-1", "--format=%B"), "Add new example");
+  assert.equal(f.state().commitDraft, undefined);
+});
+
+it("finishes semi-auto Commit with the title-only message submitted by the Commit turn", async (t) => {
   const f = fixture(t);
   await f.open(f.savedPhase("prepare"));
   const git = initGit(f);
   f.setCommitDraft("Update example value");
-  writeFileSync(
-    join(dirname(f.configPath), "commit-skill.md"),
-    "Return only a title.",
-  );
   f.writeGlobalConfig({
     mode: "semi-auto",
     autoCommit: true,
     manualReview: false,
-    skills: { commit: "fixture-commit" },
   });
   const originalContext = readFileSync(f.contextPath, "utf8");
   const artifacts = dirname(f.contextPath);
@@ -5424,7 +5498,9 @@ it("finishes semi-auto Commit with a title-only message and no agent turn", asyn
       .map(({ value }) => value),
     ["Transitioning to the next task phase…", undefined],
   );
-  const commitMessages = f.messages.slice(beforeCommit);
+  const [draftTurn, ...commitMessages] = f.messages.slice(beforeCommit);
+  assert.equal(draftTurn.customType, "task-workflow-commit-draft");
+  assert.equal(draftTurn.triggerTurn, true);
   assert.equal(commitMessages.length, 2);
   assert.ok(
     commitMessages.every(
@@ -5436,15 +5512,11 @@ it("finishes semi-auto Commit with a title-only message and no agent turn", asyn
     /Committed step 1 as .*:\n\nUpdate example value$/,
   );
   assert.match(commitMessages[1].content, /All planned steps are complete/);
-  assert.match(
-    f.modelCalls.at(-1)?.systemPrompt ?? "",
-    /Return only a title\./,
-  );
   assert.equal(git("log", "-1", "--format=%B"), "Update example value");
   assert.equal(
     f.modelCalls.length,
-    beforeCommitCalls + 2,
-    "only readiness and commit drafting",
+    beforeCommitCalls + 1,
+    "only readiness runs in the background",
   );
   assert.equal(git("show", "HEAD:example.ts"), "export const value = 6;");
   assert.deepEqual(readdirSync(artifacts).sort(), durableFiles);
