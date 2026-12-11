@@ -289,7 +289,6 @@ function fixture(
     },
     isIdle: () => idle,
     model: { provider: "fixture", contextWindow: 128_000, maxTokens: 4096 },
-    getSystemPromptOptions: () => ({ skills: [] }),
     ui: {
       getEditorText: () => editorText,
       async input() {
@@ -979,16 +978,16 @@ function assertReviewHandoff(f: Fixture, prompt: string) {
   );
 }
 
-for (const [phase, state, instruction, skill] of [
-  ["research", {}, /Gather task context/, "task-research"],
-  ["roadmap", {}, /Discuss the roadmap/, "task-roadmap"],
-  ["prepare", {}, /final preparation/, "task-prepare"],
-  ["implement", {}, /Implement or repair/, "public-api-docs"],
-  ["review", {}, /implementation diff/, "task-review"],
-  ["manual-review", {}, /manual review phase/, "task-manual-review"],
-  ["commit", { commitReady: false }, /commit result is not ready/, null],
-  ["commit", { commitReady: true }, /commit result already saved/, null],
-  ["complete", { completedSteps: [1] }, /task is complete/, "task-complete"],
+for (const [phase, state, instruction] of [
+  ["research", {}, /Gather task context/],
+  ["roadmap", {}, /Discuss the roadmap/],
+  ["prepare", {}, /final preparation/],
+  ["implement", {}, /Implement or repair/],
+  ["review", {}, /implementation diff/],
+  ["manual-review", {}, /manual review phase/],
+  ["commit", { commitReady: false }, /commit result is not ready/],
+  ["commit", { commitReady: true }, /commit result already saved/],
+  ["complete", { completedSteps: [1] }, /task is complete/],
 ] as const) {
   it(`quietly reopens ${phase}: ${instruction.source}`, async (t) => {
     const f = fixture(t);
@@ -1008,11 +1007,14 @@ for (const [phase, state, instruction, skill] of [
     assert.deepEqual(startupTools, prompt.tools);
     assert.match(f.toolModeDenial() ?? "", /task phase controls tool access/);
     assert.match(prompt.text, instruction);
-    if (skill)
-      assert.ok(prompt.text.includes(`configured phase skill "${skill}"`));
-    else assert.doesNotMatch(prompt.text, /configured phase skill/);
+    assert.doesNotMatch(prompt.text, /configured phase skill/);
     assert.ok(prompt.tools.includes("read"));
-    if (phase === "review") assertReviewHandoff(f, prompt.text);
+    if (phase === "review") {
+      assertReviewHandoff(f, prompt.text);
+      assert.match(prompt.text, /\[P3\] for nonblocking issues/);
+    }
+    if (phase === "implement")
+      assert.match(prompt.text, /Document new or changed public APIs/);
     const writable = phase === "implement";
     if (writable || ["review", "manual-review", "commit"].includes(phase)) {
       assert.match(
@@ -1039,27 +1041,6 @@ it("does not change tools or veto mode changes in an ordinary session", async (t
   assert.deepEqual(f.activeTools(), ["read", "write"]);
   assert.equal(f.toolModeDenial(), undefined);
 });
-
-for (const phase of ["manual-review", "complete"] as const) {
-  it(`resolves ${phase} skill overrides by scope and honors null`, async (t) => {
-    const f = fixture(t);
-    await f.open(f.savedPhase(phase));
-    const projectConfig = join(dirname(dirname(f.statePath)), "config.json");
-    const taskConfig = join(dirname(f.statePath), "config.json");
-    const writeSkill = (path: string, value: string | null) =>
-      writeFileSync(path, JSON.stringify({ skills: { [phase]: value } }));
-    f.writeGlobalConfig({ skills: { [phase]: "global-skill" } });
-    assert.match(f.prompt().text, /configured phase skill "global-skill"/);
-    writeSkill(projectConfig, "project-skill");
-    assert.match(f.prompt().text, /configured phase skill "project-skill"/);
-    writeSkill(taskConfig, "task-skill");
-    assert.match(f.prompt().text, /configured phase skill "task-skill"/);
-    writeSkill(taskConfig, null);
-    assert.doesNotMatch(f.prompt().text, /configured phase skill/);
-    writeSkill(projectConfig, "invalid skill");
-    assert.throws(() => f.prompt(), new RegExp(`Invalid skills\\.${phase}`));
-  });
-}
 
 it("registers global startup shortcut overrides and ignores project and task bindings", (t) => {
   const f = fixture(t, {
@@ -1189,18 +1170,7 @@ it("renders the grouped and colored status for preparation", async (t) => {
     "roadmap.md",
     "1. **First** — Details\n2. **Second** — Details\n3. Third — Details\n",
   );
-  f.writeGlobalConfig({
-    mode: "manual",
-    skills: { roadmap: "make-roadmap", review: "global-review" },
-  });
-  writeFileSync(
-    join(dirname(dirname(f.statePath)), "config.json"),
-    JSON.stringify({ skills: { review: "project-review" } }),
-  );
-  writeFileSync(
-    join(dirname(f.statePath), "config.json"),
-    JSON.stringify({ skills: { prepare: null } }),
-  );
+  f.writeGlobalConfig({ mode: "manual" });
   await f.open(file);
   setStatusFixtureBytes(f, 2560);
   const root = dirname(f.statePath);
@@ -1235,12 +1205,11 @@ it("renders the grouped and colored status for preparation", async (t) => {
     text,
     /Task session:[\s\S]*Task state:[\s\S]*Configuration:\n\{/,
   );
-  assert.doesNotMatch(text, /Configured phase skills:|Version:/);
-  assert.match(text, /"skills": \{/);
+  assert.doesNotMatch(text, /"skills":|Version:/);
   assert.ok(
     f.statusScreens.at(-1)?.at(-2)?.includes(`ver: ${taskPackage.version}`),
   );
-  assert.doesNotMatch(text, /Open Pi session:|global-review/);
+  assert.doesNotMatch(text, /Open Pi session:/);
   const styles = new Map(f.overlayStyleCalls);
   assert.equal(
     styles.get("Phase: prepare")?.fg,
@@ -1293,10 +1262,7 @@ it("shows the Git branch above Mode and hides the checklist on Roadmap and Compl
   await f.run("status");
   const planning = f.notices.at(-1) ?? "";
   assert.match(planning, /Git branch: feature\/status\nMode: manual/);
-  assert.doesNotMatch(
-    planning,
-    /\bSteps:|Git repository:|Configured phase skills:/,
-  );
+  assert.doesNotMatch(planning, /\bSteps:|Git repository:/);
 
   const archived = f.savedPhase("complete", { completedSteps: [1] });
   await f.run("status");
@@ -2431,28 +2397,23 @@ it("keeps the preparation session active and recaptures the baseline after a can
   );
 });
 
-it("supports independent preparation skills and preserves the legacy tool defaults", async (t) => {
+it("supports independent preparation tools and falls back to Implementation tools", async (t) => {
   const f = fixture(t);
   await f.open(f.savedPhase("prepare"));
   const legacy = {
     phaseTools: { implement: ["grep"] },
     additionalPhaseTools: { implement: ["find"] },
-    skills: { implement: "coding-skill" },
   };
   f.writeGlobalConfig(legacy);
   assert.deepEqual(f.prompt().tools, ["grep", "task_write_artifact", "find"]);
-  assert.match(f.prompt().text, /configured phase skill "task-prepare"/);
   f.writeGlobalConfig({
     phaseTools: { ...legacy.phaseTools, prepare: ["read"] },
     additionalPhaseTools: { ...legacy.additionalPhaseTools, prepare: [] },
-    skills: { ...legacy.skills, prepare: null },
   });
   assert.deepEqual(f.prompt().tools, ["read", "task_write_artifact"]);
-  assert.doesNotMatch(f.prompt().text, /configured phase skill/);
   writeFileSync(f.source, baselineSource);
   await f.run("next");
   assert.equal(f.state().phase, "implement", f.notices.join("\n"));
-  assert.match(f.prompt().text, /coding-skill/);
   assert.ok(f.prompt().tools.includes("write"));
 });
 
@@ -4484,12 +4445,6 @@ it("carries automated and manual repairs through verified Commit and preserves r
   const beforeCommit = f.messages.length;
   const headBeforeProposal = git("rev-parse", "HEAD");
   const stagedBeforeProposal = git("diff", "--cached");
-  writeFileSync(
-    join(dirname(f.statePath), "config.json"),
-    JSON.stringify({
-      skills: { commit: "fixture-commit" },
-    }),
-  );
   await f.run("next");
   assert.equal(f.state().phase, "commit", f.notices.join("\n"));
   assert.equal(f.state().commitReady, true, f.notices.join("\n"));
@@ -4559,7 +4514,7 @@ it("carries automated and manual repairs through verified Commit and preserves r
   assert.match(draft.kickoff, /Use any applicable skill available in Pi/);
   assert.doesNotMatch(
     draft.kickoff + draft.prompt.text,
-    /fixture-commit|configured phase skill/,
+    /configured phase skill/,
   );
   assert.match(
     f.messages.at(-1)?.content ?? "",

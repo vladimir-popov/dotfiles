@@ -117,12 +117,10 @@ import { buildHelpContext, type HelpSessionEntry } from "./help-context.ts";
 import { formatTaskSize, measureDirectoryBytes } from "./task-size.ts";
 import {
   createTaskConfig,
-  configuredPhaseSkill,
   DEFAULT_HOTKEYS,
   DEFAULT_REVIEW_CYCLES_BEFORE_PAUSE,
   DEFAULT_SNAPSHOT_MAX_FILES,
   DEFAULT_SNAPSHOT_MAX_MIB,
-  effectivePhaseSkills,
   projectConfigPath,
   taskConfigPath,
   writeScopedConfig,
@@ -133,7 +131,7 @@ import {
   type ToolPhase,
 } from "./task-config.ts";
 import {
-  PHASE_DEFINITIONS,
+  PHASE_PROMPTS,
   RESEARCH_CONTEXT_RULE,
   reviewRoundScope,
   reviewIntakeInstructions,
@@ -3287,7 +3285,7 @@ function phaseKickoff(state: TaskState, phase: Phase, step: number): string {
     return `This is the preparation session for step ${step}${total ? ` of ${total}` : ""}. Planned work: ${summary}. Begin by briefly explaining this scope and making clear that this is the final discussion before coding. Read ${roadmapPath(state)}; read ${stepPath(state, step)} if it already exists.${previousResultInstruction} Discuss remaining implementation details and checks, and keep the agreed current-step design in ${stepPath(state, step)}. Do not edit project code yet. /task next checks for unresolved questions or proposals, finalizes ${stepPath(state, step)}, captures the implementation baseline, and starts coding.`;
   }
   if (phase === "manual-review")
-    return `The automated review found no remaining issues. This is the manual review phase for step ${step}. Read ${stepResultPath(state, step)} if relevant and available. ${manualReviewInput(state, step)} Do not edit project code. Use task_write_artifact for any agreed task-artifact updates. Use /task next when the discussion is settled; use /task accept to approve a proposed solution. Findings return to implementation; an empty review proceeds to commit.`;
+    return `The automated review is complete. This is the manual review phase for step ${step}. Read ${stepResultPath(state, step)} if relevant and available. ${manualReviewInput(state, step)} Do not edit project code. Use task_write_artifact for any agreed task-artifact updates. Use /task next when the discussion is settled; use /task accept to approve a proposed solution. Findings return to implementation; an empty review proceeds to commit.`;
   if (phase === "commit")
     return `Review has been accepted. This is the separate commit phase for step ${step}. Check the commit result shown in this session; if generation failed, use /task next to retry. Commit the reviewed files if a manual commit is pending, then use /task next to continue. If Git is unavailable, /task next retries detection and /task accept skips the commit and continues.`;
   return `Review step ${step}. ${reviewRoundScope(state, step)} Inspect relevant project code. Save the review at ${reviewPath(state, step)} using task_write_artifact with artifact "review", step ${step}, and operation "create" (or "replace" if revising an existing report). Do not edit project code or advance the workflow. Discuss findings with me and update their statuses only after we agree.`;
@@ -4670,7 +4668,7 @@ async function completeReviewedStep(
     state,
     "manual-review",
     step,
-    `Automated review found no remaining issues. This is the manual review phase for step ${step}. ${manualReviewInput(state, step)}${files}\n\nUse /task next when the discussion is settled; use /task accept to approve a proposed solution. Findings return to implementation; an empty review proceeds to commit.`,
+    `Automated review is complete. This is the manual review phase for step ${step}. ${manualReviewInput(state, step)}${files}\n\nUse /task next when the discussion is settled; use /task accept to approve a proposed solution. Findings return to implementation; an empty review proceeds to commit.`,
     async (fresh) => setPhaseWidget(appVersion, fresh, state, true),
     checkpointExit,
   );
@@ -6645,7 +6643,7 @@ export default function taskExtension(
     name: ARTIFACT_TOOL,
     label: "Edit Task Artifact",
     description:
-      "In every task phase, edit standard and custom Markdown artifacts with an explicit operation: create, append, replace_text, or replace. create fails if the file exists; other operations require an existing file. replace_text requires one exact partial oldText match; use replace for the whole file. Standard artifact paths are selected by kind and optional step; custom artifacts require a Markdown basename in the task context directory. The tool cannot edit workflow state, implementation diffs, saved sessions, or project code. Standard artifacts use English prose; custom artifacts may use the user's language. Preserve exact code, paths, and quoted excerpts. Review artifact formatting is guided by the review skill, not validated by the extension.",
+      "In every task phase, edit standard and custom Markdown artifacts with an explicit operation: create, append, replace_text, or replace. create fails if the file exists; other operations require an existing file. replace_text requires one exact partial oldText match; use replace for the whole file. Standard artifact paths are selected by kind and optional step; custom artifacts require a Markdown basename in the task context directory. The tool cannot edit workflow state, implementation diffs, saved sessions, or project code. Standard artifacts use English prose; custom artifacts may use the user's language. Preserve exact code, paths, and quoted excerpts. Follow the Review phase instructions for report formatting.",
     defaultActive: false,
     parameters: Type.Object({
       artifact: Type.Union([
@@ -6993,14 +6991,10 @@ export default function taskExtension(
       state.phase === "commit"
         ? ` Before handing off or allowing the workflow to advance, save any newly discovered or confirmed knowledge useful to later steps or later task work. Use task_write_artifact (artifact "step-result", step ${state.currentStep}) to create ${stepResultPath(state, state.currentStep)} only if there is reusable knowledge; extend an existing result without replacing unrelated material. Record what matters and why or when it applies, without relying on temporary reports or diffs. Do not copy review findings or statuses verbatim, or log routine fixes and checks. Add a descriptive link in context.md for a new durable artifact and record task-wide changes there; otherwise leave the index unchanged. Never index temporary review reports or diffs.`
         : "";
-    const rule = PHASE_DEFINITIONS[state.phase].prompt({
+    const rule = PHASE_PROMPTS[state.phase]({
       state,
       researchTools: event.systemPromptOptions.selectedTools,
     });
-    const phaseSkill = configuredPhaseSkill(config, state.phase);
-    const skillGuidance = phaseSkill
-      ? ` If the configured phase skill "${phaseSkill}" is available, read its instructions and use them as supplementary guidance. The workflow instructions above govern the phase boundaries, procedure, artifact rules, and tool restrictions. If the skill is unavailable, continue with the built-in instructions.`
-      : "";
     const repairKickoff = writable
       ? event.messageType === "custom" && isRepairContext(event.message)
         ? event.message
@@ -7013,7 +7007,7 @@ export default function taskExtension(
     const pauseGuidance = interruptionPaused(state)
       ? "\n\nWork was interrupted. Discuss the user's questions and clarifications without resuming unfinished work on your own. The user can run /task resume to continue in this session."
       : "";
-    event.systemPromptOptions.sections.task_workflow = `${common}\n${rule}${retainKnowledge}${skillGuidance}${repairContext ? `\n\nCurrent repair handoff:\n${repairContext}` : ""}${pauseGuidance}`;
+    event.systemPromptOptions.sections.task_workflow = `${common}\n${rule}${retainKnowledge}${repairContext ? `\n\nCurrent repair handoff:\n${repairContext}` : ""}${pauseGuidance}`;
   });
 
   pi.registerCommand("task", {
@@ -7275,7 +7269,6 @@ export default function taskExtension(
               },
               phaseModels: global.phaseModels ?? {},
               backgroundModels: global.backgroundModels ?? {},
-              skills: effectivePhaseSkills(global),
               phaseTools: global.phaseTools ?? {},
               additionalPhaseTools: global.additionalPhaseTools ?? {},
               allowTreeNavigation: global.allowTreeNavigation ?? false,

@@ -1,10 +1,17 @@
 # Task workflow
 
-**Version: 2.15.1**
+**Version: 2.15.2**
 
 A [Pi](https://pi.dev/) extension for LLM-assisted coding tasks with phase-specific context and tool permissions. It guides tasks through research, planning, implementation, and review, using purpose-specific sessions and artifacts to manage context while limiting tool access at each stage.
 
 ## Changelog
+
+### 2.15.2
+
+- Remove per-phase skill configuration and default assignments. Pi discovers applicable
+  skills from its normal catalog; phase prompts still define the workflow requirements.
+- Make public API documentation and review severity explicit in the phase prompts.
+  Manual Review no longer implies that automated review found no remaining issues.
 
 ### 2.15.1
 
@@ -205,28 +212,11 @@ The extension also recognizes historical tasks stored under
 `.agents/projects/<task-id>/`. Project settings remain in `.agents/task-workflow/config.json`.
 The full task directories contain local data; add them to `.gitignore` if desired.
 
-### Phase templates and skills
+### Phase prompts
 
-Every phase has a built-in instruction template. Most phases also name a default Pi skill.
-Skills supplement the template; they cannot change allowed tools, artifacts, or transitions.
-In particular, Manual review helps the user inspect the diff and does not run another automated
-review.
-
-| Phase key       | Default skill        |
-| --------------- | -------------------- |
-| `research`      | `task-research`      |
-| `roadmap`       | `task-roadmap`       |
-| `prepare`       | `task-prepare`       |
-| `implement`     | `public-api-docs`    |
-| `review`        | `task-review`        |
-| `manual-review` | `task-manual-review` |
-| `commit`        | Discovered by Pi     |
-| `complete`      | `task-complete`      |
-
-Use `skills.<phase>` to select another skill by name, or set it to `null` to use only the
-built-in template. Prepare has an independent skill; it no longer inherits the Implementation
-skill. An unavailable skill does not block the phase. Commit is the exception: Pi discovers
-applicable skills during the drafting turn, and the old `skills.commit` setting is ignored.
+Each phase has its own prompt describing the work, inputs, and required artifacts. Pi can discover
+applicable skills from its normal catalog, but Task Workflow does not assign skills to phases.
+The phase's tool permissions, artifact format, and transitions apply independently of any skill.
 
 ## 🚀 Usage
 
@@ -321,8 +311,7 @@ reference.
 
 `/task status` shows up to three lines of the task description, tools for the current phase,
 and workflow settings, starting with Git information. The roadmap checklist appears from step
-preparation through commit, marking completed steps and highlighting the current step. Explicit
-phase skill assignments show the winning configuration scope (`global`, `project`, or `task`).
+preparation through commit, marking completed steps and highlighting the current step.
 `Available tools` lists the tools registered in Pi, excluding hidden tools, regardless of phase.
 `Task session` is where the workflow resumes; `Open Pi session` is shown only when it differs.
 
@@ -728,8 +717,9 @@ rounds beginning at 0 and increasing for each new review session.
 
 Each report starts with `# Review: step N`, then `## Summary` and `## Findings`. When available,
 a short exact excerpt from the relevant diff appears in a fenced `diff` block immediately
-before `### [Severity] Short title`. The finding then has exactly one `Status: open` line, a precise
-`Location:`, and a concise explanation of the defect and concrete impact. Style preferences are
+before `### [Severity] Short title`. Use `P1` for critical findings, `P2` for important findings,
+and `P3` for nonblocking findings. The finding then has exactly one `Status: open` line, a precise
+`Location:`, and a concise explanation of the verified defect and concrete impact. Style preferences are
 not defects. If there are no findings, `## Findings` contains `No findings.` and no finding headings
 or diff blocks. The response also presents each finding with its severity, location, impact, and
 the same excerpt. After discussion, statuses change to `resolved` for fixed findings or `dismissed`
@@ -788,8 +778,8 @@ Manual review is a separate session offered only in semi-auto mode when `manualR
 It follows a clear automated review and gives the user a chance to inspect the implementation
 before Commit. It is skipped in manual mode or when the setting is disabled.
 
-**System instructions.** Manual-review instructions say the automated review found no remaining
-issues and direct the user to inspect `implementation-N.diff` and changed project files. The model
+**System instructions.** Once automated review is complete, Manual Review helps the user inspect
+`implementation-N.diff` and changed project files without repeating the automated audit. The model
 reads the current `step-result-N.md` when available and relevant. Do not conduct another automated
 review, edit project code, or commit. Agreed task-artifact updates remain available through
 `task_write_artifact`; no separate report is automatically written or required.
@@ -798,13 +788,12 @@ review, edit project code, or commit. Agreed task-artifact updates remain availa
 it is distinct from the common system instructions:
 
 ```text
-This is the manual review phase for step ${state.currentStep}. Read
-${stepResultPath(state, state.currentStep)} if relevant and available. The automated review
-found no remaining issues. Direct the user to inspect
-${join(taskDir(state), `implementation-${state.currentStep}.diff`)} and the changed project
-files. Do not conduct another automated review, edit code, or commit. Use task_write_artifact for
-any agreed task-artifact updates. Manual-review findings route to implementation; an empty
-review proceeds to commit.
+This is the manual review phase for step ${state.currentStep}. The automated review is complete.
+Help the user inspect the changes and discuss their findings. Read
+${stepResultPath(state, state.currentStep)} if relevant and available. Inspect the current diff
+and the changed project files. Do not conduct another automated review, edit code, or commit.
+Use task_write_artifact for any agreed task-artifact updates. Manual-review findings route to
+implementation; an empty review proceeds to commit.
 ```
 
 **Session message.** Manual review has no separate hidden kickoff. It starts in its own session with
@@ -1013,12 +1002,10 @@ For example, put this in the global `settings.json`:
 Set `PI_PROFILE=home` or `PI_PROFILE=work` before starting Pi. Profiles contain normal
 task-workflow settings; they do not alter project or task configuration semantics.
 Effective settings resolve in global base → selected global profile → project → task →
-built-in-default order. Existing merge behavior is retained: `skills`, `phaseModels`,
-`backgroundModels`, `phaseTools`, `additionalPhaseTools`, `hotkeys`, and `statusColors`
-merge by key across those scopes; other values, including arrays, are replaced by the
-most local setting. Missing keys inherit. Use `null` to disable
-an inherited skill or hotkey override, or to use the session model instead of an
-inherited model override. The global file is optional; omitted
+built-in-default order. `phaseModels`, `backgroundModels`, `phaseTools`, `additionalPhaseTools`,
+`hotkeys`, and `statusColors` merge by key across those scopes; other values, including arrays,
+are replaced by the most local setting. Missing keys inherit. Use `null` to disable a hotkey
+or to use the session model instead of an inherited model override. The global file is optional; omitted
 properties use the defaults below. Run `/task config init project` or `/task config init task`
 to create a config without overwriting an existing file. These commands copy the current
 inherited `mode`, `deleteMode`, `manualReview`, and `autoCommit`
@@ -1068,10 +1055,6 @@ with model overrides for interactive phases and background operations:
     "commitMessage": { "provider": "my-provider", "model": "fast-model" },
     "decisionExtraction": { "provider": "my-provider", "model": "reasoning-model" }
   },
-  "skills": {
-    "manual-review": "task-manual-review",
-    "complete": null
-  },
   "additionalPhaseTools": {
     "research": ["my_web_search"],
     "roadmap": ["my_planning_tool"],
@@ -1095,7 +1078,6 @@ The model IDs above are examples. Use a provider and model available in your Pi 
 | `deleteMode`          | `trash` or `permanent`; `trash`                                                      | Controls how selected task data is deleted. `trash` moves it to the OS trash; `permanent` removes it without using the trash and cannot be undone. The value resolves task → project → global → built-in default. A trash failure stops deletion; Pi asks separately before saving `permanent` for the task and retrying remaining paths. |
 | `statusColors`        | Object; bright green, bright black, blue, blue                                       | Colors for `taskName`, `currentSettings`, `currentPhase`, and `phaseDescription`, respectively. Each value accepts an ANSI color name (`black`, `red`, `green`, `yellow`, `blue`, `purple`, `cyan`, `white`, or a `bright`-prefixed variant), a 0–255 palette index, or a hex color such as `#RRGGBB`. Unspecified values use their defaults.                                                                                                                                                                                            |
 | `phaseModels`         | Object; `{}`                                                                         | Model overrides by phase. Valid keys: `review-intake`, `research`, `roadmap`, `prepare`, `implement`, `review`. If `prepare` is omitted, it falls back to `implement`. Each value is a model object or `null`; omitted keys and `null` leave Pi's current model in place.                                                                                                                                                                                                                                                                     |
-| `skills`              | Object; [per-phase defaults](#phase-templates-and-skills) | Maps any phase to a Pi skill name or `null`. An omitted entry inherits that phase’s setting from broader scopes. A missing skill does not block the phase. |
 | `phaseTools`          | Object; built-in phase-specific tool sets                                                    | Optional replacement allowlists by phase, including `manual-review`. A configured list replaces the phase's built-in user-tool list. `prepare` falls back to the legacy `implement` list if omitted; coding does not use this allowlist. The internal `task_write_artifact` remains available in every phase, including Commit and Complete. Prefer `additionalPhaseTools` when you only want to grant extra extension tools without replacing defaults. |
 | `additionalPhaseTools`| Object; `{}`                                                                               | Maps phases, including `manual-review`, to arrays of extra tool names, added to that phase's normal allowlist. This is the recommended way to enable tools from other extensions while retaining defaults (including discovered read-only web tools in Research). If `prepare` is omitted, it falls back to `implement`. Implementation also enables active Pi tools plus `read`, `bash`, `edit`, and `write`. Entries resolve by phase across global → project → task scopes; a more local list replaces the same phase's broader list. |
 | `allowTreeNavigation` | Boolean; `false`                                                                     | Allows Pi's `/tree` command inside task sessions when `true`. Branches still share the same task state and artifacts.                                                                                                                                                                                                                                                                                                                                                                                                                    |
@@ -1205,9 +1187,9 @@ when updated. The language rule guides generation; the extension does not classi
 
 ### Review reports
 
-The extension's review prompt defines the invariant contract and default artifact format/procedure.
-A configured, available review skill may define the procedure within that contract; no review skill
-is selected by default. The extension does not validate or normalize report formatting; it only
+The Review phase prompt defines the scope, procedure, and report format. Pi may discover a skill
+that supplements the review methodology without changing that contract. The extension does not
+normalize report formatting; it
 requires the current review artifact to be saved before the phase can advance. Review status
 summaries recognize Markdown `###` finding headings and `Status: resolved` or `Status: dismissed`
 markers when present.

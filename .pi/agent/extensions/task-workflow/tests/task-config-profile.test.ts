@@ -108,7 +108,37 @@ test("selected profile resolves direct and environment selectors, and merges eve
       transitionCheck: { provider: "profile", model: "transition" },
       openQuestionsCheck: { provider: "task", model: "questions" },
     },
-    skills: {},
+    phaseTools: {},
+    additionalPhaseTools: {},
+    hotkeys: {},
+    statusColors: {},
+  });
+});
+
+test("only supported settings contribute to the effective configuration", (t) => {
+  const root = withSettings(t, {
+    "task-workflow": {
+      mode: "semi-auto",
+      skills: { review: "old-review-skill" },
+    },
+    profile: "work",
+    profiles: { work: { arbitraryProfileKey: true } },
+  });
+  const state = task(root);
+  mkdirSync(dirname(taskConfigPath(state)), { recursive: true });
+  writeFileSync(
+    projectConfigPath(root),
+    JSON.stringify({ arbitraryProjectKey: true }),
+  );
+  writeFileSync(
+    taskConfigPath(state),
+    JSON.stringify({ manualReview: false, arbitraryTaskKey: true }),
+  );
+  assert.deepEqual(config.effectiveConfig(state), {
+    mode: "semi-auto",
+    manualReview: false,
+    backgroundModels: {},
+    phaseModels: {},
     phaseTools: {},
     additionalPhaseTools: {},
     hotkeys: {},

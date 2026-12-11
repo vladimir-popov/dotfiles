@@ -1,8 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { TASK_PHASES, type Phase, type TaskState } from "./phase-model.ts";
-import { PHASE_DEFINITIONS } from "./phase-prompts.ts";
+import type { Phase, TaskState } from "./phase-model.ts";
 import { parseArguments } from "./task-arguments.ts";
 import { runtimeDir, type TaskLayout } from "./task-state.ts";
 
@@ -64,7 +63,6 @@ export type Config = {
       PhaseModel | null
     >
   >;
-  skills?: Partial<Record<Phase, string | null>>;
   phaseTools?: Partial<Record<ToolPhase, string[]>>;
   additionalPhaseTools?: Partial<Record<ToolPhase, string[]>>;
   allowTreeNavigation?: boolean;
@@ -78,6 +76,26 @@ export type Config = {
     >
   >;
 };
+
+const CONFIG_KEYS = {
+  mode: true,
+  help_language: true,
+  deleteMode: true,
+  autoCommit: true,
+  manualReview: true,
+  reviewCyclesBeforePause: true,
+  include: true,
+  exclude: true,
+  backgroundModels: true,
+  phaseModels: true,
+  phaseTools: true,
+  additionalPhaseTools: true,
+  allowTreeNavigation: true,
+  snapshotMaxFiles: true,
+  snapshotMaxMiB: true,
+  hotkeys: true,
+  statusColors: true,
+} satisfies Record<keyof Config, true>;
 
 /** Default number of repair returns allowed before a review checkpoint. */
 export const DEFAULT_REVIEW_CYCLES_BEFORE_PAUSE = 2;
@@ -150,7 +168,6 @@ export function materializedConfig(config: Config): Config {
       config.reviewCyclesBeforePause ?? DEFAULT_REVIEW_CYCLES_BEFORE_PAUSE,
     phaseModels: config.phaseModels ?? {},
     backgroundModels: config.backgroundModels ?? {},
-    skills: effectivePhaseSkills(config),
     allowTreeNavigation: config.allowTreeNavigation ?? false,
     hotkeys: { ...DEFAULT_HOTKEYS, ...config.hotkeys },
     statusColors: {
@@ -162,25 +179,6 @@ export function materializedConfig(config: Config): Config {
     snapshotMaxFiles: config.snapshotMaxFiles ?? DEFAULT_SNAPSHOT_MAX_FILES,
     snapshotMaxMiB: config.snapshotMaxMiB ?? DEFAULT_SNAPSHOT_MAX_MIB,
   };
-}
-
-/** Resolve a phase skill after scope merging. An explicit null disables the default. */
-export function configuredPhaseSkill(
-  config: Config,
-  phase: Phase,
-): string | null {
-  if (phase === "commit") return null; // Pi discovers skills for the Commit turn.
-  const skill = config.skills?.[phase];
-  return skill === undefined ? PHASE_DEFINITIONS[phase].defaultSkill : skill;
-}
-
-/** List the effective skill names (or null) for every workflow phase. */
-export function effectivePhaseSkills(
-  config: Config,
-): Record<Phase, string | null> {
-  return Object.fromEntries(
-    TASK_PHASES.map((phase) => [phase, configuredPhaseSkill(config, phase)]),
-  ) as Record<Phase, string | null>;
 }
 
 function validateBackgroundModels(value: unknown, path: string): void {
@@ -265,25 +263,6 @@ export function createTaskConfig<Color>(
       throw new Error(
         `reviewCyclesBeforePause must be a nonnegative integer: ${path}`,
       );
-    if (values.skills !== undefined) {
-      if (
-        !values.skills ||
-        typeof values.skills !== "object" ||
-        Array.isArray(values.skills)
-      )
-        throw new Error(`skills must be an object: ${path}`);
-      for (const [phase, skill] of Object.entries(values.skills)) {
-        if (!TASK_PHASES.some((candidate) => candidate === phase))
-          throw new Error(`Unknown skills phase ${phase}: ${path}`);
-        if (
-          skill !== null &&
-          (typeof skill !== "string" ||
-            !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(skill) ||
-            skill.length > 64)
-        )
-          throw new Error(`Invalid skills.${phase}: ${path}`);
-      }
-    }
     for (const key of ["include", "exclude"] as const) {
       const patterns = values[key];
       if (patterns === undefined || (key === "include" && patterns === null))
@@ -329,7 +308,9 @@ export function createTaskConfig<Color>(
         }
       }
     }
-    return values as Config;
+    return Object.fromEntries(
+      Object.entries(values).filter(([key]) => Object.hasOwn(CONFIG_KEYS, key)),
+    ) as Config;
   }
 
   /** Read project or task settings, or return empty settings when absent. */
@@ -366,12 +347,6 @@ export function createTaskConfig<Color>(
         ...profile.phaseModels,
         ...project.phaseModels,
         ...task.phaseModels,
-      },
-      skills: {
-        ...global.skills,
-        ...profile.skills,
-        ...project.skills,
-        ...task.skills,
       },
       phaseTools: {
         ...global.phaseTools,
@@ -483,11 +458,12 @@ export function createTaskConfig<Color>(
   /** Validate global-only task-workflow rules for base and profile settings. */
   function validateGlobalConfig(config: unknown, path: string): Config {
     const validated = validateConfig(config, path);
-    const values = validated as Record<string, unknown>;
-    if (values.implementModel !== undefined || values.reviewModel !== undefined)
+    const raw = config as Record<string, unknown>;
+    if (raw.implementModel !== undefined || raw.reviewModel !== undefined)
       throw new Error(
         `Move implementModel and reviewModel to phaseModels.implement and phaseModels.review in ${path}.`,
       );
+    const values = validated as Record<string, unknown>;
     if (
       values.autoCommit !== undefined &&
       typeof values.autoCommit !== "boolean"

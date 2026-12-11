@@ -71,65 +71,33 @@ export function reviewRoundScope(state: TaskState, step: number): string {
 }
 
 type PhasePromptInput = { state: TaskState; researchTools: readonly string[] };
-type PhaseDefinition = {
-  defaultSkill: string | null;
-  prompt(input: PhasePromptInput): string;
-};
 
-/** Built-in instructions and default skill for every phase, including terminal sessions. */
-export const PHASE_DEFINITIONS: Readonly<Record<Phase, PhaseDefinition>> = {
-  "review-intake": {
-    defaultSkill: "task-review-intake",
-    prompt: ({ state }) => reviewIntakeInstructions(state),
-  },
-  research: {
-    defaultSkill: "task-research",
-    prompt: ({ state, researchTools }) =>
-      `Gather task context and inspect project files read-only. ${RESEARCH_CONTEXT_RULE} Artifact edits are available for any task Markdown file; do not edit project code. Research tools enabled for this turn: ${researchTools.join(", ") || "none"}.`,
-  },
-  roadmap: {
-    defaultSkill: "task-roadmap",
-    prompt: () =>
-      `Discuss the roadmap. Update context.md when agreed facts change, then present a complete revised numbered roadmap. Draft roadmap.md as decisions settle.`,
-  },
-  replan: {
-    defaultSkill: "task-roadmap",
-    prompt: ({ state }) =>
-      `Discuss a revised roadmap while the ${state.replan?.from} phase of step ${state.currentStep} is paused. Read the approved ${roadmapPath(state)} and the saved draft ${join(taskDir(state), state.replan?.draftName ?? "")}. Inspect the current design, relevant results or review evidence, and project files read-only as needed. Use task_write_artifact with artifact "custom", filename "${state.replan?.draftName}", and operation "replace" to save the complete revised numbered roadmap in English in the draft only. Preserve every earlier item verbatim, including multiline details. Keep the current number; if only later items change, preserve the current item verbatim too. If the current step already has a commit, plan any further changes as a new step. Summarize what changes and whether approval returns to the paused session or to step preparation. Only /task accept applies the draft. /task replan cancel returns to the paused phase without applying it.`,
-  },
-  prepare: {
-    defaultSkill: "task-prepare",
-    prompt: ({ state }) =>
-      `This is final preparation for step ${state.currentStep}. Read ${roadmapPath(state)} and ${stepPath(state, state.currentStep)} if it exists. Read only earlier step-result artifacts relevant to this roadmap item: ${previousStepResultPaths(state, state.currentStep).join(", ") || "none exist"}. Briefly summarize the planned work and remind the user that this session is for final discussion, not coding. Discuss implementation details and checks; keep the agreed current-step design in ${stepPath(state, state.currentStep)}. Do not edit project code yet. /task next checks unresolved questions and proposals, finalizes the design, captures the baseline, and starts coding.`,
-  },
-  implement: {
-    defaultSkill: "public-api-docs",
-    prompt: ({ state }) =>
-      `Implement or repair step ${state.currentStep} in this session. Read ${roadmapPath(state)}, ${stepPath(state, state.currentStep)}, and relevant earlier step-result artifacts. Follow the current repair handoff below if present. Continue only unfinished work; do not use earlier repair inputs. Run focused checks. Do not commit. Use /task next when ready for review.`,
-  },
-  review: {
-    defaultSkill: "task-review",
-    prompt: ({
-      state,
-    }) => `Review step ${state.currentStep} against the approved context, design, and implementation knowledge. ${reviewRoundScope(state, state.currentStep)} Inspect relevant project code using read-only tools. Read the current implementation handoff at ${stepResultPath(state, state.currentStep)} if it exists, before drawing conclusions. Save ${reviewPath(state, state.currentStep)} as an English artifact using task_write_artifact with artifact "review", step ${state.currentStep}, and operation "create" (or "replace" when revising an existing report).
+/** Build the self-contained workflow instructions for each phase. */
+export const PHASE_PROMPTS: Readonly<
+  Record<Phase, (input: PhasePromptInput) => string>
+> = {
+  "review-intake": ({ state }) => reviewIntakeInstructions(state),
+  research: ({ state, researchTools }) =>
+    `Gather task context and inspect project files read-only. ${RESEARCH_CONTEXT_RULE} Artifact edits are available for any task Markdown file; do not edit project code. Research tools enabled for this turn: ${researchTools.join(", ") || "none"}.`,
+  roadmap: () =>
+    `Discuss the roadmap. Update context.md when agreed facts change, then present a complete revised numbered roadmap. Draft roadmap.md as decisions settle.`,
+  replan: ({ state }) =>
+    `Discuss a revised roadmap while the ${state.replan?.from} phase of step ${state.currentStep} is paused. Read the approved ${roadmapPath(state)} and the saved draft ${join(taskDir(state), state.replan?.draftName ?? "")}. Inspect the current design, relevant results or review evidence, and project files read-only as needed. Use task_write_artifact with artifact "custom", filename "${state.replan?.draftName}", and operation "replace" to save the complete revised numbered roadmap in English in the draft only. Preserve every earlier item verbatim, including multiline details. Keep the current number; if only later items change, preserve the current item verbatim too. If the current step already has a commit, plan any further changes as a new step. Summarize what changes and whether approval returns to the paused session or to step preparation. Only /task accept applies the draft. /task replan cancel returns to the paused phase without applying it.`,
+  prepare: ({ state }) =>
+    `This is final preparation for step ${state.currentStep}. Read ${roadmapPath(state)} and ${stepPath(state, state.currentStep)} if it exists. Read only earlier step-result artifacts relevant to this roadmap item: ${previousStepResultPaths(state, state.currentStep).join(", ") || "none exist"}. Briefly summarize the planned work and remind the user that this session is for final discussion, not coding. Discuss implementation details and checks; keep the agreed current-step design in ${stepPath(state, state.currentStep)}. Do not edit project code yet. /task next checks unresolved questions and proposals, finalizes the design, captures the baseline, and starts coding.`,
+  implement: ({ state }) =>
+    `Implement or repair step ${state.currentStep} in this session. Read ${roadmapPath(state)}, ${stepPath(state, state.currentStep)}, and relevant earlier step-result artifacts. Follow the current repair handoff below if present. Continue only unfinished work; do not use earlier repair inputs. Document new or changed public APIs according to project conventions. Run focused checks. Do not commit. Use /task next when ready for review.`,
+  review: ({
+    state,
+  }) => `Review step ${state.currentStep} against the approved context, design, and implementation knowledge. ${reviewRoundScope(state, state.currentStep)} Inspect relevant project code using read-only tools. Read the current implementation handoff at ${stepResultPath(state, state.currentStep)} if it exists, before drawing conclusions. Save ${reviewPath(state, state.currentStep)} as an English artifact using task_write_artifact with artifact "review", step ${state.currentStep}, and operation "create" (or "replace" when revising an existing report).
 
-Start with # Review: step ${state.currentStep}, then include ## Summary and ## Findings. For each open finding, provide a short exact excerpt from the relevant diff, when available, in a fenced diff block immediately before its heading. Then use a heading ### [Severity] Short title, followed by exactly one Status: open line, a precise Location:, and a concise explanation of the defect and concrete impact. Use the same heading for a carried open finding. In a follow-up, list verified fixes as bullets under ## Previous findings; do not reopen unchanged findings previously resolved, dismissed, or deferred by the user. Only the user may defer a finding through the checkpoint command. Do not report style preferences as defects. If there are no findings, write No findings. under ## Findings and include no finding headings or diff blocks. In your response, show each finding with its severity, location, impact, and the same diff excerpt. Discuss findings with the user; change statuses only after agreement, using resolved for fixed and dismissed for rejected. Do not edit project code or advance the workflow.`,
-  },
-  "manual-review": {
-    defaultSkill: "task-manual-review",
-    prompt: ({ state }) =>
-      `This is the manual review phase for step ${state.currentStep}. Read ${stepResultPath(state, state.currentStep)} if relevant and available. The automated review found no remaining issues. ${manualReviewInput(state, state.currentStep)} Do not conduct another automated review, edit code, or commit. Use task_write_artifact for any agreed task-artifact updates. Manual-review findings route to implementation; an empty review proceeds to commit.`,
-  },
-  commit: {
-    defaultSkill: null,
-    prompt: ({ state }) =>
-      state.commitReady
-        ? `Present and explain the commit result already saved in this session. Do not implement, review, or edit project code. Task-artifact edits remain available through task_write_artifact. If a manual commit is pending, the user must commit the reviewed files before leaving; /task next verifies this. Only /task next (or /task accept) leaves this phase and starts the next step or completes the task.`
-        : "The commit result is not ready. If the workflow asks you to prepare a commit message, use the supplied commit diff as the complete scope and follow that request. Do not run Git, change project files, or invent a commit result. /task next retries Git detection or message drafting; /task accept can skip Commit when Git is unavailable.",
-  },
-  complete: {
-    defaultSkill: "task-complete",
-    prompt: () =>
-      "The task is complete. Do not edit project code through this task session; task-artifact edits remain available through task_write_artifact.",
-  },
+Start with # Review: step ${state.currentStep}, then include ## Summary and ## Findings. For each open finding, provide a short exact excerpt from the relevant diff, when available, in a fenced diff block immediately before its heading. Use a heading ### [P1] Short title for critical issues, [P2] for important issues, or [P3] for nonblocking issues. Follow it with exactly one Status: open line, a precise Location:, and a concise explanation of the verified defect and concrete impact. Use the same heading for a carried open finding. In a follow-up, list verified fixes as bullets under ## Previous findings; do not reopen unchanged findings previously resolved, dismissed, or deferred by the user. Only the user may defer a nonblocking finding through the checkpoint command. Do not report style preferences as defects. If there are no findings, write No findings. under ## Findings and include no finding headings or diff blocks. In your response, show each finding with its severity, location, impact, and the same diff excerpt. Discuss findings with the user; change statuses only after agreement, using resolved for fixed and dismissed for rejected. Do not edit project code or advance the workflow.`,
+  "manual-review": ({ state }) =>
+    `This is the manual review phase for step ${state.currentStep}. The automated review is complete. Help the user inspect the changes and discuss their findings. Read ${stepResultPath(state, state.currentStep)} if relevant and available. ${manualReviewInput(state, state.currentStep)} Do not conduct another automated review, edit code, or commit. Use task_write_artifact for any agreed task-artifact updates. Manual-review findings route to implementation; an empty review proceeds to commit.`,
+  commit: ({ state }) =>
+    state.commitReady
+      ? `Present and explain the commit result already saved in this session. Do not implement, review, or edit project code. Task-artifact edits remain available through task_write_artifact. If a manual commit is pending, the user must commit the reviewed files before leaving; /task next verifies this. Only /task next (or /task accept) leaves this phase and starts the next step or completes the task.`
+      : "The commit result is not ready. If the workflow asks you to prepare a commit message, use the supplied commit diff as the complete scope and follow that request. Do not run Git, change project files, or invent a commit result. /task next retries Git detection or message drafting; /task accept can skip Commit when Git is unavailable.",
+  complete: () =>
+    "The task is complete. Do not edit project code through this task session; task-artifact edits remain available through task_write_artifact.",
 };
