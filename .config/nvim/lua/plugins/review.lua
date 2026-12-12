@@ -25,7 +25,8 @@ return {
     --
     -- :ReviewSendToPi works from any buffer. It focuses Pi and pastes the
     -- current comments as a draft; edit them there and submit when ready.
-    -- Pasting does not clear comments or reviewed-file marks.
+    -- Once Pi confirms the paste, archive and clear the sent comments if
+    -- unchanged. Reviewed-file marks are kept.
     config = function(_, opts)
         require("review").setup(opts)
         local export = require("review.export")
@@ -87,7 +88,9 @@ return {
                 notify("No review comments to send")
                 return
             end
-            if not storage.get_storage_path() or not vim.deep_equal(store.get_all_by_file(), storage.load()) then
+            local path = storage.get_storage_path()
+            local saved_comments = path and storage.load()
+            if not saved_comments or not vim.deep_equal(store.get_all_by_file(), saved_comments) then
                 notify("Active comments do not match the saved comments for this repository", vim.log.levels.WARN)
                 return
             end
@@ -101,12 +104,18 @@ return {
                 pending = false
                 if paste_err then
                     notify(paste_err .. "; comments kept", vim.log.levels.ERROR)
+                    return
                 end
+                if storage.get_storage_path() ~= path or not vim.deep_equal(store.get_all_by_file(), saved_comments) then
+                    notify("Draft pasted, but the active review changed; comments kept", vim.log.levels.WARN)
+                    return
+                end
+                vim.cmd.ReviewClearComments()
             end)
             if not ok then
                 pending = false
                 notify(tostring(err) .. "; comments kept", vim.log.levels.ERROR)
             end
-        end, { desc = "Open review comments in Pi as an editable draft" })
+        end, { desc = "Paste review comments into Pi as a draft, then archive them" })
     end,
 }
