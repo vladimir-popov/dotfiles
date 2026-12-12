@@ -7,9 +7,15 @@ import {
 } from "./phase-model.ts";
 import { saveState } from "./task-state.ts";
 
-/** Optional message to send only after switching to the replacement session. */
+/** Message for the replacement session; set triggerTurn to false to save context without running the agent. */
 export type PhaseKickoff =
-  string | { customType: string; content: string; details?: unknown };
+  | string
+  | {
+      customType: string;
+      content: string;
+      details?: unknown;
+      triggerTurn?: boolean;
+    };
 
 type PhaseSessionPorts<Context, Fresh> = {
   currentFile(ctx: Context): string | undefined;

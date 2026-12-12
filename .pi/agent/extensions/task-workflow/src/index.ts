@@ -121,6 +121,7 @@ import {
   DEFAULT_REVIEW_CYCLES_BEFORE_PAUSE,
   DEFAULT_SNAPSHOT_MAX_FILES,
   DEFAULT_SNAPSHOT_MAX_MIB,
+  DEFAULT_WORKFLOW_MODE,
   projectConfigPath,
   taskConfigPath,
   writeScopedConfig,
@@ -296,7 +297,7 @@ const HELP = `Task workflow
 
 /task TASK-ID              Start or continue a task after confirmation
 /task new TASK-ID           Create a new task (choose fresh or copy current session)
-/task review TASK-ID        Start a semi-auto task in Review Intake
+/task review TASK-ID        Start a planned task in Review Intake
 /task or /task list         List tasks in the current project
 /task list all              List tasks across indexed projects
                             Enter continues, s shows status, x starts deletion
@@ -331,7 +332,9 @@ After the configured number of repair returns (reviewCyclesBeforePause, default 
 Interactive Pi opens a chooser on the first pause; use /task next to reopen it or advance a clean review.
 View open findings, choose one more repair, revisit the design, defer an eligible finding, or leave paused.
 Step status is derived from task state; step-N.md stores the design and step-result-N.md carries implementation knowledge downstream.
-An accepted review enters manual review in semi-auto mode if manualReview is enabled.
+An accepted review enters Manual Review only in planned mode with manualReview enabled.
+In guided mode, Implementation waits for your requests. Use /task next to start Review.
+Review findings return to the same Implementation session without running the agent.
 Otherwise it proceeds directly to commit. Manual-review findings return to implementation;
 an empty review proceeds to commit. Use /task next for settled discussion and /task accept
 to approve a proposed solution.
@@ -361,7 +364,7 @@ while lists and scalar values are replaced by the more local scope.
 Set backgroundModels entries transitionCheck, openQuestionsCheck, commitMessage, decisionExtraction,
 and help as {"provider":"...","model":"..."}, or null to use the session model. Set help_language to en or ru; it defaults to en. Task files are fixed under
 .agents/task-workflow/<task-id>/context/ and state/sessions under the task directory.
-mode defaults to manual; manualReview defaults to true; autoCommit defaults to false.
+mode defaults to planned; manualReview defaults to true; autoCommit defaults to false.
 Set global statusColors keys taskName, currentSettings, currentPhase, and phaseDescription to ANSI color names
 (black, red, green, yellow, blue, purple, cyan, white, or bright-prefixed variants), palette indices 0-255,
 or hex colors such as #RRGGBB. Defaults: brightGreen, brightBlack, blue, blue. Example:
@@ -1494,8 +1497,15 @@ async function taskStatus(
   line();
   for (const [label, value] of [
     taskGitStatus(state.projectRoot),
-    ["Mode", config.mode ?? "manual"],
-    ["Manual review (semi-auto)", (config.manualReview ?? true) ? "on" : "off"],
+    ["Mode", config.mode ?? DEFAULT_WORKFLOW_MODE],
+    [
+      "Manual review (planned)",
+      config.mode === "guided"
+        ? "not used"
+        : (config.manualReview ?? true)
+          ? "on"
+          : "off",
+    ],
     ["Auto-commit", config.autoCommit ? "on" : "off"],
   ])
     line(part(`${label}:`, section), part(` ${value}`, muted));
@@ -2983,13 +2993,18 @@ function phaseHint(state: TaskState): string {
     return "Discuss findings; when ready, use /task next.";
   if (state.phase === "roadmap")
     return "When agreed, use /task next (or /task accept for a proposal).";
+  if (state.phase === "prepare" && isGuided(state))
+    return "/task next captures the baseline and opens guided implementation without approving a design.";
   if (state.phase === "prepare")
     return `Final discussion for step ${state.currentStep}; /task next finalizes its plan, captures the baseline, and opens implementation.`;
   if (state.phase === "review-intake")
     return state.reviewSource
       ? "Proposed repairs? Use /task accept. No proposed repairs? Use /task next for automated review."
       : "Say what to review: uncommitted changes, changes relative to a Git ref, or current files.";
-  if (state.phase === "implement") return "Ready for review? Use /task next.";
+  if (state.phase === "implement")
+    return isGuided(state)
+      ? "Send the next instruction, or use /task next when the step is ready for review."
+      : "Ready for review? Use /task next.";
   if (state.phase === "review")
     return state.reviewPaused
       ? "Review paused; use /task next in interactive Pi to check or reopen it."
@@ -3035,7 +3050,7 @@ function setPhaseWidget(
   const phase = title
     ? fullPhase.slice(0, fullPhase.lastIndexOf(` · ${title}`))
     : fullPhase;
-  const settings = `[mode: ${effectiveSetting(state, "mode")}, auto-commit: ${effectiveSetting(state, "autoCommit") ? "on" : "off"}, manual-review: ${effectiveSetting(state, "manualReview") ? "on" : "off"}, version: ${appVersion}]`;
+  const settings = `[mode: ${effectiveSetting(state, "mode")}, auto-commit: ${effectiveSetting(state, "autoCommit") ? "on" : "off"}, manual-review: ${isGuided(state) ? "not used" : effectiveSetting(state, "manualReview") ? "on" : "off"}, version: ${appVersion}]`;
   const colors = {
     taskName: parseStatusColor(config.statusColors?.taskName ?? "brightGreen"),
     currentSettings: parseStatusColor(
@@ -3268,6 +3283,14 @@ function createPhaseSession(
   );
 }
 
+function isGuided(state: TaskState): boolean {
+  return effectiveSetting(state, "mode") === "guided";
+}
+
+function automatesReviewAndCommit(state: TaskState): boolean {
+  return effectiveSetting(state, "mode") !== "manual";
+}
+
 function phaseKickoff(state: TaskState, phase: Phase, step: number): string {
   if (phase === "review-intake") return reviewIntakeInstructions(state);
   if (phase === "research")
@@ -3288,7 +3311,7 @@ function phaseKickoff(state: TaskState, phase: Phase, step: number): string {
     return `The automated review is complete. This is the manual review phase for step ${step}. Read ${stepResultPath(state, step)} if relevant and available. ${manualReviewInput(state, step)} Do not edit project code. Use task_write_artifact for any agreed task-artifact updates. Use /task next when the discussion is settled; use /task accept to approve a proposed solution. Findings return to implementation; an empty review proceeds to commit.`;
   if (phase === "commit")
     return `Review has been accepted. This is the separate commit phase for step ${step}. Check the commit result shown in this session; if generation failed, use /task next to retry. Commit the reviewed files if a manual commit is pending, then use /task next to continue. If Git is unavailable, /task next retries detection and /task accept skips the commit and continues.`;
-  return `Review step ${step}. ${reviewRoundScope(state, step)} Inspect relevant project code. Save the review at ${reviewPath(state, step)} using task_write_artifact with artifact "review", step ${step}, and operation "create" (or "replace" if revising an existing report). Do not edit project code or advance the workflow. Discuss findings with me and update their statuses only after we agree.`;
+  return `Review step ${step}. ${reviewRoundScope(state, step, isGuided(state))} Inspect relevant project code. Save the review at ${reviewPath(state, step)} using task_write_artifact with artifact "review", step ${step}, and operation "create" (or "replace" if revising an existing report). Do not edit project code or advance the workflow. Discuss findings with me and update their statuses only after we agree.`;
 }
 
 const { switchPhase, continueTaskSession, ensurePhaseSession } =
@@ -3303,16 +3326,16 @@ const { switchPhase, continueTaskSession, ensurePhaseSession } =
         withSession: async (fresh) => {
           if (afterSwitch) await afterSwitch(fresh);
           // The kickoff can settle and advance again, invalidating this context.
-          if (kickoff)
+          if (kickoff) {
+            const { triggerTurn = true, ...message } =
+              typeof kickoff === "string"
+                ? { customType: KICKOFF_TYPE, content: kickoff }
+                : kickoff;
             await fresh.sendMessage(
-              {
-                ...(typeof kickoff === "string"
-                  ? { customType: KICKOFF_TYPE, content: kickoff }
-                  : kickoff),
-                display: false,
-              },
-              { triggerTurn: true },
+              { ...message, display: false },
+              { triggerTurn },
             );
+          }
         },
       });
     },
@@ -3470,6 +3493,49 @@ async function finishReplan(
       "The original implementation baseline is missing. Keep the current step and add a follow-up instead.",
     );
 
+  const redesignUpdates: Partial<TaskState> = {
+    replan: undefined,
+    completedSteps: state.completedSteps.filter((number) => number !== step),
+    awaitingReview: undefined,
+    reviewPending: undefined,
+    reviewPaused: undefined,
+    reviewDiscussionPaused: undefined,
+    reviewApprovals: undefined,
+    reviewDeferredFindings: undefined,
+    reviewRepairReturns: 0,
+    reviewNeedsFull: !!state.pendingBaselineDir,
+    pendingFiles: undefined,
+    pendingHashes: undefined,
+    pendingDiffRevision: undefined,
+    commitPendingFiles: undefined,
+    commitPendingHashes: undefined,
+    commitDraft: undefined,
+    commitReady: undefined,
+    commitResult: undefined,
+  };
+  const publishRoadmap = () => {
+    // An external edit can arrive while the session switch is being prepared.
+    readUnchangedRoadmap();
+    if (draft !== original)
+      writeTaskArtifact(state, "roadmap", "replace", draft);
+  };
+  if (redesign && isGuided(state)) {
+    await beginImplementation(
+      ctx,
+      state,
+      step,
+      redesignUpdates,
+      async (fresh) => {
+        publishRoadmap();
+        setPhaseWidget(appVersion, fresh, state, true);
+        fresh.ui.notify(
+          `Roadmap approved. Step ${step} is waiting for your next instruction.`,
+          "info",
+        );
+      },
+    );
+    return;
+  }
   await switchPhase(
     ctx,
     state,
@@ -3478,10 +3544,7 @@ async function finishReplan(
     undefined,
     redesign ? undefined : source,
     async (fresh) => {
-      // An external edit can arrive while the session switch is being prepared.
-      readUnchangedRoadmap();
-      if (draft !== original)
-        writeTaskArtifact(state, "roadmap", "replace", draft);
+      publishRoadmap();
       setPhaseWidget(appVersion, fresh, state, true);
       fresh.ui.notify(
         redesign
@@ -3507,30 +3570,7 @@ async function finishReplan(
         );
       }
     },
-    redesign
-      ? {
-          replan: undefined,
-          completedSteps: state.completedSteps.filter(
-            (number) => number !== step,
-          ),
-          awaitingReview: undefined,
-          reviewPending: undefined,
-          reviewPaused: undefined,
-          reviewDiscussionPaused: undefined,
-          reviewApprovals: undefined,
-          reviewDeferredFindings: undefined,
-          reviewRepairReturns: 0,
-          reviewNeedsFull: !!state.pendingBaselineDir,
-          pendingFiles: undefined,
-          pendingHashes: undefined,
-          pendingDiffRevision: undefined,
-          commitPendingFiles: undefined,
-          commitPendingHashes: undefined,
-          commitDraft: undefined,
-          commitReady: undefined,
-          commitResult: undefined,
-        }
-      : resumeUpdates,
+    redesign ? redesignUpdates : resumeUpdates,
   );
 }
 
@@ -3538,6 +3578,8 @@ function resumeKickoff(state: TaskState): string {
   if (state.phase === "replan")
     return "Continue discussing the saved roadmap draft without applying it. The original phase is still paused.";
   if (state.phase === "review-intake") return reviewIntakeInstructions(state);
+  if (state.phase === "prepare" && isGuided(state))
+    return "Discuss this saved preparation read-only. Use /task next to open guided implementation without approving a design.";
   if (state.phase === "prepare")
     return `Resume final preparation for step ${state.currentStep}. Continue discussing the roadmap summary and agreed implementation/checks; read only relevant earlier step-result artifacts: ${previousStepResultPaths(state, state.currentStep).join(", ") || "none exist"}; update ${stepPath(state, state.currentStep)}. Do not edit project code until /task next finalizes the design and captures the baseline.`;
   if (state.phase === "manual-review")
@@ -3551,7 +3593,7 @@ function resumeKickoff(state: TaskState): string {
   const reviewReminder =
     state.phase === "review" &&
     (state.reviewPending || !existsSync(reviewReport))
-      ? ` The review is still pending. ${reviewRoundScope(state, step)} Save ${reviewReport} before advancing.`
+      ? ` The review is still pending. ${reviewRoundScope(state, step, isGuided(state))} Save ${reviewReport} before advancing.`
       : "";
   return `Resume task ${state.id} in its current ${state.phase} phase from the saved conversation. Review recent messages and the current project state, continue unfinished work, and update the artifacts required by this phase. Do not repeat completed work or advance phases.${reviewReminder}`;
 }
@@ -3581,18 +3623,20 @@ function resumeMessageType(state: TaskState): string {
 }
 
 async function resumeOrOpenTask(
+  appVersion: string,
   pi: ExtensionAPI,
   ctx: ExtensionCommandContext,
   state: TaskState,
 ): Promise<void> {
   if (state.phase === "complete" || hasPendingResume(state)) {
-    await resumeTaskSession(pi, ctx, state);
+    await resumeTaskSession(appVersion, pi, ctx, state);
     return;
   }
   await continueTaskSession(ctx, state);
 }
 
 async function resumeFromCurrentProject(
+  appVersion: string,
   pi: ExtensionAPI,
   ctx: ExtensionCommandContext,
 ): Promise<void> {
@@ -3601,7 +3645,7 @@ async function resumeFromCurrentProject(
       "Wait for Pi to finish or cancel its current run before resuming a task.",
     );
   if (taskLink(ctx)) {
-    await resumeOrOpenTask(pi, ctx, requireTask(ctx));
+    await resumeOrOpenTask(appVersion, pi, ctx, requireTask(ctx));
     return;
   }
 
@@ -3640,11 +3684,12 @@ async function resumeFromCurrentProject(
 
   if (selected) {
     const state = await confirmTaskRelocation(ctx, selected, root);
-    if (state) await resumeOrOpenTask(pi, ctx, state);
+    if (state) await resumeOrOpenTask(appVersion, pi, ctx, state);
   }
 }
 
 async function resumeTaskSession(
+  appVersion: string,
   pi: ExtensionAPI,
   ctx: ExtensionCommandContext,
   state: TaskState,
@@ -3662,12 +3707,29 @@ async function resumeTaskSession(
       "There is no interrupted run in this task session. Send a normal message to continue the phase.",
     );
   const file = ensurePhaseSession(ctx, state, state.phase, state.currentStep);
+  const current = ctx.sessionManager.getSessionFile();
+  if (state.phase === "implement" && isGuided(state)) {
+    const unpause = (fresh: ExtensionCommandContext) => {
+      delete state.interruptedSession;
+      saveState(state);
+      setPhaseWidget(appVersion, fresh, state, true);
+      fresh.ui.notify(
+        "Guided implementation resumed. Send your next instruction.",
+        "info",
+      );
+    };
+    if (current && resolve(current) === resolve(file)) unpause(ctx);
+    else
+      await ctx.switchSession(file, {
+        withSession: async (fresh) => unpause(fresh),
+      });
+    return;
+  }
   const message = {
     customType: resumeMessageType(state),
     content: resumeKickoff(state),
     display: false,
   };
-  const current = ctx.sessionManager.getSessionFile();
   if (current && resolve(current) === resolve(file)) {
     await pi.sendMessage(message, { triggerTurn: true });
     return;
@@ -3777,25 +3839,30 @@ async function finalizeArtifact(
 async function beginImplementation(
   ctx: ExtensionCommandContext,
   state: TaskState,
+  step = state.currentStep,
+  updates?: Partial<TaskState>,
+  afterSwitch?: (fresh: ReplacedContext) => Promise<void>,
 ): Promise<boolean> {
+  const target = { ...state, ...updates };
+  const guided = isGuided(state);
   const total = stepCount(state);
-  if (state.currentStep > total)
+  if (step > total)
     throw new Error(
-      `Current step ${state.currentStep} is not present in the roadmap. Update the roadmap before implementation.`,
+      `Current step ${step} is not present in the roadmap. Update the roadmap before implementation.`,
     );
-  if (!existsSync(stepPath(state, state.currentStep)))
+  if (!guided && !existsSync(stepPath(state, step)))
     throw new Error(
-      `The design for current step ${state.currentStep} is missing. Discuss it in this session before starting implementation.`,
+      `The design for current step ${step} is missing. Discuss it in this session before starting implementation.`,
     );
   const gitRepository =
-    state.pendingGitRepository ?? hasGitRepository(state.projectRoot);
+    target.pendingGitRepository ?? hasGitRepository(state.projectRoot);
   const baselineClean =
-    state.pendingAutoCommitEligible ??
-    (!state.pendingBaselineDir &&
+    target.pendingAutoCommitEligible ??
+    (!target.pendingBaselineDir &&
       gitRepository &&
       changedPaths(state).length === 0);
   if (
-    !state.pendingBaselineDir &&
+    !target.pendingBaselineDir &&
     gitRepository &&
     effectiveSetting(state, "autoCommit") &&
     !baselineClean
@@ -3806,8 +3873,8 @@ async function beginImplementation(
   ctx.ui.setStatus("task-baseline", "Preparing task baseline");
   let baseline: Baseline;
   try {
-    baseline = state.pendingBaselineDir
-      ? loadBaseline(state.pendingBaselineDir)
+    baseline = target.pendingBaselineDir
+      ? loadBaseline(target.pendingBaselineDir)
       : await captureBaseline(
           state,
           gitRepository,
@@ -3817,34 +3884,45 @@ async function beginImplementation(
   } finally {
     ctx.ui.setStatus("task-baseline", undefined);
   }
-  const hadBaseline = !!state.pendingBaselineDir;
-  const step = state.currentStep;
   const kickoff = `Implement step ${step} in this Pi session. The agreed design is in ${stepPath(state, step)}. Read ${roadmapPath(state)}, the current code, and only earlier step-result artifacts relevant to this step: ${previousStepResultPaths(state, step).join(", ") || "none exist"}. Make only the agreed changes and run focused checks. Do not commit. When finished, summarize the changes and checks. I will use /task next to start review.`;
-  const existing = state.reviewNeedsFull
-    ? state.sessions?.implement?.[String(step)]
+  const existing = target.reviewNeedsFull
+    ? target.sessions?.implement?.[String(step)]
     : undefined;
-  const switched = await switchPhase(
-    ctx,
-    state,
-    "implement",
-    step,
-    state.reviewNeedsFull
-      ? {
-          customType: REDESIGN_KICKOFF_TYPE,
-          content: `The newly approved design supersedes earlier repair handoffs.\n\n${kickoff}`,
-        }
-      : kickoff,
-    existing && existsSync(existing) ? existing : undefined,
-    undefined,
-    {
-      pendingBaselineDir: baseline.directory,
-      pendingGitRepository: gitRepository,
-      pendingAutoCommitEligible: baselineClean,
-    },
-  );
-  if (!switched && !hadBaseline)
-    rmSync(baseline.directory, { recursive: true, force: true });
-  return switched;
+  let switched = false;
+  try {
+    switched = await switchPhase(
+      ctx,
+      state,
+      "implement",
+      step,
+      guided
+        ? {
+            customType: target.reviewNeedsFull
+              ? REDESIGN_KICKOFF_TYPE
+              : KICKOFF_TYPE,
+            content: `Guided implementation for step ${step}. Context: ${state.contextPath}. Scope: current roadmap item in ${roadmapPath(state)}. Wait for the user's request; the roadmap and any existing step notes are not instructions to edit code.`,
+            triggerTurn: false,
+          }
+        : target.reviewNeedsFull
+          ? {
+              customType: REDESIGN_KICKOFF_TYPE,
+              content: `The newly approved design supersedes earlier repair handoffs.\n\n${kickoff}`,
+            }
+          : kickoff,
+      existing && existsSync(existing) ? existing : undefined,
+      afterSwitch,
+      {
+        ...updates,
+        pendingBaselineDir: baseline.directory,
+        pendingGitRepository: gitRepository,
+        pendingAutoCommitEligible: baselineClean,
+      },
+    );
+    return switched;
+  } finally {
+    if (!switched && !target.pendingBaselineDir)
+      rmSync(baseline.directory, { recursive: true, force: true });
+  }
 }
 
 type ReviewScopeSelection =
@@ -4089,6 +4167,10 @@ async function leaveReviewIntake(
     if (command === "next") {
       switched = await beginReview(ctx, state, stepBaseline);
     } else {
+      const guided = isGuided(state);
+      const intakeRepairs =
+        "Approved Intake repairs:\n" +
+        changes.map((change) => "- " + change).join("\n");
       switched = await switchPhase(
         ctx,
         state,
@@ -4096,10 +4178,8 @@ async function leaveReviewIntake(
         state.currentStep,
         {
           customType: REPAIR_KICKOFF_TYPE,
-          content: repairInstructions(
-            "Approved Intake repairs:\n" +
-              changes.map((change) => "- " + change).join("\n"),
-          ),
+          content: guided ? intakeRepairs : repairInstructions(intakeRepairs),
+          triggerTurn: !guided,
         },
         undefined,
         undefined,
@@ -4292,6 +4372,7 @@ function repairKickoff(
   input:
     | { reportName: string; deferred?: readonly string[] }
     | { findings: string[] },
+  guided: boolean,
 ) {
   const source =
     "reportName" in input
@@ -4299,7 +4380,12 @@ function repairKickoff(
       : `Manual-review findings:\n${input.findings.map((finding) => `- ${finding}`).join("\n")}`;
   return {
     customType: REPAIR_KICKOFF_TYPE,
-    content: repairInstructions(source),
+    content: guided
+      ? "reportName" in input
+        ? `Automated review report: ${input.reportName}. Findings are reference only; wait for the user to choose what to address.`
+        : source
+      : repairInstructions(source),
+    triggerTurn: !guided,
     ...("reportName" in input
       ? { details: { reportName: input.reportName } }
       : {}),
@@ -4351,6 +4437,7 @@ function savedRepairKickoff(ctx: ExtensionContext) {
 function resolveRepairContext(
   state: TaskState,
   kickoff: { content: string; details?: unknown },
+  guided: boolean,
 ): string {
   const { content, details } = kickoff;
   const legacyReport =
@@ -4364,7 +4451,10 @@ function resolveRepairContext(
     details && typeof details === "object" && "reportName" in details
       ? details.reportName
       : legacyReport && basename(legacyReport);
-  if (reportName === undefined) return content;
+  if (reportName === undefined)
+    return guided && content.startsWith("Return to Implementation for repair.")
+      ? content.split("\n\n").slice(1).join("\n\n")
+      : content;
   if (
     typeof reportName !== "string" ||
     !new RegExp(`^review-${state.currentStep}-round-\\d+\\.md$`).test(
@@ -4372,6 +4462,8 @@ function resolveRepairContext(
     )
   )
     return "The current automated repair report could not be identified. Do not use earlier findings. Use /task next for another review.";
+  if (guided)
+    return `Current automated review report: ${join(taskDir(state), reportName)}. Consult open findings only as relevant to the user’s current request. No findings authorize edits on their own.`;
   return repairInstructions(
     automatedRepairSource(
       join(taskDir(state), reportName),
@@ -4406,7 +4498,7 @@ function pauseReviewDiscussion(
     state.phase !== "review" ||
     state.reviewPaused ||
     state.reviewDiscussionPaused ||
-    effectiveSetting(state, "mode") !== "semi-auto"
+    !automatesReviewAndCommit(state)
   )
     return;
   state.reviewDiscussionPaused = true;
@@ -4541,7 +4633,13 @@ function recoverStaleReview(
     state,
     "implement",
     step,
-    staleReviewKickoff(),
+    isGuided(state)
+      ? {
+          customType: STALE_REVIEW_KICKOFF_TYPE,
+          content: STALE_REVIEW_NOTICE,
+          triggerTurn: false,
+        }
+      : staleReviewKickoff(),
     existing && existsSync(existing) ? existing : undefined,
     undefined,
     { reviewPaused: undefined },
@@ -4647,7 +4745,7 @@ async function completeReviewedStep(
   const checkpointExit = state.reviewPaused ? updates : undefined;
   if (!checkpointExit) Object.assign(state, updates);
   if (
-    effectiveSetting(state, "mode") !== "semi-auto" ||
+    effectiveSetting(state, "mode") !== "planned" ||
     !effectiveSetting(state, "manualReview")
   )
     return beginCommitPhase(appVersion, ctx, state, step, checkpointExit);
@@ -4685,10 +4783,13 @@ function returnForAutomatedRepair(
     state,
     "implement",
     step,
-    repairKickoff({
-      reportName: basename(reviewPath(state, step)),
-      deferred: state.reviewDeferredFindings,
-    }),
+    repairKickoff(
+      {
+        reportName: basename(reviewPath(state, step)),
+        deferred: state.reviewDeferredFindings,
+      },
+      isGuided(state),
+    ),
     implement && existsSync(implement) ? implement : undefined,
     undefined,
     {
@@ -4879,7 +4980,7 @@ async function chooseReviewCheckpoint(
     const actions = [
       view,
       repair,
-      redesign,
+      ...(!isGuided(state) ? [redesign] : []),
       ...(eligible.length ? [defer] : []),
     ];
     const limit = reviewRepairLimit(state);
@@ -5012,7 +5113,7 @@ async function completeManualReview(
     state,
     "implement",
     step,
-    repairKickoff({ findings }),
+    repairKickoff({ findings }, isGuided(state)),
     existing && existsSync(existing) ? existing : undefined,
     archive,
     { completedSteps: state.completedSteps.filter((item) => item !== step) },
@@ -5091,7 +5192,7 @@ function beginCommitPhase(
         // Pi can finish the drafting turn and replace this session before sendMessage returns.
         if (commitDraftPending(state)) return;
         if (
-          effectiveSetting(state, "mode") === "semi-auto" &&
+          automatesReviewAndCommit(state) &&
           effectiveSetting(state, "autoCommit") &&
           state.commitReady
         ) {
@@ -5208,12 +5309,12 @@ async function prepareCommitPhase(
   await sendResult(result);
 }
 
-async function advanceSemiAutomatically(
+async function advanceAutomatically(
   pi: ExtensionAPI,
   state: TaskState,
 ): Promise<void> {
   const shouldAdvance =
-    state.phase === "implement" ||
+    (state.phase === "implement" && !isGuided(state)) ||
     (state.phase === "review" &&
       !state.reviewPaused &&
       !state.reviewDiscussionPaused &&
@@ -5314,7 +5415,7 @@ async function finishCommitPhase(
     );
     if (
       !state.commitReady ||
-      effectiveSetting(state, "mode") !== "semi-auto" ||
+      !automatesReviewAndCommit(state) ||
       !effectiveSetting(state, "autoCommit")
     )
       return false;
@@ -5362,27 +5463,38 @@ async function finishCommitPhase(
   }
   const more = n < stepCount(state);
   if (!more) assertSafeTaskStatePath(state.projectRoot, taskStatePath(state));
-  delete state.commitPendingFiles;
-  delete state.commitPendingHashes;
-  delete state.commitReady;
-  delete state.commitDraft;
-  delete state.commitResult;
-  if (state.pendingBaselineDir)
-    rmSync(state.pendingBaselineDir, { recursive: true, force: true });
-  state.pendingBaselineDir = undefined;
-  state.pendingFiles = undefined;
-  state.pendingHashes = undefined;
-  state.pendingSummary = undefined;
-  state.pendingAutoCommitEligible = undefined;
-  state.pendingGitRepository = undefined;
-  state.pendingDiffRevision = undefined;
+  const stepExit: Partial<TaskState> = {
+    commitPendingFiles: undefined,
+    commitPendingHashes: undefined,
+    commitReady: undefined,
+    commitDraft: undefined,
+    commitResult: undefined,
+    pendingBaselineDir: undefined,
+    pendingFiles: undefined,
+    pendingHashes: undefined,
+    pendingSummary: undefined,
+    pendingAutoCommitEligible: undefined,
+    pendingGitRepository: undefined,
+    pendingDiffRevision: undefined,
+    reviewRound: undefined,
+    reviewSnapshot: undefined,
+    reviewFocused: undefined,
+    reviewRepairReturns: undefined,
+    reviewPaused: undefined,
+    reviewDiscussionPaused: undefined,
+    reviewDeferredFindings: undefined,
+    reviewApprovals: undefined,
+    reviewNeedsFull: undefined,
+  };
+  const previousBaseline = state.pendingBaselineDir;
+  const obsoleteArtifacts: string[] = [];
   const diffPath = join(taskDir(state), `implementation-${n}.diff`);
   if (existsSync(diffPath)) {
     if (lstatSync(diffPath).isSymbolicLink() || !lstatSync(diffPath).isFile())
       throw new Error(
         `Refusing to remove a non-regular implementation diff: ${diffPath}`,
       );
-    rmSync(diffPath);
+    obsoleteArtifacts.push(diffPath);
   }
   for (const name of readdirSync(taskDir(state))) {
     if (!new RegExp(`^review-${n}-round-\\d+\\.md$`).test(name)) continue;
@@ -5392,17 +5504,38 @@ async function finishCommitPhase(
       throw new Error(
         `Refusing to remove a non-regular review artifact: ${reviewPath}`,
       );
-    rmSync(reviewPath);
+    obsoleteArtifacts.push(reviewPath);
   }
-  delete state.reviewRound;
-  delete state.reviewSnapshot;
-  delete state.reviewFocused;
-  delete state.reviewRepairReturns;
-  delete state.reviewPaused;
-  delete state.reviewDiscussionPaused;
-  delete state.reviewDeferredFindings;
-  delete state.reviewApprovals;
-  delete state.reviewNeedsFull;
+  const cleanup = () => {
+    if (previousBaseline)
+      rmSync(previousBaseline, { recursive: true, force: true });
+    for (const path of obsoleteArtifacts) rmSync(path, { force: true });
+  };
+  const differencesMessage = acceptedDifferences.length
+    ? {
+        customType: "task-commit",
+        content: `Accepted differences from review for step ${n}:\n\n${acceptedDifferences.map((file) => `- ${file}`).join("\n")}`,
+        display: true,
+      }
+    : undefined;
+  if (more && isGuided(state)) {
+    // Keep Commit and its review evidence intact until the next baseline and session are ready.
+    const switched = await beginImplementation(
+      ctx,
+      state,
+      n + 1,
+      stepExit,
+      differencesMessage
+        ? async (fresh) => {
+            await fresh.sendMessage(differencesMessage, { triggerTurn: false });
+          }
+        : undefined,
+    );
+    if (switched) cleanup();
+    return switched;
+  }
+  cleanup();
+  Object.assign(state, stepExit);
   if (!more) {
     if (state.reviewSource)
       rmSync(reviewScopePreviewPath(state), { force: true });
@@ -5414,12 +5547,7 @@ async function finishCommitPhase(
   state.phase = more ? "prepare" : "complete";
   if (more) state.currentStep = n + 1;
   saveState(state);
-  if (acceptedDifferences.length)
-    await pi.sendMessage({
-      customType: "task-commit",
-      content: `Accepted differences from review for step ${n}:\n\n${acceptedDifferences.map((file) => `- ${file}`).join("\n")}`,
-      display: true,
-    });
+  if (differencesMessage) await pi.sendMessage(differencesMessage);
   if (more)
     return switchPhase(
       ctx,
@@ -6896,11 +7024,8 @@ export default function taskExtension(
             { triggerTurn: false },
           ),
         );
-        if (
-          state.commitReady &&
-          effectiveSetting(state, "mode") === "semi-auto"
-        )
-          await advanceSemiAutomatically(pi, state);
+        if (state.commitReady && automatesReviewAndCommit(state))
+          await advanceAutomatically(pi, state);
       } catch (error) {
         ctx.ui.notify(
           error instanceof Error ? error.message : String(error),
@@ -6910,6 +7035,7 @@ export default function taskExtension(
       return;
     }
 
+    if (state.phase === "implement" && isGuided(state)) return;
     try {
       if (await transitionNeedsInput(ctx, state)) return;
     } catch (error) {
@@ -6921,15 +7047,12 @@ export default function taskExtension(
       );
       ctx.ui.notify(`⚠️ ${warning}`, "warning");
     }
-    if (
-      sessionMatches(ctx, state) &&
-      effectiveSetting(state, "mode") === "semi-auto"
-    ) {
+    if (sessionMatches(ctx, state) && automatesReviewAndCommit(state)) {
       try {
-        await advanceSemiAutomatically(pi, state);
+        await advanceAutomatically(pi, state);
       } catch (error) {
         ctx.ui.notify(
-          `⚠️ Semi-auto transition stopped: ${error instanceof Error ? error.message : String(error)}. Continue manually with /task next when ready.`,
+          `⚠️ Automatic transition stopped: ${error instanceof Error ? error.message : String(error)}. Continue manually with /task next when ready.`,
           "warning",
         );
       }
@@ -6991,8 +7114,10 @@ export default function taskExtension(
       state.phase === "commit"
         ? ` Before handing off or allowing the workflow to advance, save any newly discovered or confirmed knowledge useful to later steps or later task work. Use task_write_artifact (artifact "step-result", step ${state.currentStep}) to create ${stepResultPath(state, state.currentStep)} only if there is reusable knowledge; extend an existing result without replacing unrelated material. Record what matters and why or when it applies, without relying on temporary reports or diffs. Do not copy review findings or statuses verbatim, or log routine fixes and checks. Add a descriptive link in context.md for a new durable artifact and record task-wide changes there; otherwise leave the index unchanged. Never index temporary review reports or diffs.`
         : "";
+    const guided = isGuided(state);
     const rule = PHASE_PROMPTS[state.phase]({
       state,
+      guided,
       researchTools: event.systemPromptOptions.selectedTools,
     });
     const repairKickoff = writable
@@ -7002,12 +7127,16 @@ export default function taskExtension(
       : undefined;
     const repairContext =
       repairKickoff && isRepairContext(repairKickoff)
-        ? resolveRepairContext(state, repairKickoff)
+        ? resolveRepairContext(state, repairKickoff, guided)
         : undefined;
     const pauseGuidance = interruptionPaused(state)
       ? "\n\nWork was interrupted. Discuss the user's questions and clarifications without resuming unfinished work on your own. The user can run /task resume to continue in this session."
       : "";
-    event.systemPromptOptions.sections.task_workflow = `${common}\n${rule}${retainKnowledge}${repairContext ? `\n\nCurrent repair handoff:\n${repairContext}` : ""}${pauseGuidance}`;
+    const guidedWait =
+      guided && writable && event.messageType !== "user"
+        ? " No user request started this turn; do not edit code or continue earlier work."
+        : "";
+    event.systemPromptOptions.sections.task_workflow = `${common}\n${rule}${guidedWait}${retainKnowledge}${repairContext ? `\n\nCurrent repair handoff:\n${repairContext}` : ""}${pauseGuidance}`;
   });
 
   pi.registerCommand("task", {
@@ -7178,7 +7307,11 @@ export default function taskExtension(
                 [
                   `Mode: ${effectiveSetting(state, "mode")}`,
                   `Deletion: ${effectiveDeletionMode(state, taskStatePath(state), "current")}`,
-                  `Manual review (semi-auto): ${effectiveSetting(state, "manualReview") ? "on" : "off"}`,
+                  ...(!isGuided(state)
+                    ? [
+                        `Manual review (planned): ${effectiveSetting(state, "manualReview") ? "on" : "off"}`,
+                      ]
+                    : []),
                   `Auto-commit: ${effectiveSetting(state, "autoCommit") ? "on" : "off"}`,
                   "Done",
                 ],
@@ -7186,16 +7319,14 @@ export default function taskExtension(
               if (!selected || selected === "Done") break;
               if (selected.startsWith("Mode:")) {
                 const mode = await ctx.ui.select("Workflow mode:", [
-                  "manual",
-                  "semi-auto",
+                  "planned",
+                  "guided",
                 ]);
-                if (!mode) continue;
-                updateTaskConfig(state, {
-                  mode: mode as "manual" | "semi-auto",
-                });
-              } else if (selected.startsWith("Manual review (semi-auto):")) {
+                if (mode !== "planned" && mode !== "guided") continue;
+                updateTaskConfig(state, { mode });
+              } else if (selected.startsWith("Manual review (planned):")) {
                 const manualReview = await ctx.ui.select(
-                  "Manual review after automated review (semi-auto only):",
+                  "Manual review after automated review (planned only):",
                   ["on", "off"],
                 );
                 if (!manualReview) continue;
@@ -7311,7 +7442,7 @@ export default function taskExtension(
             ...(state ? readScopedConfig(projectPath) : {}),
           };
           const values = {
-            mode: inherited.mode ?? "manual",
+            mode: inherited.mode ?? DEFAULT_WORKFLOW_MODE,
             deleteMode: inherited.deleteMode ?? "trash",
             autoCommit: inherited.autoCommit ?? false,
             manualReview: inherited.manualReview ?? true,
@@ -7562,7 +7693,7 @@ export default function taskExtension(
         if (command === "resume") {
           if (args.length)
             throw new Error("Usage: /task resume (no task ID is needed).");
-          await resumeFromCurrentProject(pi, ctx);
+          await resumeFromCurrentProject(appVersion, pi, ctx);
           return;
         }
         if (command === "delete" && args[0] === "--global") {
@@ -7909,7 +8040,7 @@ export default function taskExtension(
           writeFileSync(contextPath, `# ${id}\n`, "utf8");
           if (intake)
             updateTaskConfig(state, {
-              mode: "semi-auto",
+              mode: "planned",
               manualReview: true,
               autoCommit: false,
             });
@@ -8051,6 +8182,18 @@ export default function taskExtension(
             );
             return;
           }
+          if (state.phase === "prepare" && isGuided(state)) {
+            if (command !== "next")
+              throw new Error(
+                "Use /task next to open guided implementation without approving a design.",
+              );
+            if (!ctx.isIdle())
+              throw new Error(
+                "Wait for Pi to finish or cancel the current turn before advancing.",
+              );
+            sessionReplaced = await beginImplementation(ctx, state);
+            return;
+          }
           if (state.phase === "review-intake" && !state.reviewSource)
             throw new Error(
               "Select the review scope first: say what you want to review in the conversation.",
@@ -8145,13 +8288,15 @@ export default function taskExtension(
           if (state.phase === "roadmap") {
             await finalizeArtifact(ctx, state, "roadmap", approval);
             stepCount(state);
-            sessionReplaced = await switchPhase(
-              ctx,
-              state,
-              "prepare",
-              1,
-              phaseKickoff(state, "prepare", 1),
-            );
+            sessionReplaced = isGuided(state)
+              ? await beginImplementation(ctx, state, 1)
+              : await switchPhase(
+                  ctx,
+                  state,
+                  "prepare",
+                  1,
+                  phaseKickoff(state, "prepare", 1),
+                );
             return;
           }
           if (state.phase === "implement") {

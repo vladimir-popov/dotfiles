@@ -135,7 +135,7 @@ test("only supported settings contribute to the effective configuration", (t) =>
     JSON.stringify({ manualReview: false, arbitraryTaskKey: true }),
   );
   assert.deepEqual(config.effectiveConfig(state), {
-    mode: "semi-auto",
+    mode: "planned",
     manualReview: false,
     backgroundModels: {},
     phaseModels: {},
@@ -180,7 +180,7 @@ test("resolves help language and model override by scope and validates language"
 test("rejects singleton arrays for string enum settings before merging scopes", (t) => {
   const root = withSettings(t, { profile: "work" });
   for (const [value, diagnostic] of [
-    [{ mode: ["semi-auto"] }, /mode must be manual or semi-auto/],
+    [{ mode: ["semi-auto"] }, /mode must be planned or guided/],
     [{ help_language: ["en"] }, /help_language must be en or ru/],
     [{ deleteMode: ["trash"] }, /deleteMode must be trash or permanent/],
     [
@@ -307,5 +307,5 @@ test("selected profiles use global validation and literal-dollar selector matchi
       profiles: { work$: { mode: "semi-auto" } },
     }),
   );
-  assert.equal(config.effectiveConfig(task(root)).mode, "semi-auto");
+  assert.equal(config.effectiveConfig(task(root)).mode, "planned");
 });

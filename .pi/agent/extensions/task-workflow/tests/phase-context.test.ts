@@ -134,6 +134,8 @@ function fixture(
   const taskStartPrompts: { title: string; options: string[] }[] = [];
   let widgetText = "";
   const taskStartAnswers: Array<string | undefined> = [];
+  const settingsChoices: string[][] = [];
+  const settingsAnswers: string[] = [];
   const checkpointAnswers: Array<
     | string
     | undefined
@@ -171,6 +173,7 @@ function fixture(
     model: unknown;
     options?: unknown;
   }[] = [];
+  let finalizedRoadmap = roadmap;
   let commitDraft = "Update example value\n\nUse the new value.";
   let failHelpCall = false;
   let transitionFailure:
@@ -309,6 +312,15 @@ function fixture(
           assert.ok(checkpointAnswers.length, `Unscripted chooser: ${title}`);
           const answer = checkpointAnswers.shift();
           return typeof answer === "function" ? answer(options) : answer;
+        }
+        if (title === "Workflow mode:" || title.startsWith("Task settings (")) {
+          settingsChoices.push(options);
+          const answer = settingsAnswers.shift();
+          assert.ok(
+            answer && options.includes(answer),
+            `Unscripted settings chooser: ${title}`,
+          );
+          return answer;
         }
         artifactChoices.push(options);
         return "note.md";
@@ -585,7 +597,7 @@ function fixture(
             : systemPrompt.startsWith("Verify a Research handoff entry.")
               ? "true"
               : systemPrompt.includes("Write the complete agreed roadmap")
-                ? roadmap
+                ? finalizedRoadmap
                 : systemPrompt.includes(
                       "Write the complete agreed implementation",
                     )
@@ -730,11 +742,16 @@ function fixture(
     checkpointAnswers,
     taskStartPrompts,
     taskStartAnswers,
+    settingsChoices,
+    settingsAnswers,
     widgetText: () => widgetText,
     setUiMode: (mode: typeof uiMode) => {
       uiMode = mode;
     },
     completeArguments: (prefix: string) => completeArguments?.(prefix),
+    setFinalizedRoadmap: (value: string) => {
+      finalizedRoadmap = value;
+    },
     setTransitionFailure: (failure: NonNullable<typeof transitionFailure>) => {
       transitionFailure = failure;
     },
@@ -1107,8 +1124,8 @@ it("shows status and Markdown by command while busy without repairing task state
       "Total Usage: ~ 1.2M tokens · $3.427",
       "",
       "Git repository: no",
-      "Mode: manual",
-      "Manual review (semi-auto): on",
+      "Mode: planned",
+      "Manual review (planned): on",
       "Auto-commit: off",
       "",
       "Open Pi session:",
@@ -1199,7 +1216,7 @@ it("renders the grouped and colored status for preparation", async (t) => {
   );
   assert.match(
     text,
-    /\nGit repository: no\nMode: manual\nManual review \(semi-auto\): on\nAuto-commit: off/,
+    /\nGit repository: no\nMode: manual\nManual review \(planned\): on\nAuto-commit: off/,
   );
   assert.match(
     text,
@@ -1261,7 +1278,7 @@ it("shows the Git branch above Mode and hides the checklist on Roadmap and Compl
   await f.open(f.savedPhase("roadmap"));
   await f.run("status");
   const planning = f.notices.at(-1) ?? "";
-  assert.match(planning, /Git branch: feature\/status\nMode: manual/);
+  assert.match(planning, /Git branch: feature\/status\nMode: planned/);
   assert.doesNotMatch(planning, /\bSteps:|Git repository:/);
 
   const archived = f.savedPhase("complete", { completedSteps: [1] });
@@ -2445,7 +2462,7 @@ it("initializes project and task config with the selected profile and parent ove
   const projectPath = join(dirname(dirname(f.statePath)), "config.json");
   await f.run("config init project");
   const project = JSON.parse(readFileSync(projectPath, "utf8"));
-  assert.equal(project.mode, "semi-auto");
+  assert.equal(project.mode, "planned");
   assert.equal(project.autoCommit, false);
 
   // Task initialization should also respect project overrides.
@@ -3208,6 +3225,180 @@ it("introduces a draft roadmap without reporting a failed transition", async (t)
   assert.equal(f.state().phase, "roadmap");
 });
 
+it("starts guided steps without Preparation and waits again after automated review findings", async (t) => {
+  const f = fixture(t);
+  f.writeGlobalConfig({ mode: "guided", manualReview: true });
+  f.setFinalizedRoadmap(roadmap + "2. **Add coverage** — Test the example.\n");
+  await f.open(f.savedPhase("roadmap"));
+  const artifacts = dirname(f.contextPath);
+  rmSync(join(artifacts, "step-1.md"));
+  writeFileSync(f.source, baselineSource);
+  await f.run("next");
+  const implementation = f.session();
+  const baseline = f.state().pendingBaselineDir!;
+  assert.equal(f.state().phase, "implement", f.notices.join("\n"));
+  assert.ok(existsSync(join(baseline, "manifest.json")));
+  assert.equal(f.state().sessions?.prepare, undefined);
+  assert.equal(f.messages.length, 1);
+  assert.equal(f.messages[0].triggerTurn, false);
+  assert.match(f.messages[0].content, /context\.md.*roadmap\.md/);
+  assert.match(f.prompt().text, /explicit request in the current turn/);
+  assert.equal(existsSync(join(artifacts, "step-1.md")), false);
+  assert.ok(
+    !f.modelCalls.some(({ systemPrompt }) =>
+      systemPrompt.includes("complete agreed implementation"),
+    ),
+  );
+
+  const beforeTurns = f.modelCalls.length;
+  f.setUiMode("rpc");
+  for (const value of [2, 3]) {
+    f.saveUserMessage(`Set the value to ${value}.`);
+    writeFileSync(f.source, `export const value = ${value};\n`);
+    f.saveAssistantSummary(`Set the value to ${value}.`);
+    await f.settle();
+  }
+  assert.equal(f.session(), implementation);
+  assert.equal(f.modelCalls.length, beforeTurns);
+  assert.deepEqual(f.dispatchedCommands, []);
+  await f.run("next");
+  assert.equal(f.state().phase, "review", f.notices.join("\n"));
+  const reviewPrompt = f.messages.at(-1)?.content ?? "";
+  assert.match(reviewPrompt, /roadmap\.md.*approved scope/);
+  assert.doesNotMatch(reviewPrompt, /Read the approved design/);
+  assert.match(
+    readFileSync(join(artifacts, "implementation-1.diff"), "utf8"),
+    /-export const value = 1;\n\+export const value = 3;/,
+  );
+  await f.editArtifact({
+    artifact: "review",
+    operation: "create",
+    content: "# Review\n\n### [P2] Incorrect value\nStatus: open\n",
+  });
+  await f.settle();
+  assert.equal(f.session(), implementation);
+  assert.equal(f.state().pendingBaselineDir, baseline);
+  assert.equal(f.messages.at(-1)?.triggerTurn, false);
+  f.compactBranch();
+  assert.match(
+    f.prompt().text,
+    /review-1-round-0\.md.*No findings authorize edits/,
+  );
+  assert.doesNotMatch(f.prompt().text, /fix findings marked/);
+  await f.settle(true);
+  const beforeResume = f.messages.length;
+  await f.run("resume");
+  assert.equal(f.messages.length, beforeResume);
+  assert.equal(f.state().interruptedSession, undefined);
+
+  writeFileSync(f.source, "export const value = 4;\n");
+  await f.run("next");
+  assert.match(
+    f.messages.at(-1)?.content ?? "",
+    /focused follow-up.*roadmap\.md/,
+  );
+  await f.editArtifact({
+    artifact: "review",
+    operation: "create",
+    content: "# Review\n\nNo findings.\n",
+  });
+  await f.settle();
+  assert.equal(f.state().phase, "commit", f.notices.join("\n"));
+  assert.equal(f.state().sessions?.manualReview, undefined);
+  f.cancelNextSwitch();
+  await f.run("accept");
+  assert.equal(f.state().phase, "commit");
+  assert.ok(existsSync(baseline));
+  await f.run("accept");
+  assert.equal(f.state().phase, "implement", f.notices.join("\n"));
+  assert.equal(f.state().currentStep, 2);
+  assert.deepEqual(f.state().completedSteps, [1]);
+  assert.notEqual(f.state().pendingBaselineDir, baseline);
+  assert.equal(existsSync(baseline), false);
+  assert.equal(f.messages.at(-1)?.triggerTurn, false);
+  assert.equal(f.state().sessions?.prepare, undefined);
+});
+
+it("switches a saved legacy task in step 2 Preparation to guided without approving its draft", async (t) => {
+  const f = fixture(t);
+  const preparation = f.savedPhase("prepare", {
+    currentStep: 2,
+    completedSteps: [1],
+  });
+  const configPath = join(dirname(f.statePath), "config.json");
+  writeFileSync(
+    configPath,
+    JSON.stringify({ mode: "manual", manualReview: false }),
+  );
+  f.writeArtifact(
+    "roadmap.md",
+    roadmap + "2. **Continue work** — Make a second change.\n",
+  );
+  const draft = join(dirname(f.contextPath), "step-2.md");
+  writeFileSync(draft, "# Draft\nAn unapproved alternative.\n");
+  await f.open(preparation);
+  f.setUiMode("tui");
+  f.settingsAnswers.push("Mode: manual", "guided", "Done");
+  await f.run("config change");
+  assert.deepEqual(f.settingsChoices[1], ["planned", "guided"]);
+  assert.deepEqual(JSON.parse(readFileSync(configPath, "utf8")), {
+    mode: "guided",
+    manualReview: false,
+  });
+  assert.equal(f.state().phase, "prepare");
+  assert.equal(f.session(), preparation);
+  assert.ok(f.checkWrite()?.block);
+
+  const calls = f.modelCalls.length;
+  f.setTransition(["An unresolved design question"]);
+  await f.run("next");
+  assert.equal(f.state().phase, "implement", f.notices.join("\n"));
+  assert.equal(f.state().currentStep, 2);
+  assert.deepEqual(f.state().completedSteps, [1]);
+  assert.equal(f.state().sessions?.prepare?.["2"], preparation);
+  assert.equal(f.modelCalls.length, calls);
+  assert.equal(
+    readFileSync(draft, "utf8"),
+    "# Draft\nAn unapproved alternative.\n",
+  );
+  assert.equal(f.messages.at(-1)?.triggerTurn, false);
+  assert.doesNotMatch(f.prompt().text, /approved design/);
+  await f.open(preparation);
+  assert.ok(f.checkWrite()?.block);
+});
+
+it("applies a guided replan back to the same implementation session and baseline without a turn", async (t) => {
+  const f = fixture(t);
+  f.writeGlobalConfig({ mode: "guided" });
+  await f.open(f.savedPhase("roadmap"));
+  writeFileSync(f.source, baselineSource);
+  await f.run("next");
+  const { pendingBaselineDir } = f.state();
+  const implementation = f.session();
+  const work = "export const value = 2;\n";
+  writeFileSync(f.source, work);
+  await f.run("replan Revise the current step");
+  const revised = "1. **Revise value** — Update the example differently.\n";
+  await f.editArtifact({
+    artifact: "custom",
+    filename: f.state().replan!.draftName,
+    operation: "replace",
+    content: revised,
+  });
+  await f.run("accept");
+  assert.equal(f.state().phase, "implement", f.notices.join("\n"));
+  assert.equal(f.session(), implementation);
+  assert.equal(f.state().pendingBaselineDir, pendingBaselineDir);
+  assert.equal(f.state().reviewNeedsFull, true);
+  assert.equal(f.state().replan, undefined);
+  assert.equal(f.messages.at(-1)?.triggerTurn, false);
+  assert.equal(readFileSync(f.source, "utf8"), work);
+  assert.equal(
+    readFileSync(join(dirname(f.contextPath), "roadmap.md"), "utf8"),
+    revised,
+  );
+});
+
 for (const mode of ["manual", "semi-auto"] as const) {
   it(`keeps ${mode} implementation paused through discussion and restores the mode on resume`, async (t) => {
     const f = fixture(t);
@@ -3502,6 +3693,7 @@ const viewReviewIssues = "View open issues";
 
 it("pauses after two repair returns and requires an explicit decision after resume", async (t) => {
   const f = fixture(t);
+  f.writeGlobalConfig({ manualReview: false });
   f.setUiMode("tui");
   await f.open(f.savedPhase("prepare"));
   initGit(f);
@@ -3568,7 +3760,7 @@ it("pauses after two repair returns and requires an explicit decision after resu
     messages,
     "resume must not restart a paused run",
   );
-  f.writeGlobalConfig({ reviewCyclesBeforePause: 20 });
+  f.writeGlobalConfig({ reviewCyclesBeforePause: 20, manualReview: false });
   await f.run("accept");
   assert.equal(f.checkpointPrompts.length, 1);
   assert.equal(f.state().reviewPaused, true);
@@ -5363,7 +5555,7 @@ it("does not auto-commit an empty model response", async (t) => {
   await f.open(f.savedPhase("prepare"));
   const git = initGit(f);
   const initialHead = git("rev-parse", "HEAD");
-  f.writeGlobalConfig({ autoCommit: true });
+  f.writeGlobalConfig({ autoCommit: true, manualReview: false });
   f.setCommitDraft(" \n\n");
   await f.run("next");
   writeFileSync(join(f.cwd, "new.ts"), baselineSource);
@@ -5387,7 +5579,7 @@ it("does not commit after an aborted drafting turn and retries the saved message
   await f.open(f.savedPhase("prepare"));
   const git = initGit(f);
   const initialHead = git("rev-parse", "HEAD");
-  f.writeGlobalConfig({ autoCommit: true });
+  f.writeGlobalConfig({ autoCommit: true, manualReview: false });
   await f.run("next");
   const newPath = join(f.cwd, "new.ts");
   writeFileSync(newPath, baselineSource);

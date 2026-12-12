@@ -1,20 +1,23 @@
 # Task workflow
 
-**Version: 2.15.2**
+**Version: 2.16.0**
 
 A [Pi](https://pi.dev/) extension for LLM-assisted coding tasks with phase-specific context and tool permissions. It guides tasks through research, planning, implementation, and review, using purpose-specific sessions and artifacts to manage context while limiting tool access at each stage.
 
 ## Changelog
 
-### 2.15.2
+### 2.16.0
 
+- Add `guided` mode for one request at a time. Capture a baseline and open Implementation
+  without a model turn. Use `/task next` to start Review; findings return to the same
+  Implementation session as context. Clear reviews go directly to Commit.
+- Rename `semi-auto` to `planned` and make it the default. Keep explicit legacy `manual`
+  settings working. A task already in Preparation can opt into guided mode without losing
+  its saved session or approving its design draft.
 - Remove per-phase skill configuration and default assignments. Pi discovers applicable
   skills from its normal catalog; phase prompts still define the workflow requirements.
 - Make public API documentation and review severity explicit in the phase prompts.
   Manual Review no longer implies that automated review found no remaining issues.
-
-### 2.15.1
-
 - Draft the commit message in a regular Pi turn so Pi can discover an applicable skill.
   The reviewed commit diff fixes the scope; the draft does not stage or commit files.
 - Show the finished message with auto-commit off. With auto-commit on, use the same
@@ -145,47 +148,61 @@ A [Pi](https://pi.dev/) extension for LLM-assisted coding tasks with phase-speci
 
 `/task` guides a coding task through research, roadmap, step preparation, implementation,
 review, and commit.
-The default mode is `manual`. If you switch to `semi-auto`, it pauses for manual review
-between automated review and commit unless you disable `manualReview`.
-Research covers task context, discussion, and code investigation in one saved Pi session;
-later phases use separate sessions, with compact task artifacts carrying agreed decisions
-forward. Each step has a preparation session for final discussion before its implementation
-session opens.
+Choose a workflow mode with `/task config change`:
+
+- **`planned`** (default, formerly `semi-auto`): discuss and approve a design in Preparation,
+  then let Pi implement the step and advance to Review. A clear review enters Manual Review
+  unless `manualReview` is disabled.
+- **`guided`**: after approving the roadmap, the workflow captures a baseline and opens
+  Implementation without starting a model turn. Send one request at a time. Pi reads the task
+  context and current roadmap item, handles the request, then waits. Run `/task next` when the
+  whole step is ready for Review. Findings return to the same Implementation session as context
+  without starting a turn. A clear review goes directly to Commit.
+
+Existing `semi-auto` configs resolve to `planned`. Existing explicit `manual` configs retain
+manual transitions until you choose a new mode. Updating does not rewrite saved tasks. To move
+an active task from Preparation into guided Implementation, choose `guided` and run `/task next`.
+The Preparation session and any draft are kept, but the draft is not approved by the switch.
+
+Research covers task context, discussion, and code investigation in one saved Pi session.
+Later phases use separate sessions, with compact task artifacts carrying agreed decisions forward.
 
 ## 🔄 Workflow
 
 ```mermaid
 flowchart LR
     A["Research"] -->|/task next| B["Roadmap"]
-    B -->|/task next| C["Step preparation"]
-    C -->|/task next: finalize design; capture baseline| D["Implement"]
+    B -->|planned| C["Step preparation"]
+    B -->|guided: capture baseline and wait| D["Implement"]
+    C -->|/task next: finalize design; capture baseline| D
     D -->|/task next: full review or focused follow-up| E["Review"]
     E -->|open findings within the repair budget| D
     E -->|open findings at the limit| P["Review checkpoint"]
     P -->|continue| D
-    P -->|redesign| C
+    P -->|redesign: planned only| C
     P -->|defer; no findings remain open| E
-    E -->|clear: semi-auto with manualReview enabled| F["Manual review"]
-    E -->|clear: manual mode or manualReview disabled| G["Commit phase"]
+    E -->|clear: planned with manualReview enabled| F["Manual review"]
+    E -->|clear: otherwise| G["Commit phase"]
     F -->|/task next: findings| D
     F -->|/task accept: accepted fix| D
     F -->|/task next: clear| G
     G -->|verify commit or skip without Git; clean up| H["Step completed"]
-    H -->|next step| C
+    H -->|next step: planned| C
+    H -->|next step: guided| D
     H -->|final step| I["Task complete"]
 ```
 
-Research gathers task context and investigates code in one saved conversation. Each step's
-preparation and implementation have separate saved sessions. Review findings return directly
+In planned mode, each step has separate preparation and implementation sessions. Review findings
+return directly
 to the implementation session for repairs, subject to the review checkpoint. Each review round
 opens a fresh session, but follow-ups focus on the previous report and changes since then. A
-clear review opens a separate commit phase. In semi-auto mode with `manualReview` enabled,
+clear review opens a separate commit phase. In planned mode with `manualReview` enabled,
 it opens a separate manual-review phase first. The next step cannot start until the commit phase
 finishes. The approved design and implementation handoff remain; workflow status lives in task
 state.
 
 With `autoCommit: false`, commit the reviewed files yourself, then run `/task next`. With
-`autoCommit: true`, the extension commits eligible changes and, in `semi-auto` mode, can finish
+`autoCommit: true`, the extension commits eligible changes and, in planned and guided modes, can finish
 the phase without another assistant turn. Without a Git repository, `/task next` retries
 detection and commit-message generation; `/task accept` skips the commit and continues.
 
@@ -202,7 +219,7 @@ New tasks use this project-local layout:
     └── context/
         ├── context.md
         ├── roadmap.md
-        ├── step-N.md                # Approved implementation design
+        ├── step-N.md                # Approved implementation design (planned)
         ├── step-result-N.md         # Implementation knowledge passed downstream
         ├── review-N-round-M.md      # Temporary; removed when the step completes
         └── implementation-N.diff   # Temporary; removed when the step completes
@@ -263,10 +280,10 @@ In Implementation and Review, the header also shows the round for the current st
 `round 1`. Implementation and its following Review show the same number. Returning to Implementation
 for fixes starts the next round; resuming the same phase keeps the current number.
 
-Phase kickoffs are hidden extension messages. They guide Pi and start its work without appearing in the editor's ↑ history. After a session switch, ↑ browses the new session's history; the `/task next` command entered in the previous session may therefore not be the first item.
+Phase kickoffs are hidden extension messages. They guide Pi without appearing in the editor's ↑ history; guided Implementation saves context without starting a turn. After a session switch, ↑ browses the new session's history; the `/task next` command entered in the previous session may therefore not be the first item.
 
 Describe the task over ordinary messages. In interactive Pi, after an assistant response settles,
-the workflow notifies you if it detects open questions or a pending proposal. Answer open questions
+the workflow notifies you if it detects open questions or a pending proposal, except between guided Implementation turns. Answer open questions
 in the discussion. For a proposal, continue the discussion or use `/task accept` to advance.
 Use `/task next` when the discussion is settled. Use `/task accept` to agree directly to pending
 proposals; agreement is implied by the command, with no extra note needed. If Pi proposes a version
@@ -274,7 +291,7 @@ and asks whether to keep it or add an optional feature, `/task accept` keeps the
 If Pi offers several alternatives without recommending one, choose explicitly, for example
 `/task accept "I prefer option B"`. If there is no pending proposal, `/task accept` advances like
 `/task next`, except in Commit: it can accept differences from review on clean reviewed paths or
-skip the commit when Git is unavailable. In semi-auto manual review, `/task next` routes findings
+skip the commit when Git is unavailable. In planned Manual Review, `/task next` routes findings
 to implementation or a clear review to commit; `/task accept` first accepts the proposed solution.
 Both commands stop when material questions remain, and `/task next` also stops when a proposal still
 needs approval. A slash command embedded in ordinary text, such as `I agree. /task next`, does not
@@ -298,7 +315,7 @@ run.
 | `/task replan [NOTE]`       | Pause the current step and discuss a revised roadmap in a separate session. |
 | `/task replan cancel`       | Return to the paused phase without applying the draft. |
 | `/task next`                | Advance after checking the current discussion. In implementation preparation, finalize the design and begin work. Manual-review findings return to implementation; an empty review proceeds to commit. In commit, verify files or retry Git detection. |
-| `/task accept [NOTE]`       | Agree to pending proposals and advance. In semi-auto manual review, accept the proposed solution; accepted findings return to implementation, otherwise proceed to commit. In Commit, accept differences from review if all reviewed paths are clean, or skip the commit if Git is unavailable. |
+| `/task accept [NOTE]`       | Agree to pending proposals and advance. In planned Manual Review, accept the proposed solution; accepted findings return to implementation, otherwise proceed to commit. In Commit, accept differences from review if all reviewed paths are clean, or skip the commit if Git is unavailable. |
 | `/task help`                | Explain the active task's current stopping point and the specific user input needed, using recent session context. Supports `en` and `ru` via the scoped `help_language` setting. |
 | `/task about`               | Show the static command and workflow reference. |
 
@@ -353,9 +370,10 @@ paused session without applying it. Opening the task again returns to the saved 
 
 - **Future steps only:** add, remove, reorder, or redefine them, keeping the numbering consecutive.
   Approval returns to the same session. It does not resume an interrupted implementation turn.
-- **Changed current step:** keep its number. Approval opens fresh Step preparation without touching
-  the working tree. If implementation already started, the original baseline is retained for a full
-  review against the revised design; prior review and commit approvals do not carry over.
+- **Changed current step:** keep its number. Approval opens fresh Preparation in planned mode
+  or returns to Implementation in guided mode without starting a turn. The working tree stays
+  intact. If implementation already started, the original baseline is retained for a full review;
+  prior review and commit approvals do not carry over.
 - **Earlier steps or a current step that has already been committed:** leave them unchanged and add
   a follow-up step. In Commit, redefinition also requires the original baseline and the reviewed Git
   revision; older tasks may no longer have this evidence.
@@ -367,7 +385,7 @@ single-scope tasks created with `/task review`.
 ### Start from code review
 
 Use `/task review TASK-ID` to create a one-step task in **Review Intake**, without Research,
-Roadmap, or Step preparation. The new task starts in semi-auto mode with Manual review enabled and
+Roadmap, or Step preparation. The new task starts in planned mode with Manual review enabled and
 auto-commit disabled. These are task settings; the normal Commit phase still applies.
 
 Choose the source in the Intake conversation, for example:
@@ -395,7 +413,7 @@ Discuss initial concerns read-only. Use `/task accept [NOTE]` to approve propose
 Implementation. Use `/task next` only when no repairs are proposed to go directly to automated
 Review. Neither command leaves Intake without a selected, current preview.
 
-From there, the usual semi-auto loop applies: automated Review sends findings back to
+From there, the usual planned review loop applies: automated Review sends findings back to
 Implementation or opens Manual review; Manual review can request repairs or proceed to Commit.
 For a branch task, automated and manual review see both the original branch changes and the repairs,
 while Commit sees only changes made on top of the reviewed `HEAD`.
@@ -637,10 +655,9 @@ tasks.
 
 Interrupting a running model with `Esc` pauses the workflow in its current phase. You can ask
 questions and clarify details in the same session; discussion does not advance the phase, even
-in `semi-auto`. Opening the saved session with `/task TASK-ID` does not lift the pause. When ready,
-run `/task resume` to continue in that session with the discussion intact. The configured mode
-is unchanged: `semi-auto` can advance after the resumed work is ready, while `manual` still
-requires an explicit transition.
+in `planned`. Opening the saved session with `/task TASK-ID` does not lift the pause. When ready,
+run `/task resume` to continue in that session with the discussion intact. In guided Implementation,
+resuming does not start a turn: send a new instruction when ready.
 
 `/task resume` also restarts a pending Review; `/task next` remains blocked until the active
 round's `review-N-round-M.md` is saved. If no work needs resuming, the command simply opens the
@@ -728,7 +745,8 @@ for rejected findings.
 **Transition.** `/task next` assesses the current review and report. Open findings return to the
 saved Implementation session with a kickoff that identifies the exact current round's report.
 The extension resolves that report under the current artifact directory, including after a project
-move. Implementation reads it and addresses only open findings. If the reviewed diff has
+move. In planned mode, Implementation reads it and addresses only open findings. In guided mode,
+findings are context for the user's next request. If the reviewed diff has
 changed, the workflow asks for a fresh review instead of handing off stale findings. After repair,
 `/task next` starts a focused follow-up. It uses the preceding report, the delta between the two
 review snapshots (including changes reverted to the original baseline), and the design's
@@ -736,7 +754,7 @@ acceptance checks. Carry forward unresolved findings. A new unrelated finding mu
 concrete, and reproducible. The full `implementation-N.diff` remains available. A revised design
 or missing prior evidence requires a full review instead.
 
-In `semi-auto`, a ready review still advances automatically. If the transition check finds an
+In planned and guided modes, a ready review advances automatically. If the transition check finds an
 open question or a proposal awaiting approval, the current review stays paused for discussion,
 even after later replies or a session reopen. Use `/task next` when the discussion is settled or
 `/task accept` to approve a proposal. This pause is separate from the repair-limit checkpoint.
@@ -744,15 +762,16 @@ even after later replies or a session reopen. Use `/task next` when the discussi
 **Checkpoint.** `reviewCyclesBeforePause` defaults to `2`. After two returns for automated-review
 findings, the next report with open findings pauses before a third return. Set it to `0` to pause
 before the first automatic return. Interactive Pi opens a chooser when the review first pauses,
-including in semi-auto mode. The chooser identifies the paused step, the number of open issues,
+in both modes. The chooser identifies the paused step, the number of open issues,
 and why automatic repair did not continue. It asks what to do next:
 
 - **View open issues** (selected by default) — see the full list of open finding titles, then
   return to the chooser. Use `/task show` from the review session to read the full report.
 - **Return to implementation for fixes** — return to Implementation without resetting the
   repair budget.
-- **Revisit the design** — return to Preparation while preserving the original baseline. A revised
-  design starts a new repair budget and receives a full review.
+- **Revisit the design** (planned or legacy manual) — return to Preparation while preserving the
+  original baseline. A revised design starts a new repair budget and receives a full review.
+  In guided mode, use `/task replan` to change the approved scope.
 - **Defer a non-blocking issue** — available only when an open, nonblocking finding has a unique
   title in the saved report. Choose a numbered title to defer it explicitly. Long labels are
   shortened; match their numbers to the full titles in **View open issues**. Use **Next page**
@@ -768,13 +787,13 @@ pending proposal; it does not reopen an existing checkpoint with open findings. 
 files changed since review does not use the repair budget.
 
 Without a UI, a checkpoint with open findings stays paused. Open the task with `/task TASK-ID` in
-interactive Pi, then run `/task next`. A clear review proceeds to Manual review only in semi-auto
+interactive Pi, then run `/task next`. A clear review proceeds to Manual Review only in planned
 mode with `manualReview` enabled; otherwise it proceeds to Commit. Neither a pause nor a
 checkpoint action itself approves a commit.
 
 #### Manual review (optional)
 
-Manual review is a separate session offered only in semi-auto mode when `manualReview` is enabled.
+Manual Review is a separate session offered only in planned mode when `manualReview` is enabled.
 It follows a clear automated review and gives the user a chance to inspect the implementation
 before Commit. It is skipped in manual mode or when the setting is disabled.
 
@@ -912,15 +931,15 @@ change Git, restore files, or rerun review.
 After successful verification, acceptance of differences, or an allowed skip, the extension removes only this step's
 `implementation-N.diff` and `review-N-round-M.md` files. It keeps the approved `step-N.md` and any
 `step-result-N.md`, along with their durable index links. Save reusable findings when they are
-learned: semi-auto Commit can finish without an interactive turn. If an interactive Commit turn
+learned: Commit in planned or guided mode can finish without an interactive turn. If an interactive Commit turn
 identifies knowledge that still needs to be saved, record it before leaving without rerunning
 Review. The extension does not copy review reports or statuses into durable files. If Git is
 available and no code changes were produced, the step passes through without a commit action.
 If Git is unavailable, even a no-change step remains in Commit: `/task next` retries detection,
-and `/task accept` skips the commit. In `semi-auto` mode with `autoCommit: true`, the extension
+and `/task accept` skips the commit. In planned and guided modes with `autoCommit: true`, the extension
 can dispatch `/task next` itself when the commit result is ready, including for a no-change step.
-If another step remains, its Implementation preparation session opens with a summary of its
-roadmap scope. After the final step, the task is complete.
+If another step remains, planned opens Preparation and guided opens Implementation without
+starting a turn. After the final step, the task is complete.
 
 ### 👀 What each Pi sees
 
@@ -935,12 +954,13 @@ scripted Commit message draft still uses the reviewed diff and implementation su
 notes.
 
 Fresh phase sessions and interrupted resumes use the same context instruction. Opening a saved session normally waits for the user to send a message;
-resuming interrupted work or a pending Review sends the existing resume kickoff. Research gathers
+resuming interrupted work or a pending Review sends the existing resume kickoff, except in guided
+Implementation, which waits for a fresh request. Research gathers
 context and investigates the code in its own conversation. After the Research handoff is saved
 (or no write is needed), Roadmap starts in a fresh session.
 
-Roadmap, each step's preparation and implementation, each review round, each semi-auto manual
-review, and each commit phase have their own saved sessions. Neither preparation nor implementation
+Roadmap, each step's implementation, each review round, and each commit phase have their own
+saved sessions. Where used, Preparation and Manual Review have separate sessions too. Neither preparation nor implementation
 inherits the previous phase's transcript.
 The durable handoff is `context.md`, `roadmap.md`, the approved `step-N.md` design, and each
 `step-result-N.md` containing knowledge relevant to later work. The commit session keeps the commit
@@ -1027,7 +1047,7 @@ with model overrides for interactive phases and background operations:
 
 ```json
 {
-  "mode": "manual",
+  "mode": "planned",
   "manualReview": true,
   "reviewCyclesBeforePause": 2,
   "autoCommit": false,
@@ -1071,9 +1091,9 @@ The model IDs above are examples. Use a provider and model available in your Pi 
 
 | Property              | Type and default                                                                     | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | --------------------- | ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `mode`                | `manual` or `semi-auto`; `manual`                                                    | Workflow transition policy. `manual` requires `/task next` or `/task accept`; the user can perform manual code review during each Review phase. In `semi-auto`, when an agent turn settles, implementation advances to review and a saved review advances to repair or acceptance if the transition check finds no open questions or unapproved proposals. It pauses on uncertainty. Configure globally, per project, or per task; more local values override broader ones. |
+| `mode`                | `planned` or `guided`; `planned` | Planned prepares and implements an approved design, then advances automatically to Review. Guided skips Preparation and Manual Review and waits for user instructions between implementation turns. Configure globally, per project, or per task; more local values override broader ones. |
 | `help_language`       | `en` or `ru`; `en`                                                                  | Language used by contextual `/task help`; resolves task → project → global → English default. |
-| `manualReview`        | Boolean; `true`                                                                      | In `semi-auto`, pause for manual review after a clear automated review. Set to `false` to enter commit directly. Has no effect in `manual` mode. |
+| `manualReview`        | Boolean; `true`                                                                      | In `planned`, pause for Manual Review after a clear automated review. Set to `false` to enter Commit directly. Ignored in `guided` and legacy `manual` mode. |
 | `autoCommit`          | Boolean; `false`                                                                     | After a clear review in a Git project, `false` prepares an English commit title and body; `true` commits the reviewed code files when the step reaches commit. Automatic commit requires a clean code working tree when implementation starts. With no Git repository, neither mode creates a commit. It can be overridden per project and task.                                                                                                                                                                                                                      |
 | `deleteMode`          | `trash` or `permanent`; `trash`                                                      | Controls how selected task data is deleted. `trash` moves it to the OS trash; `permanent` removes it without using the trash and cannot be undone. The value resolves task → project → global → built-in default. A trash failure stops deletion; Pi asks separately before saving `permanent` for the task and retrying remaining paths. |
 | `statusColors`        | Object; bright green, bright black, blue, blue                                       | Colors for `taskName`, `currentSettings`, `currentPhase`, and `phaseDescription`, respectively. Each value accepts an ANSI color name (`black`, `red`, `green`, `yellow`, `blue`, `purple`, `cyan`, `white`, or a `bright`-prefixed variant), a 0–255 palette index, or a hex color such as `#RRGGBB`. Unspecified values use their defaults.                                                                                                                                                                                            |

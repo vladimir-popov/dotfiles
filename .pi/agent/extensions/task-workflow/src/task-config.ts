@@ -31,9 +31,15 @@ const BACKGROUND_MODEL_OPERATIONS = [
 export type BackgroundModelOperation =
   (typeof BACKGROUND_MODEL_OPERATIONS)[number];
 
-/** Settings as stored at any supported scope; values may be omitted. */
+/** Selectable workflow modes. Legacy manual tasks keep their transition policy. */
+export type WorkflowMode = "planned" | "guided" | "manual";
+
+/** Default mode for tasks without an explicit or inherited mode. */
+export const DEFAULT_WORKFLOW_MODE: WorkflowMode = "planned";
+
+/** Settings at any supported scope, after resolving legacy mode aliases. */
 export type Config = {
-  mode?: "manual" | "semi-auto";
+  mode?: WorkflowMode;
   help_language?: "en" | "ru";
   deleteMode?: DeleteMode;
   autoCommit?: boolean;
@@ -160,7 +166,7 @@ export function writeScopedConfig(
 export function materializedConfig(config: Config): Config {
   return {
     ...config,
-    mode: config.mode ?? "manual",
+    mode: config.mode ?? DEFAULT_WORKFLOW_MODE,
     deleteMode: config.deleteMode ?? "trash",
     autoCommit: config.autoCommit ?? false,
     manualReview: config.manualReview ?? true,
@@ -228,10 +234,14 @@ export function createTaskConfig<Color>(
     validateBackgroundModels(values.backgroundModels, path);
     if (
       values.mode !== undefined &&
+      values.mode !== "planned" &&
+      values.mode !== "guided" &&
       values.mode !== "manual" &&
       values.mode !== "semi-auto"
     )
-      throw new Error(`mode must be manual or semi-auto: ${path}`);
+      throw new Error(
+        `mode must be planned or guided (legacy: manual or semi-auto): ${path}`,
+      );
     if (
       values.help_language !== undefined &&
       values.help_language !== "en" &&
@@ -309,7 +319,12 @@ export function createTaskConfig<Color>(
       }
     }
     return Object.fromEntries(
-      Object.entries(values).filter(([key]) => Object.hasOwn(CONFIG_KEYS, key)),
+      Object.entries(values)
+        .filter(([key]) => Object.hasOwn(CONFIG_KEYS, key))
+        .map(([key, value]) => [
+          key,
+          key === "mode" && value === "semi-auto" ? "planned" : value,
+        ]),
     ) as Config;
   }
 
@@ -410,15 +425,20 @@ export function createTaskConfig<Color>(
     writeScopedConfig(path, { ...readScopedConfig(path), deleteMode: mode });
   }
 
-  /** Resolve a workflow setting with its existing default. */
+  /** Resolve a workflow setting with its default. */
   function effectiveSetting<K extends "mode" | "autoCommit" | "manualReview">(
     state: TaskState,
     key: K,
-  ): K extends "mode" ? "manual" | "semi-auto" : boolean {
-    const fallback = key === "mode" ? "manual" : key === "manualReview";
-    return (effectiveConfig(state)[key] ?? fallback) as K extends "mode"
-      ? "manual" | "semi-auto"
-      : boolean;
+  ): K extends "mode" ? WorkflowMode : boolean {
+    const config = effectiveConfig(state);
+    const mode = config.mode ?? DEFAULT_WORKFLOW_MODE;
+    return (
+      key === "mode"
+        ? mode
+        : key === "manualReview"
+          ? (config.manualReview ?? true)
+          : (config.autoCommit ?? false)
+    ) as K extends "mode" ? WorkflowMode : boolean;
   }
 
   function settingsFile(): { path: string; settings: Record<string, unknown> } {
