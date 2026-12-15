@@ -4,7 +4,8 @@ This extension occasionally suggests one English improvement for a prompt entere
 interactive terminal. Feedback runs separately from the conversation. A valid correction
 appears after the turn settles as an **English note** with the original phrase, a suggested
 rewrite, and a brief reason. Notes are saved in the transcript, not sent to the conversation
-model. The heading uses Pi’s accent color; the note uses muted text with bold labels.
+model. Changed text has a dark red background in **Original** and a dark green background
+in **Suggestion**. Unchanged text stays muted.
 
 ## Setup
 
@@ -20,7 +21,9 @@ are ignored by this extension. Run `/reload` after editing the file.
     "model": "exact-model-id",
     "provider": "exact-provider-id",
     "thinkingLevel": "off",
-    "skipRules": ["Capitalize the first word of a sentence"]
+    "skipRules": ["Capitalize the first word of a sentence"],
+    "originalHighlightColor": "#5f1717",
+    "suggestionHighlightColor": "#164326"
   }
 }
 ```
@@ -38,6 +41,10 @@ are ignored by this extension. Run `/reload` after editing the file.
   single line of up to 300 characters. The feedback model is asked to skip those corrections
   and look for another improvement. This is model guidance, not an exact filter on the note's
   **Why** field. Omit the setting or use `[]` to skip no rules.
+- `originalHighlightColor` and `suggestionHighlightColor` are `#RRGGBB` background colors
+  for changed text. They default to dark red (`#5f1717`) and dark green (`#164326`),
+  respectively. Choose dark colors for contrast with the white highlight text. An invalid
+  value warns and falls back to that field’s default.
 
 `model` and `provider` also accept a whole-value environment variable reference, such as
 `"model": "$LLM_MODEL"`. Set it when launching Pi (for example, `LLM_MODEL=exact-model-id pi`).
@@ -46,8 +53,8 @@ or invalid values warn and fall back to the conversation model. Other settings a
 literals.
 
 Run `/pi-learn-english` to see the loaded check probability, the feedback model and thinking
-level the extension would use in the current session, skipped rules, and any configuration
-warnings. The command does not change settings or send a feedback request.
+level the extension would use in the current session, highlight colors, skipped rules, and
+any configuration warnings. The command does not change settings or send a feedback request.
 
 ## What gets sent
 

@@ -3,10 +3,14 @@ import { join } from "node:path";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Text } from "@earendil-works/pi-tui";
+import { parseColor, Text } from "@earendil-works/pi-tui";
 
 const ENTRY_TYPE = "learn-english-note";
 const DEFAULT_CHANCE = 0.2;
+const DEFAULT_ORIGINAL_HIGHLIGHT_COLOR = "#5f1717";
+const DEFAULT_SUGGESTION_HIGHLIGHT_COLOR = "#164326";
+const HIGHLIGHT_FOREGROUND = parseColor("#ffffff");
+const WORD_SEGMENTER = new Intl.Segmenter("en", { granularity: "word" });
 const DEADLINE_MS = 10_000;
 const THINKING_LEVELS: readonly ModelThinkingLevel[] = [
 	"off", "minimal", "low", "medium", "high", "xhigh", "max",
@@ -26,14 +30,23 @@ interface Note {
 	reason: string;
 }
 
+/** Validated agent-level preferences and their session-scoped warning state. */
 interface Settings {
 	chance: number;
 	model?: string;
 	provider?: string;
 	thinkingLevel: ModelThinkingLevel;
 	skipRules: string[];
+	originalHighlightColor: string;
+	suggestionHighlightColor: string;
 	issues: string[];
 	warned: boolean;
+}
+
+/** A contiguous run of text, marked changed if it was not matched to the other phrase. */
+interface DiffSpan {
+	text: string;
+	changed: boolean;
 }
 
 interface Check {
@@ -71,6 +84,8 @@ function thinkingLevel(value: unknown): value is ModelThinkingLevel {
 function loadSettings(): Settings {
 	const settings: Settings = {
 		chance: DEFAULT_CHANCE, thinkingLevel: "off", skipRules: [], issues: [], warned: false,
+		originalHighlightColor: DEFAULT_ORIGINAL_HIGHLIGHT_COLOR,
+		suggestionHighlightColor: DEFAULT_SUGGESTION_HIGHLIGHT_COLOR,
 	};
 	let root: unknown;
 	try {
@@ -120,6 +135,15 @@ function loadSettings(): Settings {
 			}
 		}
 	}
+	for (const key of ["originalHighlightColor", "suggestionHighlightColor"] as const) {
+		if (!Object.hasOwn(section, key)) continue;
+		const color = section[key];
+		if (typeof color === "string" && /^#[0-9a-f]{6}$/i.test(color)) {
+			settings[key] = color;
+		} else {
+			settings.issues.push(`${key} must be a #RRGGBB color; using ${settings[key]}`);
+		}
+	}
 	return settings;
 }
 
@@ -164,7 +188,45 @@ function validateNote(value: unknown): Note | undefined {
 	return { original, rewrite, reason };
 }
 
-/** Adds isolated English checks, transcript-only feedback, and a settings command to interactive Pi sessions. */
+function diffSpans(original: string, rewrite: string) {
+	const tokens = (text: string) => Array.from(WORD_SEGMENTER.segment(text), ({ segment }) => segment);
+	const before = tokens(original);
+	const after = tokens(rewrite);
+	// Match the longest common subsequence, keeping exact whitespace and punctuation on both sides.
+	const lengths = Array.from({ length: before.length + 1 }, () => new Uint16Array(after.length + 1));
+	for (let i = before.length - 1; i >= 0; i--) {
+		for (let j = after.length - 1; j >= 0; j--) {
+			lengths[i][j] = before[i] === after[j]
+				? 1 + lengths[i + 1][j + 1]
+				: Math.max(lengths[i + 1][j], lengths[i][j + 1]);
+		}
+	}
+	const originalSpans: DiffSpan[] = [];
+	const rewriteSpans: DiffSpan[] = [];
+	const append = (spans: DiffSpan[], text: string, changed: boolean) => {
+		const last = spans.at(-1);
+		if (last?.changed === changed) last.text += text;
+		else spans.push({ text, changed });
+	};
+	let i = 0;
+	let j = 0;
+	while (i < before.length || j < after.length) {
+		if (i < before.length && j < after.length && before[i] === after[j]) {
+			append(originalSpans, before[i++], false);
+			append(rewriteSpans, after[j++], false);
+		} else if (j === after.length || (i < before.length && lengths[i + 1][j] >= lengths[i][j + 1])) {
+			append(originalSpans, before[i++], true);
+		} else {
+			append(rewriteSpans, after[j++], true);
+		}
+	}
+	return { original: originalSpans, rewrite: rewriteSpans };
+}
+
+/**
+ * Adds isolated English checks, transcript-only feedback, and a settings command to interactive Pi sessions.
+ * @param pi Pi's extension API, used to register session handlers, the note renderer, and the settings command.
+ */
 export default function learnEnglish(pi: ExtensionAPI) {
 	let settings: Settings | undefined;
 	let current: Check | undefined;
@@ -238,6 +300,8 @@ export default function learnEnglish(pi: ExtensionAPI) {
 				`Configured provider ID: ${settingValue(settings.provider)}`,
 				`Fallback model: ${fallbackModel}`,
 				`Thinking level: ${model ? (reasoning ?? "off") : "n/a"}`,
+				`Original highlight: ${settings.originalHighlightColor}`,
+				`Suggestion highlight: ${settings.suggestionHighlightColor}`,
 				settings.skipRules.length ? "Skipped rules:" : "Skipped rules: none",
 				...settings.skipRules.map((rule) => `  - ${rule}`),
 				...issues.map((issue) => `Warning: ${issue}`),
@@ -249,13 +313,20 @@ export default function learnEnglish(pi: ExtensionAPI) {
 	pi.registerEntryRenderer(ENTRY_TYPE, (entry, _options, theme) => {
 		const note = validateNote(entry.data);
 		if (!note) return;
-		const line = (label: string, value: string) =>
-			`${theme.bold(theme.fg("muted", label))} ${theme.fg("muted", value)}`;
+		const spans = diffSpans(note.original, note.rewrite);
+		const highlight = (parts: DiffSpan[], color: string) => {
+			const bg = parseColor(color);
+			return parts.map(({ text, changed }) => changed
+				? theme.style(text, { fg: HIGHLIGHT_FOREGROUND, bg })
+				: theme.fg("muted", text)).join("");
+		};
+		const line = (label: string, styledValue: string) =>
+			`${theme.bold(theme.fg("muted", label))} ${styledValue}`;
 		return new Text([
 			theme.bold(theme.fg("accent", "English note")),
-			line("Original:", note.original),
-			line("Suggestion:", note.rewrite),
-			line("Why:", note.reason),
+			line("Original:", highlight(spans.original, settings?.originalHighlightColor ?? DEFAULT_ORIGINAL_HIGHLIGHT_COLOR)),
+			line("Suggestion:", highlight(spans.rewrite, settings?.suggestionHighlightColor ?? DEFAULT_SUGGESTION_HIGHLIGHT_COLOR)),
+			line("Why:", theme.fg("muted", note.reason)),
 		].join("\n"), 1, 0);
 	});
 
