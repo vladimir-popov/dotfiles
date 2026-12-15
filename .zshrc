@@ -227,11 +227,15 @@ export DOCKER_HOST="unix://${HOME}/.colima/docker.sock"
 #                                       Pi configuration
 # ==================================================================================================
 if [[ -n ${PROJECTS:-} && -d "$PROJECTS/dash" ]]; then
+  export PI_PROFILE=work  
   export LLM_PROVIDER=openrouter
   export LLM_MODEL=openai/gpt-6.2-sol
+  export LLM_LOW_MODEL=openai/gpt-6-luna
 else
+  export PI_PROFILE=home  
   export LLM_PROVIDER=openai-codex
   export LLM_MODEL=gpt-6-luna
+  export LLM_LOW_MODEL=gpt-6-luna
 fi
 
 alias p='pi --provider "$LLM_PROVIDER" --model "$LLM_MODEL"'
