@@ -373,6 +373,21 @@ function createUnstartedResult(
 	};
 }
 
+function resolveAgentModel(agent: AgentConfig): string | undefined {
+	return agent.model?.replace(/\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)/g, (reference) => {
+		// Repository-controlled definitions must not be able to read the parent environment.
+		if (agent.source !== "user") {
+			throw new Error(`Agent "${agent.name}": model environment references are only supported in user agents.`);
+		}
+		const name = reference.startsWith("${") ? reference.slice(2, -1) : reference.slice(1);
+		const value = process.env[name]?.trim();
+		if (!value) {
+			throw new Error(`Agent "${agent.name}": model environment variable ${name} is unset or empty.`);
+		}
+		return value;
+	});
+}
+
 async function runSingleAgent(
 	pi: Pick<ExtensionAPI, "appendUsage">,
 	dispatchDefaults: DispatchDefaults,
@@ -402,9 +417,17 @@ async function runSingleAgent(
 		);
 	}
 
+	let configuredModel: string | undefined;
+	try {
+		configuredModel = resolveAgentModel(agent);
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		return { ...createUnstartedResult(agentName, task, step, "failed", message), agentSource: agent.source };
+	}
+
 	const args: string[] = ["--mode", "json", "-p", "--no-session"];
-	const inheritsDispatchConfig = !agent.model;
-	const model = agent.model ?? dispatchDefaults.model;
+	const inheritsDispatchConfig = !configuredModel;
+	const model = configuredModel ?? dispatchDefaults.model;
 	if (model) args.push("--model", model);
 	if (inheritsDispatchConfig && dispatchDefaults.thinkingLevel) {
 		args.push("--thinking", dispatchDefaults.thinkingLevel);
