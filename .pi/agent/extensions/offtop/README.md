@@ -18,10 +18,15 @@ and other extensions are not loaded.
 ```
 
 Pi shows a progress indicator while the child is running. The answer opens in a bordered
-overlay. Use `j` and `k` (or the arrow keys) to scroll, `Page Up` and `Page Down` to move
-faster, and `Enter` or `Esc` to close it. Each completed answer is saved as a custom entry
-in the current session, without adding it to the main conversation context. `/offtop-last`
-reopens the latest saved answer on the current session branch.
+overlay. Use `j`/`k`, `о`/`л` in the Russian layout, or the arrow keys to scroll. Use
+`Page Up` and `Page Down` to move faster, and `Enter` or `Esc` to close the overlay.
+In fullscreen Pi, scroll with the mouse wheel over the overlay and drag across the
+answer text to copy it. The selection stays inside the answer even if you drag past
+the border. In regular mode, the terminal owns mouse input; use the keyboard to scroll.
+
+Each completed answer is saved as a custom entry in the current session, without adding
+it to the main conversation context. `/offtop-last` reopens the latest saved answer on
+the current session branch.
 
 The child uses the model in `~/.pi/agent/offtop.json`. For example:
 

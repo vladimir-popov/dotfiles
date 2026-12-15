@@ -3,8 +3,8 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import { getMarkdownTheme, type ExtensionAPI, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { Markdown, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { copyToClipboard, getMarkdownTheme, type ExtensionAPI, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { decodePrintableKey, Markdown, matchesKey, sliceByColumn, stripTerminalSequences, truncateToWidth, visibleWidth, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
 
 const MAX_OUTPUT_BYTES = 1024 * 1024;
 const MAX_CONTEXT_CHARS = 60_000;
@@ -158,36 +158,128 @@ function askSeparatePi(prompt: string, cwd: string, onProgress: (phase: string) 
 	});
 }
 
+/** A cell in the wrapped answer, excluding the overlay frame. */
+type AnswerPoint = { row: number; col: number };
+
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+function cellBounds(line: string, column: number): [number, number] {
+	let start = 0;
+	for (const { segment } of graphemes.segment(stripTerminalSequences(line))) {
+		const end = start + visibleWidth(segment);
+		if (column < end) return [start, end];
+		start = end;
+	}
+	return [start, start];
+}
+
 async function showAnswer(answer: string, ctx: ExtensionCommandContext): Promise<void> {
 	await ctx.ui.custom<void>((tui, theme, _keybindings, done) => {
 		const markdown = new Markdown(answer, 0, 0, getMarkdownTheme());
+		const mouseEnabled = tui.mode === "fullscreen";
 		let scroll = 0;
+		let innerWidth = 0;
+		let visibleCount = 0;
+		let lines: readonly string[] = [];
+		let mouseDown = false;
+		let anchor: AnswerPoint | undefined;
+		let focus: AnswerPoint | undefined;
+
+		const scrollBy = (delta: number): boolean => {
+			const next = Math.max(0, Math.min(scroll + delta, Math.max(0, lines.length - visibleCount)));
+			if (next === scroll) return false;
+			scroll = next;
+			return true;
+		};
+		const pointAt = (x: number, y: number): AnswerPoint => ({
+			row: scroll + Math.max(0, Math.min(visibleCount - 1, y - 2)),
+			col: Math.max(0, Math.min(innerWidth, x - 2)),
+		});
+		const selection = (): [AnswerPoint, AnswerPoint] | undefined => {
+			if (!anchor || !focus || (anchor.row === focus.row && anchor.col === focus.col)) return;
+			return anchor.row < focus.row || (anchor.row === focus.row && anchor.col < focus.col)
+				? [anchor, focus] : [focus, anchor];
+		};
+		const columns = (line: string, row: number, start: AnswerPoint, end: AnswerPoint): [number, number] => [
+			row === start.row ? cellBounds(line, start.col)[0] : 0,
+			row === end.row ? cellBounds(line, end.col)[1] : visibleWidth(line),
+		];
+		const copySelection = () => {
+			const range = selection();
+			if (!range) return;
+			const [start, end] = range;
+			const text = lines.slice(start.row, end.row + 1).map((line, index) => {
+				const [from, to] = columns(line, start.row + index, start, end);
+				return stripTerminalSequences(sliceByColumn(line, from, to - from, true)).trimEnd();
+			}).join("\n");
+			if (text.trim()) void copyToClipboard(text).catch((error) => ctx.ui.notify(String(error), "error"));
+		};
+
 		return {
 			render(width: number): string[] {
-				const innerWidth = Math.max(1, width - 4);
-				const lines = markdown.render(innerWidth);
-				const visibleCount = Math.max(1, Math.floor(tui.terminal.rows * 0.7) - 4);
-				scroll = Math.min(scroll, Math.max(0, lines.length - visibleCount));
+				const nextWidth = Math.max(0, width - 4);
+				if (nextWidth !== innerWidth) anchor = focus = undefined;
+				innerWidth = nextWidth;
+				if (!innerWidth) {
+					lines = [];
+					visibleCount = 0;
+					return [truncateToWidth("Offtop", width)];
+				}
+				lines = markdown.render(innerWidth);
+				visibleCount = Math.min(lines.length, Math.max(1, Math.floor(tui.terminal.rows * 0.7) - 4));
+				scrollBy(0);
 				const frameLine = (content: string): string => {
 					const text = truncateToWidth(content, innerWidth);
 					return `${theme.fg("accent", "│")} ${text}${" ".repeat(Math.max(0, innerWidth - visibleWidth(text)))} ${theme.fg("accent", "│")}`;
 				};
-				const footer = theme.fg("dim", `j/k or ↑↓ · PgUp/PgDn · Enter/Esc close · ${scroll + 1}-${Math.min(scroll + visibleCount, lines.length)}/${lines.length}`);
+				const range = selection();
+				const body = lines.slice(scroll, scroll + visibleCount).map((line, index) => {
+					const row = scroll + index;
+					if (!range || row < range[0].row || row > range[1].row) return frameLine(line);
+					const [from, to] = columns(line, row, ...range);
+					if (from >= to) return frameLine(line);
+					const before = sliceByColumn(line, 0, from, true);
+					const selected = stripTerminalSequences(sliceByColumn(line, from, to - from, true));
+					const after = sliceByColumn(line, to, visibleWidth(line) - to, true);
+					return frameLine(`${before}\x1b[0m${theme.inverse(selected)}${after}`);
+				});
+				const keys = mouseEnabled ? "Wheel · j/k / о/л / ↑↓" : "j/k / о/л / ↑↓";
+				const footer = theme.fg("dim", `${keys} · PgUp/PgDn · Esc close · ${visibleCount ? scroll + 1 : 0}-${scroll + visibleCount}/${lines.length}`);
 				return [
-					theme.fg("accent", `┌${"─".repeat(Math.max(0, width - 2))}┐`),
+					theme.fg("accent", `┌${"─".repeat(width - 2)}┐`),
 					frameLine(theme.fg("accent", theme.bold("Offtop"))),
-					...lines.slice(scroll, scroll + visibleCount).map(frameLine),
+					...body,
 					frameLine(footer),
-					theme.fg("accent", `└${"─".repeat(Math.max(0, width - 2))}┘`),
+					theme.fg("accent", `└${"─".repeat(width - 2)}┘`),
 				];
 			},
 			handleInput(data: string): void {
-				if (matchesKey(data, "enter") || matchesKey(data, "escape")) done();
-				else if (data === "k" || matchesKey(data, "up")) scroll = Math.max(0, scroll - 1);
-				else if (data === "j" || matchesKey(data, "down")) scroll += 1;
-				else if (matchesKey(data, "pageUp")) scroll = Math.max(0, scroll - 10);
-				else if (matchesKey(data, "pageDown")) scroll += 10;
-				tui.requestRender();
+				if (matchesKey(data, "enter") || matchesKey(data, "escape")) { done(); return; }
+				const key = decodePrintableKey(data) ?? data;
+				let delta = 0;
+				if (key === "k" || key === "л" || matchesKey(data, "up")) delta = -1;
+				else if (key === "j" || key === "о" || matchesKey(data, "down")) delta = 1;
+				else if (matchesKey(data, "pageUp")) delta = -10;
+				else if (matchesKey(data, "pageDown")) delta = 10;
+				if (delta && scrollBy(delta)) tui.requestRender();
+			},
+			handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+				if (event.type === "wheel") return { handled: true, render: scrollBy(event.wheelDelta ?? 0) };
+				if (event.type === "press" && event.button === "left") {
+					mouseDown = true;
+					const { x, y } = event;
+					anchor = focus = x >= 2 && x < innerWidth + 2 && y >= 2 && y < visibleCount + 2
+						? pointAt(x, y) : undefined;
+					return { capture: true };
+				}
+				if (mouseDown && (event.type === "drag" || event.type === "release")) {
+					if (anchor && visibleCount) focus = pointAt(event.x, event.y);
+					if (event.type === "release") {
+						mouseDown = false;
+						copySelection();
+					}
+					return { handled: true, render: true };
+				}
 			},
 			invalidate(): void { markdown.invalidate(); },
 		};
