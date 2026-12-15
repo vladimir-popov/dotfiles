@@ -200,6 +200,7 @@ function fixture(
     prompt: ReturnType<typeof prompt>;
   }[] = [];
   const selectedModels: string[] = [];
+  const selectedThinkingLevels: string[] = [];
   let commitDraftAborted = false;
   const deliver = (message: Message, options?: { triggerTurn?: boolean }) => {
     const delivered = {
@@ -262,7 +263,10 @@ function fixture(
       selectedModels.push(model.id);
       return true;
     },
-    setThinkingLevel: () => {},
+    getThinkingLevel: () => "medium",
+    setThinkingLevel(level: string) {
+      selectedThinkingLevels.push(level);
+    },
     setActiveTools: (tools: string[]) => {
       activeTools = [...tools];
     },
@@ -898,6 +902,7 @@ function fixture(
     },
     commitTurns,
     selectedModels,
+    selectedThinkingLevels,
     submitCommitDraft,
     setCommitDraft: (text: string, aborted = false) => {
       commitDraft = text;
@@ -3598,17 +3603,16 @@ it("routes background Research checks and handoff requests independently", async
   assert.equal(f.state().phase, "prepare", f.notices.join("\n"));
 });
 
-it("uses the transition model for background checks and the configured model for the Commit turn", async (t) => {
+it("uses shared defaults for partial background and Commit model overrides", async (t) => {
   const f = fixture(t);
   f.writeGlobalConfig({
     manualReview: false,
+    provider: "fixture",
+    model: "commit",
+    thinkingLevel: "high",
     backgroundModels: {
-      transitionCheck: {
-        provider: "fixture",
-        model: "transition",
-        thinkingLevel: "high",
-      },
-      commitMessage: { provider: "fixture", model: "commit" },
+      transitionCheck: { model: "transition" },
+      commitMessage: {},
     },
   });
   await f.open(f.savedPhase("prepare"));
@@ -3636,7 +3640,22 @@ it("uses the transition model for background checks and the configured model for
   assert.equal(id(f.modelCalls[1]), undefined);
   assert.ok(f.modelCalls.every((call) => id(call) !== "commit"));
   assert.deepEqual(f.selectedModels, ["commit"]);
+  assert.deepEqual(f.selectedThinkingLevels, ["high"]);
   assert.equal(f.commitTurns.length, 1);
+});
+
+it("applies a partial phase override but leaves null and missing entries alone", async (t) => {
+  const f = fixture(t);
+  f.writeGlobalConfig({
+    provider: "fixture",
+    model: "default-model",
+    phaseModels: { roadmap: { model: "roadmap-model" }, prepare: null },
+  });
+  await f.open(f.savedPhase("research"));
+  await f.open(f.savedPhase("roadmap"));
+  await f.open(f.savedPhase("prepare"));
+  assert.deepEqual(f.selectedModels, ["roadmap-model"]);
+  assert.deepEqual(f.selectedThinkingLevels, ["medium"]);
 });
 
 it("shows effective background models and rejects unusable overrides", async (t) => {
@@ -3660,13 +3679,13 @@ it("shows effective background models and rejects unusable overrides", async (t)
   writeFileSync(
     taskConfig,
     JSON.stringify({
-      backgroundModels: { commitMessage: { provider: "fixture" } },
+      backgroundModels: { commitMessage: { provider: "" } },
     }),
   );
   await f.run("next");
   assert.match(
     f.notices.at(-1) ?? "",
-    /backgroundModels\.commitMessage requires model/,
+    /backgroundModels\.commitMessage\.provider must be a nonempty string/,
   );
   assert.equal(f.state().phase, "roadmap");
 
@@ -3683,7 +3702,10 @@ it("shows effective background models and rejects unusable overrides", async (t)
     }),
   );
   await f.run("config");
-  assert.match(f.notices.at(-1) ?? "", /valid thinkingLevel/);
+  assert.match(
+    f.notices.at(-1) ?? "",
+    /Invalid backgroundModels\.commitMessage\.thinkingLevel/,
+  );
 });
 
 const keepReviewPaused = undefined;

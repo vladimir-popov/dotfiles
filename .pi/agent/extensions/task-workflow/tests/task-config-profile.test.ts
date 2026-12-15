@@ -6,6 +6,7 @@ import { test, type TestContext } from "node:test";
 import {
   createTaskConfig,
   projectConfigPath,
+  resolveModelSettings,
   taskConfigPath,
 } from "../src/task-config.ts";
 import type { TaskState } from "../src/phase-model.ts";
@@ -115,10 +116,15 @@ test("selected profile resolves direct and environment selectors, and merges eve
   });
 });
 
-test("expands whole-value phase model references only in the selected profile", (t) => {
+test("expands string references in global settings and the selected profile, but not in local config", (t) => {
   const root = withSettings(t, {
     "task-workflow": {
       phaseModels: { roadmap: { provider: "base", model: "$PI_PROFILE" } },
+      backgroundModels: {
+        transitionCheck: { model: "$TASK_WORKFLOW_TEST_MODEL" },
+      },
+      include: ["$PI_PROFILE"],
+      ignoredSetting: "$UNUSED_MODEL",
     },
     profile: "work",
     profiles: {
@@ -157,9 +163,15 @@ test("expands whole-value phase model references only in the selected profile", 
       phaseModels: { implement: { provider: "project", model: "$PI_PROFILE" } },
     }),
   );
+  writeFileSync(
+    taskConfigPath(state),
+    JSON.stringify({ exclude: ["$PI_PROFILE"] }),
+  );
   const effective = config.effectiveConfig(state);
+  assert.deepEqual(effective.include, ["openrouter"]);
+  assert.deepEqual(effective.exclude, ["$PI_PROFILE"]);
   assert.deepEqual(effective.phaseModels, {
-    roadmap: { provider: "base", model: "$PI_PROFILE" },
+    roadmap: { provider: "base", model: "openrouter" },
     research: { provider: "provider", model: "prefix/$PI_PROFILE" },
     review: {
       provider: "openrouter",
@@ -170,7 +182,8 @@ test("expands whole-value phase model references only in the selected profile", 
     implement: { provider: "project", model: "$PI_PROFILE" },
   });
   assert.deepEqual(effective.backgroundModels, {
-    help: { model: "$PI_PROFILE" },
+    transitionCheck: { model: "vendor/review-model" },
+    help: { model: "openrouter" },
   });
 
   process.env.TASK_WORKFLOW_TEST_THINKING = "invalid";
@@ -186,6 +199,110 @@ test("expands whole-value phase model references only in the selected profile", 
       /phaseModels\.review\.thinkingLevel references unset or blank environment variable TASK_WORKFLOW_TEST_THINKING: .* \(profile work\)/,
     );
   }
+});
+
+test("decodes explicit JSON references before validation without re-expanding env values", (t) => {
+  withSettings(t, {
+    "task-workflow": {
+      autoCommit: "$json:TASK_WORKFLOW_TEST_AUTO_COMMIT",
+      reviewCyclesBeforePause: "$json:TASK_WORKFLOW_TEST_CYCLES",
+      exclude: "$json:TASK_WORKFLOW_TEST_EXCLUDE",
+      backgroundModels: { help: { model: "$TASK_WORKFLOW_TEST_MODEL" } },
+    },
+  });
+  for (const [name, value] of Object.entries({
+    TASK_WORKFLOW_TEST_AUTO_COMMIT: "true",
+    TASK_WORKFLOW_TEST_CYCLES: "0",
+    TASK_WORKFLOW_TEST_EXCLUDE: '["build/**","$LITERAL"]',
+    TASK_WORKFLOW_TEST_MODEL: "123",
+  })) {
+    const previous = process.env[name];
+    process.env[name] = value;
+    t.after(() => {
+      if (previous === undefined) delete process.env[name];
+      else process.env[name] = previous;
+    });
+  }
+  assert.deepEqual(config.readConfig(), {
+    autoCommit: true,
+    reviewCyclesBeforePause: 0,
+    exclude: ["build/**", "$LITERAL"],
+    backgroundModels: { help: { model: "123" } },
+  });
+
+  process.env.TASK_WORKFLOW_TEST_AUTO_COMMIT = "yes";
+  assert.throws(
+    () => config.readConfig(),
+    /autoCommit requires valid JSON in environment variable TASK_WORKFLOW_TEST_AUTO_COMMIT: .*settings\.json/,
+  );
+  process.env.TASK_WORKFLOW_TEST_AUTO_COMMIT = '"true"';
+  assert.throws(() => config.readConfig(), /autoCommit must be a boolean/);
+});
+
+test("resolves each model field from the entry, workflow defaults, or session in order", (t) => {
+  const root = withSettings(t, {
+    "task-workflow": {
+      provider: "$PI_PROFILE",
+      model: "default-model",
+      phaseModels: { roadmap: { model: "roadmap-model" }, research: null },
+      backgroundModels: { help: {} },
+    },
+  });
+  process.env.PI_PROFILE = "workflow-provider";
+  const effective = config.effectiveConfig(task(root));
+  const session = { provider: "session-provider", id: "session-model" };
+  assert.deepEqual(
+    resolveModelSettings(
+      effective,
+      effective.phaseModels?.roadmap,
+      session,
+      "low",
+    ),
+    {
+      provider: "workflow-provider",
+      model: "roadmap-model",
+      thinkingLevel: "low",
+    },
+  );
+  assert.deepEqual(
+    resolveModelSettings(
+      effective,
+      effective.backgroundModels?.help,
+      undefined,
+      undefined,
+    ),
+    {
+      provider: "workflow-provider",
+      model: "default-model",
+      thinkingLevel: undefined,
+    },
+  );
+  assert.deepEqual(
+    resolveModelSettings({}, { thinkingLevel: "off" }, session, "low"),
+    {
+      provider: "session-provider",
+      model: "session-model",
+      thinkingLevel: "off",
+    },
+  );
+  assert.equal(
+    resolveModelSettings(
+      effective,
+      effective.phaseModels?.research,
+      session,
+      "low",
+    ),
+    undefined,
+  );
+  assert.equal(
+    resolveModelSettings(
+      effective,
+      effective.phaseModels?.review,
+      session,
+      "low",
+    ),
+    undefined,
+  );
 });
 
 test("only supported settings contribute to the effective configuration", (t) => {
@@ -258,7 +375,7 @@ test("rejects singleton arrays for string enum settings before merging scopes", 
     [{ deleteMode: ["trash"] }, /deleteMode must be trash or permanent/],
     [
       { backgroundModels: { help: { model: "help", thinkingLevel: ["off"] } } },
-      /requires model and valid thinkingLevel/,
+      /Invalid backgroundModels\.help\.thinkingLevel/,
     ],
   ] as const) {
     writeFileSync(

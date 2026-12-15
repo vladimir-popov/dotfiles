@@ -1,8 +1,6 @@
 {
   "lastChangelogVersion": "1.10.0",
   "deviceId": "2f9a3d36-ee0a-4212-942d-05e5e7b0a381",
-  "defaultProvider": "openai",
-  "defaultModel": "gpt-6.2-sol",
   "defaultTools": [
     "+codemode"
   ],
@@ -21,7 +19,7 @@
   ],
   "extensionChangelogVersions": {
     "{\"source\":\"npm:pi-web-access\",\"scope\":\"user\"}": "0.48.0",
-    "{\"source\":\"npm:pi-fast\",\"scope\":\"user\"}": "0.4.3"
+    "{\"source\":\"npm:pi-fast\",\"scope\":\"user\"}": "0.4.5"
   },
   "pi-file-preview": {
     "viewer": "bat",
@@ -56,10 +54,10 @@
     ]
   },
   "learn-english": {
-    "chance": 0.8,
-    "model": "$LLM_MODEL",
+    "chance": 0.7,
+    "model": "$LLM_LOW_MODEL",
     "provider": "$LLM_PROVIDER",
-    "thinkingLevel": "low",
+    "thinkingLevel": "off",
     "skipRules": [
       "Capitalize the first word of a sentence",
       "Ignore obvious typing slips, such as a stray repeated letter or an accidental adjacent-key press, when the intended word is clear. Still flag likely spelling mistakes, such as 'definately' for 'definitely'."
@@ -95,63 +93,47 @@
         "list_buffers",
         "open_file"
       ]
-    }
-  },
-  "profile": "$PI_PROFILE",
-  "profiles": {
-    "work": {},
-    "home": {
-      "phaseModels": {
-        "research": {
-          "provider": "openai-codex",
-          "model": "gpt-6-luna",
-          "thinkingLevel": "medium"
-        },
-        "roadmap": {
-          "provider": "openai-codex",
-          "model": "gpt-6-luna",
-          "thinkingLevel": "medium"
-        },
-        "prepare": {
-          "provider": "openai-codex",
-          "model": "gpt-6-luna",
-          "thinkingLevel": "medium"
-        },
-        "implement": {
-          "provider": "openai-codex",
-          "model": "gpt-6-luna",
-          "thinkingLevel": "high"
-        },
-        "review": {
-          "provider": "openai-codex",
-          "model": "gpt-6.2-sol",
-          "thinkingLevel": "medium"
-        }
+    },
+    "phaseModels": {
+      "review-intake": {
+        "model": "$LLM_MODEL"
       },
-      "backgroundModels": {
-        "help": {
-          "model": "gpt-6-luna"
-        },
-        "transitionCheck": {
-          "provider": "openai-codex",
-          "model": "gpt-6-luna",
-          "thinkingLevel": "low"
-        },
-        "openQuestionsCheck": {
-          "provider": "openai-codex",
-          "model": "gpt-6-luna",
-          "thinkingLevel": "low"
-        },
-        "commitMessage": {
-          "provider": "openai-codex",
-          "model": "gpt-6-luna",
-          "thinkingLevel": "low"
-        },
-        "decisionExtraction": {
-          "provider": "openai-codex",
-          "model": "gpt-6-luna",
-          "thinkingLevel": "low"
-        }
+      "research": {
+        "model": "$LLM_MODEL"
+      },
+      "roadmap": {
+        "model": "$LLM_LOW_MODEL"
+      },
+      "prepare": {
+        "model": "$LLM_LOW_MODEL"
+      },
+      "implement": {
+        "model": "$LLM_LOW_MODEL"
+      },
+      "review": {
+        "model": "$LLM_MODEL"
+      }
+    },
+    "backgroundModels": {
+      "help": {
+        "model": "$LLM_LOW_MODEL",
+        "thinkingLevel": "medium"
+      },
+      "transitionCheck": {
+        "model": "$LLM_LOW_MODEL",
+        "thinkingLevel": "low"
+      },
+      "openQuestionsCheck": {
+        "model": "$LLM_LOW_MODEL",
+        "thinkingLevel": "low"
+      },
+      "commitMessage": {
+        "model": "$LLM_LOW_MODEL",
+        "thinkingLevel": "low"
+      },
+      "decisionExtraction": {
+        "model": "$LLM_LOW_MODEL",
+        "thinkingLevel": "low"
       }
     }
   },

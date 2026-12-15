@@ -74,7 +74,13 @@ function fixture(
   const cwd = realpathSync(
     mkdtempSync(join(tmpdir(), "research-command-test-")),
   );
-  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const previousDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = cwd;
+  t.after(() => {
+    if (previousDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousDir;
+    rmSync(cwd, { recursive: true, force: true });
+  });
   const id = "test-task";
   const task = join(cwd, ".agents", "task-workflow", id);
   const statePath = join(task, "state.json");

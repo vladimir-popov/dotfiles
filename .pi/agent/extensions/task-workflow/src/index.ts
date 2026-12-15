@@ -123,12 +123,13 @@ import {
   DEFAULT_SNAPSHOT_MAX_MIB,
   DEFAULT_WORKFLOW_MODE,
   projectConfigPath,
+  resolveModelSettings,
   taskConfigPath,
   writeScopedConfig,
   type BackgroundModelOperation,
   type Config,
   type DeleteMode,
-  type PhaseModel,
+  type ModelSettings,
   type ToolPhase,
 } from "./task-config.ts";
 import {
@@ -1747,10 +1748,9 @@ function openReviewFindings(state: TaskState, step: number): number {
 }
 
 function backgroundThinkingOptions(
-  config: Config,
-  key: BackgroundModelOperation,
+  model: ExtensionContext["model"],
 ): Record<string, string> {
-  const thinkingLevel = config.backgroundModels?.[key]?.thinkingLevel;
+  const thinkingLevel = model?.thinkingLevel;
   return thinkingLevel
     ? { reasoningEffort: thinkingLevel === "off" ? "none" : thinkingLevel }
     : {};
@@ -1761,21 +1761,28 @@ function backgroundModel(
   config: Config,
   key: BackgroundModelOperation,
 ) {
-  const setting = config.backgroundModels?.[key];
-  if (!setting) return ctx.model;
-  const provider = setting.provider ?? ctx.model?.provider;
-  if (!provider)
-    throw new Error(
-      `backgroundModels.${key}: provider is required when the session has no current model`,
-    );
-  const model = ctx.modelRegistry.find(provider, setting.model);
-  if (!model)
-    throw new Error(
-      `backgroundModels.${key}: model not found: ${provider}/${setting.model}`,
-    );
-  return setting.thinkingLevel
-    ? { ...model, thinkingLevel: setting.thinkingLevel }
-    : model;
+  const setting = resolveModelSettings(
+    config,
+    config.backgroundModels?.[key],
+    ctx.model,
+    ctx.thinkingLevel,
+  );
+  let model = ctx.model;
+  if (setting) {
+    const { provider, model: id } = setting;
+    if (!provider || !id)
+      throw new Error(
+        `backgroundModels.${key}: provider and model must resolve from the override, workflow defaults, or current session`,
+      );
+    if (provider !== model?.provider || id !== model?.id)
+      model = ctx.modelRegistry.find(provider, id);
+    if (!model)
+      throw new Error(
+        `backgroundModels.${key}: model not found: ${provider}/${id}`,
+      );
+  }
+  const thinkingLevel = setting?.thinkingLevel ?? ctx.thinkingLevel;
+  return model && thinkingLevel ? { ...model, thinkingLevel } : model;
 }
 
 function commitDraftPending(state: TaskState): boolean {
@@ -1964,12 +1971,7 @@ First verify meaning, exact identifiers, and verbatim code including whitespace.
       cacheRetention: "none",
       sessionId: uuidv7(),
       maxTokens,
-      ...(model.thinkingLevel
-        ? {
-            reasoningEffort:
-              model.thinkingLevel === "off" ? "none" : model.thinkingLevel,
-          }
-        : {}),
+      ...backgroundThinkingOptions(model),
     } as never,
   );
   if (response.stopReason !== "stop")
@@ -2309,7 +2311,7 @@ Put material choices or missing details still requiring user input after the com
       {
         ...requestOptions,
         sessionId: uuidv7(),
-        ...backgroundThinkingOptions(config, operation),
+        ...backgroundThinkingOptions(model),
       } as never,
     );
     const parsed = parseAssessment(response);
@@ -2357,7 +2359,7 @@ Put material choices or missing details still requiring user input after the com
         {
           ...requestOptions,
           sessionId: uuidv7(),
-          ...backgroundThinkingOptions(config, operation),
+          ...backgroundThinkingOptions(model),
         } as never,
       );
       result = parseAssessment(repairResponse).result;
@@ -2420,7 +2422,7 @@ Put material choices or missing details still requiring user input after the com
           cacheRetention: "none",
           sessionId: uuidv7(),
           maxTokens: request.maxTokens,
-          ...backgroundThinkingOptions(config, "decisionExtraction"),
+          ...backgroundThinkingOptions(decisionModel),
         } as never,
       );
       researchHandoff = parseAssessment(
@@ -2546,7 +2548,7 @@ async function showContextualHelp(ctx: ExtensionContext): Promise<void> {
     {
       cacheRetention: "none",
       sessionId: uuidv7(),
-      ...backgroundThinkingOptions(config, "help"),
+      ...backgroundThinkingOptions(model),
     } as never,
   );
   if (result.stopReason === "error" || result.stopReason === "aborted")
@@ -3231,18 +3233,10 @@ function sessionMatches(ctx: ExtensionContext, state: TaskState): boolean {
 }
 
 function configuredModel(
+  config: Config,
   phase: Phase,
-  state?: TaskState,
-  provider?: string,
-): PhaseModel | null | undefined {
-  const config = state ? effectiveConfig(state) : readConfig();
-  if (phase === "commit") {
-    const setting = config.backgroundModels?.commitMessage;
-    const selectedProvider = setting?.provider ?? provider;
-    if (setting && selectedProvider)
-      return { ...setting, provider: selectedProvider };
-    return undefined;
-  }
+): ModelSettings | null | undefined {
+  if (phase === "commit") return config.backgroundModels?.commitMessage;
   if (phase === "complete" || phase === "manual-review") return undefined;
   const model = config.phaseModels?.[phase === "replan" ? "roadmap" : phase];
   return phase === "prepare" && model === undefined
@@ -3256,10 +3250,16 @@ async function selectPhaseModel(
   phase: Phase,
   step: number,
 ): Promise<void> {
+  const config = effectiveConfig(state);
   await applyPhaseModel(
     pi,
     ctx,
-    configuredModel(phase, state, ctx.model?.provider),
+    resolveModelSettings(
+      config,
+      configuredModel(config, phase),
+      ctx.model,
+      ctx.thinkingLevel,
+    ),
     phase,
     step,
   );
@@ -3819,7 +3819,7 @@ async function finalizeArtifact(
     {
       cacheRetention: "none",
       sessionId: uuidv7(),
-      ...backgroundThinkingOptions(config, "decisionExtraction"),
+      ...backgroundThinkingOptions(model),
     } as never,
   );
   if (response.stopReason === "error" || response.stopReason === "aborted")
@@ -7398,6 +7398,9 @@ export default function taskExtension(
                 phaseDescription:
                   global.statusColors?.phaseDescription ?? "blue",
               },
+              provider: global.provider,
+              model: global.model,
+              thinkingLevel: global.thinkingLevel,
               phaseModels: global.phaseModels ?? {},
               backgroundModels: global.backgroundModels ?? {},
               phaseTools: global.phaseTools ?? {},

@@ -5,7 +5,7 @@ import {
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import type { Phase, TaskState } from "./phase-model.ts";
-import type { PhaseModel } from "./task-config.ts";
+import type { ModelSettings } from "./task-config.ts";
 import { sessionDirectory, taskDir, taskStatePath } from "./task-state.ts";
 
 /** The locator recorded on a saved Pi session branch; it does not grant task access. */
@@ -38,11 +38,18 @@ export function taskLink(ctx: ExtensionContext): TaskLink | undefined {
   return undefined;
 }
 
-/** Apply an already selected model once per phase and step and record it in Pi. */
+/** Apply resolved model settings once per phase and step, recording them in the session.
+ * @param pi API used to switch models and set thinking level.
+ * @param ctx Current phase's session, model registry, and saved branch.
+ * @param model Resolved override, or undefined to keep the session unchanged.
+ * @param phase Phase whose override is being applied.
+ * @param step Workflow step whose override is being applied.
+ * @returns When the settings have been applied or were already active for this phase and step.
+ */
 export async function applyPhaseModel(
   pi: ExtensionAPI,
   ctx: ExtensionContext,
-  model: PhaseModel | null | undefined,
+  model: ModelSettings | undefined,
   phase: Phase,
   step: number,
 ): Promise<void> {
@@ -58,14 +65,26 @@ export async function applyPhaseModel(
         (entry.data as { step?: number } | undefined)?.step === step,
     );
   if (ready) return;
-  const selected = ctx.modelRegistry.find(model.provider, model.model);
-  if (!selected)
-    throw new Error(`Task model not found: ${model.provider}/${model.model}`);
-  if (!(await pi.setModel(selected)))
+  const { provider, model: id } = model;
+  if (!provider || !id)
     throw new Error(
-      `Task model has no configured authentication: ${model.provider}/${model.model}`,
+      `Task ${phase} model: provider and model must resolve from the override, workflow defaults, or current session`,
     );
-  if (model.thinkingLevel) pi.setThinkingLevel(model.thinkingLevel);
+  if (provider !== ctx.model?.provider || id !== ctx.model?.id) {
+    const selected = ctx.modelRegistry.find(provider, id);
+    if (!selected) throw new Error(`Task model not found: ${provider}/${id}`);
+    const thinkingLevel = model.thinkingLevel ?? pi.getThinkingLevel();
+    if (!(await pi.setModel(selected)))
+      throw new Error(
+        `Task model has no configured authentication: ${provider}/${id}`,
+      );
+    pi.setThinkingLevel(thinkingLevel);
+  } else if (
+    model.thinkingLevel !== undefined &&
+    model.thinkingLevel !== ctx.thinkingLevel
+  ) {
+    pi.setThinkingLevel(model.thinkingLevel);
+  }
   ctx.sessionManager.appendCustomEntry("task-workflow-model-ready", {
     phase,
     step,

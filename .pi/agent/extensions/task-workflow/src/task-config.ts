@@ -5,10 +5,10 @@ import type { Phase, TaskState } from "./phase-model.ts";
 import { parseArguments } from "./task-arguments.ts";
 import { runtimeDir, type TaskLayout } from "./task-state.ts";
 
-/** Provider, model, and optional thinking level selected for a phase. */
-export type PhaseModel = {
-  provider: string;
-  model: string;
+/** Optional model fields shared by workflow defaults, phases, and background operations. */
+export type ModelSettings = {
+  provider?: string;
+  model?: string;
   thinkingLevel?:
     "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 };
@@ -37,8 +37,8 @@ export type WorkflowMode = "planned" | "guided" | "manual";
 /** Default mode for tasks without an explicit or inherited mode. */
 export const DEFAULT_WORKFLOW_MODE: WorkflowMode = "planned";
 
-/** Settings at any supported scope, after resolving legacy mode aliases. */
-export type Config = {
+/** Settings at any supported scope, after resolving user env references and mode aliases. */
+export type Config = ModelSettings & {
   mode?: WorkflowMode;
   help_language?: "en" | "ru";
   deleteMode?: DeleteMode;
@@ -50,13 +50,7 @@ export type Config = {
   exclude?: string[];
   /** Per-operation overrides; null restores the session model. */
   backgroundModels?: Partial<
-    Record<
-      BackgroundModelOperation,
-      | (Partial<Pick<PhaseModel, "provider">> &
-          Pick<PhaseModel, "model"> &
-          Pick<PhaseModel, "thinkingLevel">)
-      | null
-    >
+    Record<BackgroundModelOperation, ModelSettings | null>
   >;
   phaseModels?: Partial<
     Record<
@@ -66,7 +60,7 @@ export type Config = {
       | "prepare"
       | "implement"
       | "review",
-      PhaseModel | null
+      ModelSettings | null
     >
   >;
   phaseTools?: Partial<Record<ToolPhase, string[]>>;
@@ -84,8 +78,12 @@ export type Config = {
 };
 
 const ENV_REFERENCE = /^\$([A-Za-z_][A-Za-z0-9_]*)$/;
+const JSON_ENV_REFERENCE = /^\$json:([A-Za-z_][A-Za-z0-9_]*)$/;
 
 const CONFIG_KEYS = {
+  provider: true,
+  model: true,
+  thinkingLevel: true,
   mode: true,
   help_language: true,
   deleteMode: true,
@@ -104,6 +102,44 @@ const CONFIG_KEYS = {
   hotkeys: true,
   statusColors: true,
 } satisfies Record<keyof Config, true>;
+
+/** Resolve whole-value env references in user-owned config without changing keys. */
+function resolveEnvReferences(
+  value: unknown,
+  setting: string,
+  path: string,
+): unknown {
+  if (typeof value === "string") {
+    const json = JSON_ENV_REFERENCE.exec(value);
+    const name = (json ?? ENV_REFERENCE.exec(value))?.[1];
+    if (!name) return value;
+    const resolved = process.env[name];
+    if (!resolved?.trim())
+      throw new Error(
+        `${setting} references unset or blank environment variable ${name}: ${path}`,
+      );
+    if (!json) return resolved;
+    try {
+      return JSON.parse(resolved);
+    } catch {
+      throw new Error(
+        `${setting} requires valid JSON in environment variable ${name}: ${path}`,
+      );
+    }
+  }
+  if (Array.isArray(value))
+    return value.map((item, index) =>
+      resolveEnvReferences(item, `${setting}[${index}]`, path),
+    );
+  if (value && typeof value === "object")
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [
+        key,
+        resolveEnvReferences(item, `${setting}.${key}`, path),
+      ]),
+    );
+  return value;
+}
 
 /** Default number of repair returns allowed before a review checkpoint. */
 export const DEFAULT_REVIEW_CYCLES_BEFORE_PAUSE = 2;
@@ -189,6 +225,51 @@ export function materializedConfig(config: Config): Config {
   };
 }
 
+/** Fill a configured model entry from workflow and session defaults, field by field.
+ * @param defaults Effective workflow-level model defaults.
+ * @param entry Phase or operation override; null or absent leaves the session unchanged.
+ * @param sessionModel Current session model identity, if selected.
+ * @param sessionThinkingLevel Current session thinking level, if available.
+ * @returns Resolved fields (possibly still incomplete), or undefined for no override.
+ */
+export function resolveModelSettings(
+  defaults: ModelSettings,
+  entry: ModelSettings | null | undefined,
+  sessionModel: { provider: string; id: string } | undefined,
+  sessionThinkingLevel: ModelSettings["thinkingLevel"],
+): ModelSettings | undefined {
+  if (!entry) return undefined;
+  return {
+    provider: entry.provider ?? defaults.provider ?? sessionModel?.provider,
+    model: entry.model ?? defaults.model ?? sessionModel?.id,
+    thinkingLevel:
+      entry.thinkingLevel ?? defaults.thinkingLevel ?? sessionThinkingLevel,
+  };
+}
+
+function validateModelSettings(
+  value: unknown,
+  key: string,
+  path: string,
+): void {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new Error(`Invalid ${key}: ${path}`);
+  const settings = value as Record<string, unknown>;
+  for (const field of ["provider", "model"]) {
+    const item = settings[field];
+    if (item !== undefined && (typeof item !== "string" || !item.trim()))
+      throw new Error(`${key}.${field} must be a nonempty string: ${path}`);
+  }
+  if (
+    settings.thinkingLevel !== undefined &&
+    (typeof settings.thinkingLevel !== "string" ||
+      !["off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(
+        settings.thinkingLevel,
+      ))
+  )
+    throw new Error(`Invalid ${key}.thinkingLevel: ${path}`);
+}
+
 function validateBackgroundModels(value: unknown, path: string): void {
   if (value === undefined) return;
   if (!value || typeof value !== "object" || Array.isArray(value))
@@ -196,23 +277,29 @@ function validateBackgroundModels(value: unknown, path: string): void {
   for (const [name, model] of Object.entries(value)) {
     if (!BACKGROUND_MODEL_OPERATIONS.some((operation) => operation === name))
       throw new Error(`Unknown backgroundModels key ${name}: ${path}`);
-    if (model === null) continue;
+    if (model !== null)
+      validateModelSettings(model, `backgroundModels.${name}`, path);
+  }
+}
+
+function validatePhaseModels(value: unknown, path: string): void {
+  if (value === undefined) return;
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new Error(`phaseModels must be an object: ${path}`);
+  for (const [phase, model] of Object.entries(value)) {
     if (
-      !model ||
-      typeof model !== "object" ||
-      (model.provider !== undefined &&
-        (typeof model.provider !== "string" || !model.provider.trim())) ||
-      typeof model.model !== "string" ||
-      !model.model.trim() ||
-      (model.thinkingLevel !== undefined &&
-        (typeof model.thinkingLevel !== "string" ||
-          !["off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(
-            model.thinkingLevel,
-          )))
+      ![
+        "review-intake",
+        "research",
+        "roadmap",
+        "prepare",
+        "implement",
+        "review",
+      ].includes(phase)
     )
-      throw new Error(
-        `backgroundModels.${name} requires model and valid thinkingLevel (provider is optional): ${path}`,
-      );
+      throw new Error(`Unknown phaseModels key ${phase}: ${path}`);
+    if (model !== null)
+      validateModelSettings(model, `phaseModels.${phase}`, path);
   }
 }
 
@@ -233,7 +320,9 @@ export function createTaskConfig<Color>(
     if (!config || typeof config !== "object" || Array.isArray(config))
       throw new Error(`Invalid config: ${path}`);
     const values = config as Record<string, unknown>;
+    validateModelSettings(values, "model defaults", path);
     validateBackgroundModels(values.backgroundModels, path);
+    validatePhaseModels(values.phaseModels, path);
     if (
       values.mode !== undefined &&
       values.mode !== "planned" &&
@@ -458,7 +547,7 @@ export function createTaskConfig<Color>(
     };
   }
 
-  /** Read the selected named profile and resolve its phase model references. */
+  /** Read and validate the selected named profile, or return empty settings when unselected. */
   function readSelectedProfile(): Config {
     const { path, settings } = settingsFile();
     const selector = settings.profile;
@@ -474,26 +563,24 @@ export function createTaskConfig<Color>(
     const selected = (profiles as Record<string, unknown>)[name];
     if (selected === undefined)
       throw new Error(`Unknown task-workflow profile ${name}: ${path}`);
-    return validateGlobalConfig(
-      selected,
-      `${path} (profile ${name})`,
-      "profile",
-    );
+    return validateGlobalConfig(selected, `${path} (profile ${name})`);
   }
 
-  /** Validate global settings, resolving phase model references only in selected profiles. */
-  function validateGlobalConfig(
-    config: unknown,
-    path: string,
-    scope: "base" | "profile" = "base",
-  ): Config {
-    const validated = validateConfig(config, path);
+  /** Resolve env references in user settings before applying global validation. */
+  function validateGlobalConfig(config: unknown, path: string): Config {
+    if (!config || typeof config !== "object" || Array.isArray(config))
+      throw new Error(`Invalid config: ${path}`);
     const raw = config as Record<string, unknown>;
     if (raw.implementModel !== undefined || raw.reviewModel !== undefined)
       throw new Error(
         `Move implementModel and reviewModel to phaseModels.implement and phaseModels.review in ${path}.`,
       );
-    const values = validated as Record<string, unknown>;
+    const resolved = Object.fromEntries(
+      Object.entries(raw)
+        .filter(([key]) => Object.hasOwn(CONFIG_KEYS, key))
+        .map(([key, value]) => [key, resolveEnvReferences(value, key, path)]),
+    );
+    const values = validateConfig(resolved, path) as Record<string, unknown>;
     if (
       values.autoCommit !== undefined &&
       typeof values.autoCommit !== "boolean"
@@ -601,70 +688,6 @@ export function createTaskConfig<Color>(
             /\s/.test(key))
         )
           throw new Error(`Invalid hotkey for ${command}: ${path}`);
-      }
-    }
-    if (values.phaseModels !== undefined) {
-      if (
-        !values.phaseModels ||
-        typeof values.phaseModels !== "object" ||
-        Array.isArray(values.phaseModels)
-      )
-        throw new Error(`phaseModels must be an object: ${path}`);
-      for (const [phase, model] of Object.entries(values.phaseModels)) {
-        if (
-          ![
-            "review-intake",
-            "research",
-            "roadmap",
-            "prepare",
-            "implement",
-            "review",
-          ].includes(phase)
-        )
-          throw new Error(`Unknown phaseModels key ${phase}: ${path}`);
-        if (model === null) continue;
-        if (!model || typeof model !== "object" || Array.isArray(model))
-          throw new Error(`Invalid phaseModels.${phase}: ${path}`);
-        const settings = model as Record<string, unknown>;
-        if (scope === "profile") {
-          for (const field of ["provider", "model", "thinkingLevel"]) {
-            const value = settings[field];
-            if (typeof value !== "string") continue;
-            const match = ENV_REFERENCE.exec(value);
-            if (!match) continue;
-            const resolved = process.env[match[1]];
-            if (!resolved?.trim())
-              throw new Error(
-                `phaseModels.${phase}.${field} references unset or blank environment variable ${match[1]}: ${path}`,
-              );
-            settings[field] = resolved;
-          }
-        }
-        if (
-          typeof settings.provider !== "string" ||
-          !settings.provider.trim() ||
-          typeof settings.model !== "string" ||
-          !settings.model.trim()
-        )
-          throw new Error(
-            `phaseModels.${phase} requires provider and model: ${path}`,
-          );
-        if (
-          settings.thinkingLevel !== undefined &&
-          (typeof settings.thinkingLevel !== "string" ||
-            ![
-              "off",
-              "minimal",
-              "low",
-              "medium",
-              "high",
-              "xhigh",
-              "max",
-            ].includes(settings.thinkingLevel))
-        )
-          throw new Error(
-            `Invalid phaseModels.${phase}.thinkingLevel: ${path}`,
-          );
       }
     }
     if (

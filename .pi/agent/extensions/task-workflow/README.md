@@ -1,10 +1,19 @@
 # Task workflow
 
-**Version: 2.16.0**
+**Version: 2.16.1**
 
 A [Pi](https://pi.dev/) extension for LLM-assisted coding tasks with phase-specific context and tool permissions. It guides tasks through research, planning, implementation, and review, using purpose-specific sessions and artifacts to manage context while limiting tool access at each stage.
 
 ## Changelog
+
+### 2.16.1
+
+- Use the same optional `provider`, `model`, and `thinkingLevel` fields for phase and
+  background model overrides. Each omitted field falls back to workflow defaults,
+  then to the current session.
+- Resolve whole-value environment references in global workflow settings and the selected
+  profile. Use `$VAR` for strings or `$json:VAR` for JSON values. Project and task settings
+  remain literal.
 
 ### 2.16.0
 
@@ -992,9 +1001,16 @@ Global settings may define named profiles alongside the `task-workflow` object. 
 one with the top-level `profile` property. The selector may be a literal profile name or
 `"$VARIABLE_NAME"`, which reads that environment variable. An unset or empty selector
 selects no profile; selecting a name that is not defined in `profiles` is an error.
-Within the selected profile, `phaseModels` fields `provider`, `model`, and `thinkingLevel`
-can also be set to `"$VARIABLE_NAME"`. The reference must be the entire value, and an unset
-or blank variable is a configuration error. Other settings and scopes are not interpolated.
+Any setting value under `task-workflow` or in the selected profile can reference an
+exported environment variable. This includes nested values, such as model IDs and array items.
+Use `"$VARIABLE_NAME"` to read a string, or `"$json:VARIABLE_NAME"` to parse a JSON value
+(such as `true`, `3`, `null`, an array, or an object). The reference must be the entire value:
+keys, partial strings, and values returned from the environment are not expanded. An unset or
+blank variable is a configuration error for settings (the profile selector behaves as described
+above). Resolved values must pass the usual validation. Project and task config files do not
+expand environment variables, so checked-in config cannot read your environment. Use references
+for configuration, not secrets: some resolved settings can be copied into local files by
+`/task config init`.
 
 For example, put this in the global `settings.json`:
 
@@ -1003,7 +1019,11 @@ For example, put this in the global `settings.json`:
   "task-workflow": {
     "phaseModels": {
       "implement": { "provider": "openrouter", "model": "work-model" }
-    }
+    },
+    "backgroundModels": {
+      "help": { "provider": "openrouter", "model": "$PI_HELP_MODEL" }
+    },
+    "autoCommit": "$json:PI_AUTO_COMMIT"
   },
   "profile": "$PI_PROFILE",
   "profiles": {
@@ -1021,8 +1041,9 @@ For example, put this in the global `settings.json`:
 }
 ```
 
-Set `PI_PROFILE=home` and `PI_HOME_MODEL` to your model ID, or set `PI_PROFILE=work`
-to use the literal `work-model`, before starting Pi. Profiles contain normal
+For this example, export `PI_HELP_MODEL` with a model ID and `PI_AUTO_COMMIT` with `true`
+or `false` before starting Pi. To select `home`, export `PI_PROFILE=home` and set
+`PI_HOME_MODEL` to your model ID. To select `work`, export `PI_PROFILE=work`. Profiles contain normal
 task-workflow settings; they do not alter project or task configuration semantics.
 Effective settings resolve in global base → selected global profile → project → task →
 built-in-default order. `phaseModels`, `backgroundModels`, `phaseTools`, `additionalPhaseTools`,
@@ -1121,18 +1142,37 @@ A model object has this shape:
 }
 ```
 
-`provider` and `model` are required nonempty strings and must identify a model Pi can find and authenticate. `thinkingLevel` is optional and accepts `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. When omitted, Pi keeps the current thinking level. A missing or `null` override keeps Pi's current model.
+All three fields are optional in both `phaseModels` and `backgroundModels`. For each field,
+task-workflow tries the entry first, then the same field at the root of the workflow configuration
+(directly inside `task-workflow` in global `settings.json`), then the current session's setting.
+The resulting provider and model ID must identify a model Pi can find and authenticate.
+`thinkingLevel` accepts `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`.
 
-Add any supported phase to `phaseModels` using the same object shape. For example, `phaseModels.research` selects a model when the task starts, while `phaseModels.review` selects one for each new review session.
+```json
+{
+  "provider": "openrouter",
+  "model": "$PI_DEFAULT_WORKFLOW_MODEL",
+  "thinkingLevel": "medium",
+  "phaseModels": {
+    "roadmap": { "model": "$PI_ROADMAP_MODEL" },
+    "review": {}
+  },
+  "backgroundModels": {
+    "help": { "thinkingLevel": "low" }
+  }
+}
+```
+
+An empty entry (`{}`) uses the workflow defaults and falls back to the session for anything still
+unset. A `null` entry bypasses the defaults and any inherited override. A missing effective entry
+leaves the session model in use, except that `prepare` falls back to `implement`. Across scopes,
+a higher-precedence entry still replaces the whole lower-precedence entry; the top-level defaults
+follow the normal precedence independently.
 
 ### Background models
 
-Use `backgroundModels` to choose a Pi model and optional `thinkingLevel` for each operation.
-Each entry accepts `model` (the model ID from Pi's registry), an optional `provider`, and an
-optional `thinkingLevel`. When `provider` is omitted, the current session model's provider is used.
-A missing or `null` effective entry uses the session model. Background operations do not change
-that model. The existing `commitMessage` key instead selects the model for the separate Commit
-session, where drafting is an ordinary Pi turn.
+Background operations do not change the interactive session's model. The `commitMessage` key
+instead selects the model for the separate Commit session, where drafting is an ordinary Pi turn.
 
 | Key                  | Background operation |
 | -------------------- | -------------------- |
