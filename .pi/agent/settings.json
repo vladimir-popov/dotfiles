@@ -60,6 +60,7 @@
     "thinkingLevel": "off",
     "skipRules": [
       "Capitalize the first word of a sentence",
+      "Treat omitted periods at the ends of sentences as normal in chat. Do not flag them or add them when suggesting an unrelated correction.",
       "Ignore obvious typing slips, such as a stray repeated letter or an accidental adjacent-key press, when the intended word is clear. Still flag likely spelling mistakes, such as 'definately' for 'definitely'."
     ]
   },

@@ -20,6 +20,29 @@ possible, such as separating a pure domain decision from the effectful workflow 
 Do not add production parameters or abstractions solely to make a test possible. If the behavior
 really requires `IO`, cover it with an integration test instead.
 
+## ScalaTest matchers
+
+In ScalaTest suites, use org.scalatest.matchers.should.Matchers and the most specific should matcher
+for what the test checks. Do not use assert or reduce the check to a Boolean before matching (for
+example, actual.contains(expected) shouldBe true). Matchers report the actual value and the
+expectation, so failures are easier to diagnose.
+
+- Exact value: actual shouldBe expected. For an Option, use result should contain (expected) to
+  check presence and value, or result shouldBe None to check absence. To check the wrapped value
+  with a more specific matcher, use OptionValues and result.value so a missing value fails the test
+  with a useful diagnostic.
+- Collections: use items should contain (expected) for membership, items should have size 2 for
+  cardinality, and items shouldBe empty for emptiness. For exact contents, use items should contain
+  theSameElementsInOrderAs expected when order matters, items should contain theSameElementsAs
+  expected when order does not matter but duplicates do, or actualSet shouldBe expectedSet for exact
+  set membership. Do not replace an exact-content check with a partial membership check or convert a
+  sequence to a set if duplicates matter.
+- Strings: use text should include (expected) or text should not include (unexpected) for substring
+  checks. Use shouldBe if the full string is part of the expectation.
+
+This applies to ScalaTest, not to Weaver Test's `expect` or the integration-test DSL's structured
+comparisons.
+
 ## Integration tests
 
 Keep integration tests in separate build modules: a service-specific module such as
