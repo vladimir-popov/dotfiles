@@ -10,12 +10,12 @@ model. The heading uses Pi’s accent color; the note uses muted text with bold 
 
 Use Pi 1.8.0. Place this directory under `<agent-dir>/extensions/` (normally
 `~/.pi/agent/extensions/`), or test it with `pi -e /path/to/pi-learn-english/index.ts`.
-Add the optional `learnEnglish` section to the **agent-level** `settings.json`. Project settings
+Add the optional `learn-english` section to the **agent-level** `settings.json`. Project settings
 are ignored by this extension. Run `/reload` after editing the file.
 
 ```json
 {
-  "learnEnglish": {
+  "learn-english": {
     "chance": 0.2,
     "model": "exact-model-id",
     "provider": "exact-provider-id",

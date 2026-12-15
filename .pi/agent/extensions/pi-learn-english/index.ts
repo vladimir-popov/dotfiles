@@ -79,10 +79,10 @@ function loadSettings(): Settings {
 		if (record(error) && error.code === "ENOENT") return settings;
 		return { ...settings, chance: 0, issues: ["settings.json is unreadable or malformed; checks disabled"] };
 	}
-	if (record(root) && !Object.hasOwn(root, "learnEnglish")) return settings;
-	const section = record(root) ? root.learnEnglish : undefined;
+	if (record(root) && !Object.hasOwn(root, "learn-english")) return settings;
+	const section = record(root) ? root["learn-english"] : undefined;
 	if (!record(section)) {
-		return { ...settings, chance: 0, issues: ["learnEnglish settings must be an object; checks disabled"] };
+		return { ...settings, chance: 0, issues: ["learn-english settings must be an object; checks disabled"] };
 	}
 
 	if (Object.hasOwn(section, "chance")) {

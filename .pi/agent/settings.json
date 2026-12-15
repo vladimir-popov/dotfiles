@@ -55,7 +55,7 @@
       "codemode"
     ]
   },
-  "learnEnglish": {
+  "learn-english": {
     "chance": 0.8,
     "model": "$LLM_MODEL",
     "provider": "$LLM_PROVIDER",
