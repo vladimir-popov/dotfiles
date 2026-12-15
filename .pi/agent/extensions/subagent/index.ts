@@ -16,6 +16,7 @@ import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { AgentToolResult, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Message } from "@earendil-works/pi-ai";
 import { StringEnum } from "@earendil-works/pi-ai";
@@ -34,12 +35,15 @@ import {
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { type AgentConfig, type AgentScope, discoverAgents } from "./agents.ts";
+import { OPENROUTER_GENERATION_ENTRY } from "./openrouter-generation.ts";
 
 const MAX_PARALLEL_TASKS = 8;
 const MAX_CONCURRENCY = 4;
 const COLLAPSED_ITEM_COUNT = 10;
 const PER_TASK_OUTPUT_CAP = 50 * 1024;
 const TRUNCATION_NOTICE_RESERVE = 256;
+const SUBAGENT_TIMEOUT_SECONDS = 300;
+const TERMINATION_GRACE_MS = 5_000;
 
 function formatTokens(count: number): string {
 	if (count < 1000) return count.toString();
@@ -389,7 +393,7 @@ function resolveAgentModel(agent: AgentConfig): string | undefined {
 }
 
 async function runSingleAgent(
-	pi: Pick<ExtensionAPI, "appendUsage">,
+	pi: Pick<ExtensionAPI, "appendEntry" | "appendUsage">,
 	dispatchDefaults: DispatchDefaults,
 	resolvedAgent: ResolvedAgent,
 	agentName: string,
@@ -425,7 +429,8 @@ async function runSingleAgent(
 		return { ...createUnstartedResult(agentName, task, step, "failed", message), agentSource: agent.source };
 	}
 
-	const args: string[] = ["--mode", "json", "-p", "--no-session"];
+	const generationExtension = fileURLToPath(new URL("./openrouter-generation.ts", import.meta.url));
+	const args: string[] = ["--mode", "json", "-p", "--no-session", "--extension", generationExtension];
 	if (agent.extensions === null || (agent.source === "project" && agent.extensions?.length)) {
 		const message = agent.extensions === null
 			? "extensions must be a YAML list of non-empty strings"
@@ -485,12 +490,11 @@ async function runSingleAgent(
 
 		args.push(`Task: ${task}`);
 		emitUpdate();
-		let wasAborted = false;
+		let terminationReason: "aborted" | "timeout" | undefined;
 		const outcome = await new Promise<ProcessOutcome>((resolve) => {
 			const invocation = getPiInvocation(args);
 			let settled = false;
-			let exited = false;
-			let closed = false;
+			let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
 			let killTimer: ReturnType<typeof setTimeout> | undefined;
 			let buffer = "";
 
@@ -518,6 +522,23 @@ async function runSingleAgent(
 						parallelProgress.activity = "Last event: model output";
 					}
 					// The group heartbeat renders these events without forwarding every model delta.
+				}
+				if (
+					event.type === "entry_appended" &&
+					event.entry.type === "custom" &&
+					event.entry.customType === OPENROUTER_GENERATION_ENTRY
+				) {
+					const data = event.entry.data as { generationId?: unknown; status?: unknown } | undefined;
+					if (typeof data?.generationId === "string" && typeof data.status === "number") {
+						pi.appendEntry(OPENROUTER_GENERATION_ENTRY, {
+							generationId: data.generationId,
+							status: data.status,
+							agent: agentName,
+							model: currentResult.model,
+							pid: proc.pid,
+						});
+					}
+					return;
 				}
 				if (event.type !== "message_end") return;
 				const eventMessage = event.message;
@@ -560,19 +581,24 @@ async function runSingleAgent(
 			const finish = (result: ProcessOutcome) => {
 				if (settled) return;
 				settled = true;
-				closed = true;
-				if (killTimer) clearTimeout(killTimer);
-				if (signal) signal.removeEventListener("abort", abortProcess);
+				clearTimeout(deadlineTimer);
+				clearTimeout(killTimer);
+				signal?.removeEventListener("abort", abortProcess);
 				resolve(result);
 			};
-			const abortProcess = () => {
-				if (closed || exited || proc.exitCode !== null || proc.signalCode !== null) return;
-				if (!proc.kill("SIGTERM")) return;
-				wasAborted = true;
+			const isRunning = () => proc.exitCode === null && proc.signalCode === null;
+			const terminateProcess = (reason: "aborted" | "timeout") => {
+				if (settled || terminationReason) return;
+				terminationReason = reason;
+				if (isRunning()) proc.kill("SIGTERM");
 				killTimer = setTimeout(() => {
-					if (!closed && !exited) proc.kill("SIGKILL");
-				}, 5000);
+					if (isRunning()) proc.kill("SIGKILL");
+					// Descendants can keep the pipes open after the direct child exits.
+					proc.stdout?.destroy();
+					proc.stderr?.destroy();
+				}, TERMINATION_GRACE_MS);
 			};
+			const abortProcess = () => terminateProcess("aborted");
 
 			try {
 				proc = spawn(invocation.command, invocation.args, {
@@ -598,9 +624,6 @@ async function runSingleAgent(
 			proc.stderr?.on("data", (data) => {
 				currentResult.stderr += data.toString();
 			});
-			proc.on("exit", () => {
-				exited = true;
-			});
 			proc.on("close", (code, terminationSignal) => {
 				if (buffer.trim()) processLine(buffer);
 				finish({ code, signal: terminationSignal });
@@ -609,16 +632,19 @@ async function runSingleAgent(
 				finish({ code: null, signal: null, spawnError: error });
 			});
 
-			if (signal) {
-				if (signal.aborted) abortProcess();
-				else signal.addEventListener("abort", abortProcess, { once: true });
-			}
+			deadlineTimer = setTimeout(() => terminateProcess("timeout"), SUBAGENT_TIMEOUT_SECONDS * 1_000);
+			if (signal?.aborted) abortProcess();
+			else signal?.addEventListener("abort", abortProcess, { once: true });
 		});
 
 		currentResult.exitCode = outcome.code;
 		currentResult.terminationSignal = outcome.signal ?? undefined;
 
-		if (wasAborted) {
+		if (terminationReason === "timeout") {
+			currentResult.status = "failed";
+			currentResult.stopReason = "timeout";
+			currentResult.errorMessage = `Subagent timed out after ${SUBAGENT_TIMEOUT_SECONDS} seconds`;
+		} else if (terminationReason === "aborted") {
 			currentResult.status = "aborted";
 			currentResult.errorMessage ||= "Subagent was aborted";
 		} else if (outcome.spawnError) {
