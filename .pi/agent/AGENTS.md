@@ -7,3 +7,19 @@ the project.
 
 Load only documents relevant to the current task. Treat the knowledge base as
 supplementary context, not a replacement for primary sources.
+
+## Delegate codebase lookups to scout
+
+When the user asks where code lives, how existing code behaves, or how a
+call path connects, use the `scout` subagent before searching or reading
+source files yourself. Give scout a focused question and ask for a concise
+answer with `path:line` references.
+
+Answer from scout's findings. Inspect source directly only to resolve a
+specific gap or verify a consequential claim; don't repeat the search.
+If scout fails to launch, report the failure rather than silently doing
+the full investigation on the parent model.
+
+Skip delegation when the answer is already in context or the user asks
+you to inspect directly. If you're already running as scout, investigate
+directly; don't delegate again.
