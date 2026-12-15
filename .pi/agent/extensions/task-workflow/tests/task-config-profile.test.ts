@@ -115,6 +115,79 @@ test("selected profile resolves direct and environment selectors, and merges eve
   });
 });
 
+test("expands whole-value phase model references only in the selected profile", (t) => {
+  const root = withSettings(t, {
+    "task-workflow": {
+      phaseModels: { roadmap: { provider: "base", model: "$PI_PROFILE" } },
+    },
+    profile: "work",
+    profiles: {
+      work: {
+        phaseModels: {
+          research: { provider: "provider", model: "prefix/$PI_PROFILE" },
+          review: {
+            provider: "$PI_PROFILE",
+            model: "$TASK_WORKFLOW_TEST_MODEL",
+            thinkingLevel: "$TASK_WORKFLOW_TEST_THINKING",
+          },
+          prepare: null,
+        },
+        backgroundModels: { help: { model: "$PI_PROFILE" } },
+      },
+      unused: { phaseModels: { implement: { model: "$UNUSED_MODEL" } } },
+    },
+  });
+  process.env.PI_PROFILE = "openrouter";
+  for (const [name, value] of Object.entries({
+    TASK_WORKFLOW_TEST_MODEL: "vendor/review-model",
+    TASK_WORKFLOW_TEST_THINKING: "high",
+  })) {
+    const previous = process.env[name];
+    process.env[name] = value;
+    t.after(() => {
+      if (previous === undefined) delete process.env[name];
+      else process.env[name] = previous;
+    });
+  }
+  const state = task(root);
+  mkdirSync(dirname(taskConfigPath(state)), { recursive: true });
+  writeFileSync(
+    projectConfigPath(root),
+    JSON.stringify({
+      phaseModels: { implement: { provider: "project", model: "$PI_PROFILE" } },
+    }),
+  );
+  const effective = config.effectiveConfig(state);
+  assert.deepEqual(effective.phaseModels, {
+    roadmap: { provider: "base", model: "$PI_PROFILE" },
+    research: { provider: "provider", model: "prefix/$PI_PROFILE" },
+    review: {
+      provider: "openrouter",
+      model: "vendor/review-model",
+      thinkingLevel: "high",
+    },
+    prepare: null,
+    implement: { provider: "project", model: "$PI_PROFILE" },
+  });
+  assert.deepEqual(effective.backgroundModels, {
+    help: { model: "$PI_PROFILE" },
+  });
+
+  process.env.TASK_WORKFLOW_TEST_THINKING = "invalid";
+  assert.throws(
+    () => config.effectiveConfig(state),
+    /Invalid phaseModels\.review\.thinkingLevel/,
+  );
+  for (const value of [undefined, "", "  "]) {
+    if (value === undefined) delete process.env.TASK_WORKFLOW_TEST_THINKING;
+    else process.env.TASK_WORKFLOW_TEST_THINKING = value;
+    assert.throws(
+      () => config.effectiveConfig(state),
+      /phaseModels\.review\.thinkingLevel references unset or blank environment variable TASK_WORKFLOW_TEST_THINKING: .* \(profile work\)/,
+    );
+  }
+});
+
 test("only supported settings contribute to the effective configuration", (t) => {
   const root = withSettings(t, {
     "task-workflow": {

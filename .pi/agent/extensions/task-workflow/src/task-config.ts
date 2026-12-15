@@ -83,6 +83,8 @@ export type Config = {
   >;
 };
 
+const ENV_REFERENCE = /^\$([A-Za-z_][A-Za-z0-9_]*)$/;
+
 const CONFIG_KEYS = {
   mode: true,
   help_language: true,
@@ -456,14 +458,14 @@ export function createTaskConfig<Color>(
     };
   }
 
-  /** Read the selected named profile; only the selector supports $ENV syntax. */
+  /** Read the selected named profile and resolve its phase model references. */
   function readSelectedProfile(): Config {
     const { path, settings } = settingsFile();
     const selector = settings.profile;
     if (selector === undefined || selector === "") return {};
     if (typeof selector !== "string")
       throw new Error(`profile must be a string: ${path}`);
-    const match = /^\$([A-Za-z_][A-Za-z0-9_]*)$/.exec(selector);
+    const match = ENV_REFERENCE.exec(selector);
     const name = match ? (process.env[match[1]] ?? "") : selector;
     if (!name) return {};
     const profiles = settings.profiles;
@@ -472,11 +474,19 @@ export function createTaskConfig<Color>(
     const selected = (profiles as Record<string, unknown>)[name];
     if (selected === undefined)
       throw new Error(`Unknown task-workflow profile ${name}: ${path}`);
-    return validateGlobalConfig(selected, `${path} (profile ${name})`);
+    return validateGlobalConfig(
+      selected,
+      `${path} (profile ${name})`,
+      "profile",
+    );
   }
 
-  /** Validate global-only task-workflow rules for base and profile settings. */
-  function validateGlobalConfig(config: unknown, path: string): Config {
+  /** Validate global settings, resolving phase model references only in selected profiles. */
+  function validateGlobalConfig(
+    config: unknown,
+    path: string,
+    scope: "base" | "profile" = "base",
+  ): Config {
     const validated = validateConfig(config, path);
     const raw = config as Record<string, unknown>;
     if (raw.implementModel !== undefined || raw.reviewModel !== undefined)
@@ -616,6 +626,20 @@ export function createTaskConfig<Color>(
         if (!model || typeof model !== "object" || Array.isArray(model))
           throw new Error(`Invalid phaseModels.${phase}: ${path}`);
         const settings = model as Record<string, unknown>;
+        if (scope === "profile") {
+          for (const field of ["provider", "model", "thinkingLevel"]) {
+            const value = settings[field];
+            if (typeof value !== "string") continue;
+            const match = ENV_REFERENCE.exec(value);
+            if (!match) continue;
+            const resolved = process.env[match[1]];
+            if (!resolved?.trim())
+              throw new Error(
+                `phaseModels.${phase}.${field} references unset or blank environment variable ${match[1]}: ${path}`,
+              );
+            settings[field] = resolved;
+          }
+        }
         if (
           typeof settings.provider !== "string" ||
           !settings.provider.trim() ||

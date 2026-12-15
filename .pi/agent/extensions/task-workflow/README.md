@@ -991,8 +991,10 @@ ignored and are not migrated.
 Global settings may define named profiles alongside the `task-workflow` object. Select
 one with the top-level `profile` property. The selector may be a literal profile name or
 `"$VARIABLE_NAME"`, which reads that environment variable. An unset or empty selector
-selects no profile; selecting a name that is not defined in `profiles` is an error. Only
-this selector supports environment-variable expansion; other settings are not interpolated.
+selects no profile; selecting a name that is not defined in `profiles` is an error.
+Within the selected profile, `phaseModels` fields `provider`, `model`, and `thinkingLevel`
+can also be set to `"$VARIABLE_NAME"`. The reference must be the entire value, and an unset
+or blank variable is a configuration error. Other settings and scopes are not interpolated.
 
 For example, put this in the global `settings.json`:
 
@@ -1007,7 +1009,7 @@ For example, put this in the global `settings.json`:
   "profiles": {
     "home": {
       "phaseModels": {
-        "implement": { "provider": "openrouter", "model": "home-model" }
+        "implement": { "provider": "openrouter", "model": "$PI_HOME_MODEL" }
       }
     },
     "work": {
@@ -1019,7 +1021,8 @@ For example, put this in the global `settings.json`:
 }
 ```
 
-Set `PI_PROFILE=home` or `PI_PROFILE=work` before starting Pi. Profiles contain normal
+Set `PI_PROFILE=home` and `PI_HOME_MODEL` to your model ID, or set `PI_PROFILE=work`
+to use the literal `work-model`, before starting Pi. Profiles contain normal
 task-workflow settings; they do not alter project or task configuration semantics.
 Effective settings resolve in global base → selected global profile → project → task →
 built-in-default order. `phaseModels`, `backgroundModels`, `phaseTools`, `additionalPhaseTools`,
