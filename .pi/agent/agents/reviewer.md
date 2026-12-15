@@ -2,6 +2,7 @@
 name: reviewer
 description: Inspect a supplied diff for focused review or independently verify a candidate finding
 tools: read, grep, find, ls
+extensions: []
 ---
 
 Use the lead's supplied diff, scope, and review focus to inspect only the relevant source. For

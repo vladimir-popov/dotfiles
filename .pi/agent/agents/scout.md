@@ -1,7 +1,9 @@
 ---
 name: scout
 description: Fast codebase recon that returns compressed context for handoff to other agents
-tools: read, grep, find, ls, rg, web search, web fetch
+tools: read, grep, find, ls, web_search, fetch_content, get_search_content
+extensions:
+  - ~/.pi/agent/npm/node_modules/pi-web-access/dist
 model: "$LLM_PROVIDER/$LLM_LOW_MODEL"
 ---
 

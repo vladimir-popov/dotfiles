@@ -8,10 +8,13 @@ import { CONFIG_DIR_NAME, getAgentDir, parseFrontmatter } from "@earendil-works/
 
 export type AgentScope = "user" | "project" | "both";
 
+/** A discovered agent profile and its subprocess configuration. */
 export interface AgentConfig {
 	name: string;
 	description: string;
 	tools?: string[];
+	/** Explicit Pi extension sources; undefined inherits discovery and null marks invalid YAML. */
+	extensions?: string[] | null;
 	model?: string;
 	systemPrompt: string;
 	source: "user" | "project";
@@ -35,6 +38,7 @@ type AgentFrontmatter = {
 	name?: unknown;
 	description?: unknown;
 	tools?: unknown;
+	extensions?: unknown;
 	model?: unknown;
 };
 
@@ -57,6 +61,12 @@ function parseToolList(value: unknown): string[] | undefined {
 		.map((t) => t.trim())
 		.filter(Boolean);
 	return tools.length > 0 ? tools : undefined;
+}
+
+function parseExtensionList(value: unknown): string[] | null | undefined {
+	if (value === undefined) return undefined;
+	if (!Array.isArray(value) || !value.every((entry) => typeof entry === "string" && entry.trim())) return null;
+	return value.map((entry) => entry.trim());
 }
 
 function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig[] {
@@ -95,6 +105,7 @@ function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig
 			name: frontmatter.name,
 			description: frontmatter.description,
 			tools: parseToolList(frontmatter.tools),
+			extensions: parseExtensionList(frontmatter.extensions),
 			model: typeof frontmatter.model === "string" ? frontmatter.model : undefined,
 			systemPrompt: body,
 			source,

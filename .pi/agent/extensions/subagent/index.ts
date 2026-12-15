@@ -426,6 +426,19 @@ async function runSingleAgent(
 	}
 
 	const args: string[] = ["--mode", "json", "-p", "--no-session"];
+	if (agent.extensions === null || (agent.source === "project" && agent.extensions?.length)) {
+		const message = agent.extensions === null
+			? "extensions must be a YAML list of non-empty strings"
+			: "only user agents can explicitly load extensions; project agents can use extensions: []";
+		return {
+			...createUnstartedResult(agentName, task, step, "failed", `Agent "${agentName}": ${message}.`),
+			agentSource: agent.source,
+		};
+	}
+	if (agent.extensions !== undefined) {
+		args.push("--no-extensions");
+		for (const extension of agent.extensions) args.push("--extension", extension);
+	}
 	const inheritsDispatchConfig = !configuredModel;
 	const model = configuredModel ?? dispatchDefaults.model;
 	if (model) args.push("--model", model);
