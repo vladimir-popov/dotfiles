@@ -2,7 +2,7 @@
 
 Task Workflow is a [Pi](https://pi.dev/) extension for coding tasks that need more than a single exchange with an agent. It gives research, planning, implementation, and review their own places to happen, and makes the decisions that connect them visible.
 
-![A small waterfall flowing into a river past stepping stones](assets/task-flow-waterfall.png)
+![A small waterfall flowing into a river past stepping stones](assets/task-workflow-architecture.png)
 
 ## From a conversation to a task
 
