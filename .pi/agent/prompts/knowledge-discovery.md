@@ -1,1 +1,0 @@
-../../../Projects/agent-knowledge/prompts/knowledge-discovery.md
