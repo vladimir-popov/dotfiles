@@ -8,7 +8,7 @@ Give the mechanism before drawing conclusions from it. A small concrete example 
 
 ## Make relationships visible
 
-Look for key ideas that become easier to grasp visually: component relationships, interaction sequences, data flows, lifecycle stages, state transitions, and layered concepts. Consider a diagram when it conveys the relationship more effectively than prose; prefer Mermaid for Markdown unless the project uses another established format. Label nodes and transitions meaningfully, verify the diagram against evidence and rendering, and explain its important implication in adjacent prose. A diagram should reveal structure or change, not decorate the page or repeat every sentence; keep the explanation understandable if it cannot render.
+Actively look for key ideas that become easier to grasp visually: component relationships, interaction sequences, data flows, lifecycle stages, state transitions, and layered concepts. For these, normally include a diagram when the documentation format supports one; prefer Mermaid for Markdown unless the project uses another established format. Label nodes and transitions meaningfully, verify the diagram against evidence and rendering, and explain its important implication in adjacent prose. A diagram should reveal structure or change, not decorate the page or repeat every sentence; keep the explanation understandable if it cannot render.
 
 ## Check the limits of the model
 
