@@ -6,6 +6,8 @@ Task Workflow is a [Pi](https://pi.dev/) extension for coding tasks that need mo
 
 ## From a conversation to a task
 
+An agent works best when its attention stays on the current task. In one long conversation, investigation, planning, implementation, and review keep accumulating in the same context; as it grows, earlier discussion can compete with the current work and make it harder to stay focused. Task Workflow gives each phase its own session and uses artifacts to carry forward what matters—such as agreed requirements, an approved design, or the implementation diff—without bringing the previous phase’s discussion along.
+
 In an ordinary coding-agent session, you can investigate a problem, agree on a design, change the code, and review the result without leaving the conversation. For a small change, that is often enough. A longer task asks more of the transcript: it has to preserve what you agreed to, distinguish that agreement from discarded ideas, and give the reviewer a clear account of what actually changed.
 
 Suppose a project has a CSV export that drops its header when a filter matches no rows. The request sounds small: make empty exports usable. But the investigation might reveal two export paths, and the discussion might settle a condition that wasn't in the original request: keep non-empty exports unchanged. In Task Workflow, the accepted requirement has a place separate from the investigation that uncovered it. The roadmap organizes the work, and the implementation session gets the current scope and access to the relevant artifacts rather than the entire Research conversation.
@@ -30,6 +32,6 @@ The phase indicator shows where you are; `/task status` gives more detail and `/
 
 ## Read further
 
-[Workflow](docs/workflow.md) follows the export task from the first decision through a completed step. [Tasks and artifacts](docs/tasks-and-artifacts.md) follows the knowledge that survives each session switch; [Verification](docs/verification.md) follows the changes from the initial baseline to the point where a step can close.
+[Workflow](docs/workflow.md) follows the export task through each phase. [Phase reference](docs/phase-reference.md) explains what the extension sends to the model, what it asks the model to read, and when it starts a turn. [Tasks and artifacts](docs/tasks-and-artifacts.md) follows the knowledge that survives each session switch; [Verification](docs/verification.md) follows the changes from the initial baseline to the point where a step can close.
 
 For a specific answer, see [Commands](docs/commands.md) or [Configuration](docs/configuration.md). [Architecture](docs/architecture.md) explains how the extension coordinates Pi sessions, state, and tool access. Release history is in the [changelog](CHANGELOG.md).
