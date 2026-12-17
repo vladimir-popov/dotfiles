@@ -21,7 +21,7 @@ const OPERATIONS = new Set<ArtifactOperation>([
   "replace",
 ]);
 const CUSTOM_FILENAME = /^[\p{L}\p{N}][\p{L}\p{N}._-]{0,116}\.md$/iu;
-const STANDARD_FILENAME = new Set(["context.md", "roadmap.md"]);
+const STANDARD_FILENAME = new Set(["context.md", "roadmap.md", "spec.md"]);
 
 /**
  * Validates a custom artifact basename and rejects names owned by the workflow.

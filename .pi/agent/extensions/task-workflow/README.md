@@ -503,8 +503,7 @@ broken index entries can only be removed in the terminal UI.
 ### Phases and artifacts
 
 **Workflow lifecycle.** Tasks move through Research, Roadmap, Step preparation, Implementation,
-Review, optional Manual review, and Commit. Research records agreed context and Roadmap turns it
-into a numbered plan. Step preparation settles the design; Implementation codes it. Review
+Review, optional Manual review, and Commit. Research records normative requirements in `spec.md` and verified knowledge in `context.md`; Roadmap turns the requirements into a numbered plan. Step preparation settles the design; Implementation codes it. Review
 examines the changes before optional Manual review and Commit. The step record and task state
 carry the work into the next step or mark the task complete.
 
@@ -512,7 +511,7 @@ carry the work into the next step or mark the task complete.
 When a new phase session is created, the extension attaches task metadata and a hidden seed with the
 task ID, phase, step, and task-artifact directory. At the start of each model run in the active
 session, the common system section directs the model to the canonical `context.md` from current
-state. The extension also selects allowed tools and adds phase-specific instructions. Kickoffs give
+state and identifies `spec.md` as the normative requirements source. The extension also selects allowed tools and adds phase-specific instructions. Kickoffs give
 the immediate scope and any direct work inputs. Manual review and Commit begin with visible phase
 messages instead of an automatic assistant turn. Step preparation and Implementation have separate
 sessions; each Review round also gets its own session.
@@ -528,11 +527,11 @@ proceeds to Commit.
 
 Research turns an initial request into a clear, evidence-based understanding of the work before
 planning begins. The model discusses the expected outcome and constraints with the user, then
-inspects the project and investigates feasibility using read-only sources. Keep `context.md` as a
-standalone task summary with constraints, accepted decisions, and annotated links to supporting
-notes. Record durable findings in topical Markdown notes as they are discovered, including evidence,
-rationale, and nonblocking uncertainties. Keep the links current so later sessions can find the
-notes without needing the Research transcript.
+inspects the project and investigates feasibility using read-only sources. Keep `context.md` as the general task entry point: record verified contextual knowledge, technical
+decisions, and annotated links to supporting notes there. Record agreed requirements in `spec.md`,
+the normative requirements source for every phase. Record durable supporting findings in topical
+Markdown notes, including evidence, rationale, and nonblocking uncertainties, and keep links current
+so later sessions can find them without the Research transcript.
 
 **Phase instructions.** Research starts with the shared context entry point and records durable
 findings in supporting notes. A fresh Research session waits for the user to describe the task;
@@ -547,10 +546,12 @@ while `additionalPhaseTools` can extend it; see [Configuration](#-configuration)
 
 **Transition.** Material questions block both `/task next` and `/task accept`. Use `/task accept`
 to approve a pending proposal; an optional note clarifies the decision, even if no proposal is
-pending. Before switching to a fresh Roadmap session, the extension appends newly accepted decisions
-and explicit clarifications to `context.md`. It preserves existing text and links, never edits
-supporting notes, and skips the write when nothing is missing. If the update cannot be validated or
-saved, the task stays in Research.
+pending. Before switching to a fresh Roadmap session, the extension assesses requirements and contextual
+knowledge across `spec.md` and `context.md`, verifies accepted requirements and technical decisions
+against the Research discussion, and avoids duplicating statements already recorded. It preserves
+existing text and links, never edits supporting notes, and skips writes when nothing is missing. If
+either artifact cannot be validated or saved, the task stays in Research. On retry, both artifacts are
+reassessed; successful partial writes remain in place for that assessment.
 
 If `/task accept` cannot identify what you are agreeing to, it asks a specific question and
 keeps the phase unchanged. Answer in the discussion and use `/task next`, or specify the choice

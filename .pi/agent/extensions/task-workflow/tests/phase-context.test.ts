@@ -628,6 +628,7 @@ function fixture(
       "context.md",
       `# ${contextMarker}\n\n[Supporting note](note.md)\n`,
     );
+    writeArtifact("spec.md", "# Specification\n\nTask requirements.\n");
     writeArtifact("note.md", noteMarker);
     writeArtifact("roadmap.md", roadmap);
     writeArtifact("step-1.md", "# Preparation draft\n");

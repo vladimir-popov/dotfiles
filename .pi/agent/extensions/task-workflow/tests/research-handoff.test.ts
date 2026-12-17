@@ -49,6 +49,9 @@ function fixture(
   const dir = mkdtempSync(join(tmpdir(), "research-handoff-test-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, "context.md");
+  const specificationPath = join(dir, "spec.md");
+  const initialSpecification = "# Requirements\n\nExport data.\n";
+  writeFileSync(specificationPath, initialSpecification);
   const notePath = join(dir, "research.md");
   writeFileSync(path, initialContext);
   writeFileSync(notePath, note);
@@ -58,8 +61,10 @@ function fixture(
     handoff,
     command: acceptedProposal || clarificationNote ? "accept" : "next",
     context: initialContext,
+    specification: initialSpecification,
     required: { acceptedProposal, clarificationNote },
     readContext,
+    readSpecification: () => readFileSync(specificationPath, "utf8"),
     async verifyAcceptance(note, candidate, proposal) {
       if (!note && !proposal) return true;
       return (
@@ -78,11 +83,20 @@ function fixture(
         content,
       });
     },
+    appendSpecification(content) {
+      calls.push("append-spec");
+      writeArtifactOperation({
+        path: specificationPath,
+        temporaryDirectory: dir,
+        operation: "append",
+        content,
+      });
+    },
     async openRoadmap() {
       calls.push("roadmap");
     },
   };
-  return { path, notePath, readContext, options, calls };
+  return { path, notePath, specificationPath, readContext, options, calls };
 }
 
 for (const [name, config, expected] of [
@@ -285,6 +299,111 @@ it("does not switch when writing fails", async (t) => {
   );
   assert.deepEqual(calls, ["append"]);
   assert.equal(readContext(), context);
+});
+
+it("routes accepted requirements to spec.md and technical decisions to context.md", async (t) => {
+  const { options, path, calls, specificationPath } = fixture(t, {
+    handoff: {
+      ...empty,
+      requirements: [{ append: "Exported files must include a timestamp." }],
+      decisions: [{ append: "Use the existing serializer." }],
+    },
+  });
+  await completeResearchHandoff(options);
+  assert.deepEqual(calls, ["append", "append-spec", "roadmap"]);
+  assert.match(readFileSync(path, "utf8"), /Use the existing serializer/);
+  assert.doesNotMatch(readFileSync(path, "utf8"), /include a timestamp/);
+  assert.match(readFileSync(specificationPath, "utf8"), /include a timestamp/);
+  assert.doesNotMatch(
+    readFileSync(specificationPath, "utf8"),
+    /existing serializer/,
+  );
+});
+
+it("does not open Roadmap when the specification write fails after a context write", async (t) => {
+  const { options, path, calls, specificationPath } = fixture(t, {
+    handoff: {
+      ...empty,
+      requirements: [{ append: "Exported files must include a timestamp." }],
+      decisions: [{ append: "Use the existing serializer." }],
+    },
+  });
+  options.appendSpecification = () => {
+    calls.push("append-spec");
+    throw new Error("simulated specification write failure");
+  };
+  await assert.rejects(
+    completeResearchHandoff(options),
+    /simulated specification write failure/,
+  );
+  assert.deepEqual(calls, ["append", "append-spec"]);
+  assert.match(readFileSync(path, "utf8"), /Use the existing serializer/);
+  assert.doesNotMatch(
+    readFileSync(specificationPath, "utf8"),
+    /include a timestamp/,
+  );
+});
+
+it("rejects a specification snapshot changed during asynchronous verification", async (t) => {
+  const { options, specificationPath, calls } = fixture(t, {
+    handoff: {
+      ...empty,
+      requirements: [{ append: "Exported files must include a timestamp." }],
+    },
+  });
+  options.verifyAcceptance = async () => {
+    writeFileSync(
+      specificationPath,
+      "# Requirements\n\nChanged while verifying.\n",
+    );
+    return true;
+  };
+  await assert.rejects(
+    completeResearchHandoff(options),
+    /context\.md or spec\.md changed during the Research assessment/,
+  );
+  assert.deepEqual(calls, []);
+});
+
+it("reassesses both current artifacts on retry after a partial write", async (t) => {
+  const { options, path, specificationPath, calls, readContext } = fixture(t, {
+    handoff: {
+      ...empty,
+      requirements: [{ append: "Exported files must include a timestamp." }],
+      decisions: [{ append: "Use the existing serializer." }],
+    },
+  });
+  const appendSpecification = options.appendSpecification;
+  options.appendSpecification = () => {
+    calls.push("append-spec");
+    throw new Error("simulated specification write failure");
+  };
+  await assert.rejects(
+    completeResearchHandoff(options),
+    /simulated specification write failure/,
+  );
+  const currentContext = readContext();
+  const currentSpecification = readFileSync(specificationPath, "utf8");
+  assert.match(currentContext, /Use the existing serializer/);
+  assert.doesNotMatch(currentSpecification, /include a timestamp/);
+
+  options.context = currentContext;
+  options.specification = currentSpecification;
+  options.handoff = {
+    ...empty,
+    requirements: [{ append: "Exported files must include a timestamp." }],
+    decisions: [{ existing: "- Use the existing serializer." }],
+  };
+  options.appendSpecification = appendSpecification;
+  await completeResearchHandoff(options);
+
+  assert.deepEqual(calls, ["append", "append-spec", "append-spec", "roadmap"]);
+  assert.match(readFileSync(path, "utf8"), /Use the existing serializer/);
+  assert.equal(
+    readFileSync(path, "utf8").match(/existing serializer/g)?.length,
+    1,
+  );
+  assert.match(readFileSync(specificationPath, "utf8"), /include a timestamp/);
 });
 
 it("does not apply an assessment to context modified while it was running", async (t) => {

@@ -158,6 +158,7 @@ describe("custom artifact confinement", () => {
       "step-result-1.md",
       "review-1-round-0.md",
       "roadmap.md",
+      "spec.md",
     ])
       assert.throws(() => customArtifactPath(context, filename));
   });

@@ -7,7 +7,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   customArtifactPath as resolveCustomArtifactPath,
   validateTaskContextDirectory,
@@ -30,6 +30,11 @@ export function markdownArtifacts(state: TaskState): string[] {
 /** Return the canonical roadmap artifact path. */
 export function roadmapPath(state: TaskState): string {
   return join(taskDir(state), "roadmap.md");
+}
+
+/** Return the canonical specification artifact path. */
+export function specPath(state: TaskState): string {
+  return join(dirname(state.contextPath), "spec.md");
 }
 
 /** Return the design artifact path for a numbered step. */
@@ -63,7 +68,7 @@ export function reviewPath(
 
 /** Standard task artifact categories; custom artifacts are selected separately. */
 export type ArtifactKind =
-  "context" | "roadmap" | "step" | "step-result" | "review";
+  "context" | "spec" | "roadmap" | "step" | "step-result" | "review";
 
 /** Resolve a standard artifact path; selecting it does not authorize access. */
 export function artifactPath(
@@ -72,6 +77,7 @@ export function artifactPath(
   step?: number,
 ): string {
   if (kind === "context") return state.contextPath;
+  if (kind === "spec") return specPath(state);
   if (kind === "roadmap") return roadmapPath(state);
   if (kind === "review")
     return reviewPath(state, step || state.awaitingReview || state.currentStep);
@@ -80,19 +86,46 @@ export function artifactPath(
   return stepPath(state, step || state.currentStep);
 }
 
+function validateSavedContextDirectory(state: TaskState): string {
+  const root = resolve(state.projectRoot);
+  const directory = resolve(dirname(state.contextPath));
+  const relativePath = relative(root, directory);
+  if (
+    !isAbsolute(state.projectRoot) ||
+    !relativePath ||
+    relativePath === ".." ||
+    relativePath.startsWith(`..${sep}`) ||
+    isAbsolute(relativePath)
+  )
+    throw new Error("Task context must remain inside the project directory.");
+
+  let current = root;
+  for (const part of relativePath.split(sep)) {
+    current = join(current, part);
+    const info = lstatSync(current);
+    if (info.isSymbolicLink() || !info.isDirectory())
+      throw new Error(`Refusing an unsafe task context directory: ${current}`);
+  }
+  return directory;
+}
+
 function writeArtifactFile(
   state: TaskState,
   path: string,
   content: string,
 ): string {
   validateTaskContextDirectory(state.projectRoot, state.id, taskDir(state));
+  const temporaryDirectory =
+    resolve(path) === resolve(specPath(state))
+      ? validateSavedContextDirectory(state)
+      : taskDir(state);
   try {
     if (lstatSync(path).isSymbolicLink())
       throw new Error(`Refusing to replace a symbolic link: ${path}`);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
-  const temporary = join(taskDir(state), `.task-write-${randomUUID()}.tmp`);
+  const temporary = join(temporaryDirectory, `.task-write-${randomUUID()}.tmp`);
   try {
     writeFileSync(
       temporary,
@@ -144,9 +177,11 @@ export function applyTaskArtifact(
       "Task context must be stored inside the fixed task context directory.",
     );
   validateTaskContextDirectory(state.projectRoot, state.id, taskDir(state));
+  const artifactDirectory =
+    kind === "spec" ? validateSavedContextDirectory(state) : taskDir(state);
   applyArtifactOperation({
     path,
-    temporaryDirectory: taskDir(state),
+    temporaryDirectory: artifactDirectory,
     operation,
     content,
     oldText,

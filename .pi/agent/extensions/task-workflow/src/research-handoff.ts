@@ -11,18 +11,22 @@ type HandoffOptions = {
   handoff: unknown;
   command: "next" | "accept";
   context: string;
+  specification: string;
   required: { acceptedProposal: string; clarificationNote: string };
   readContext: () => string;
+  readSpecification: () => string;
   verifyAcceptance: (
     note: string,
     candidate: HandoffCandidate,
     proposal: string | undefined,
     staged: readonly string[],
     settled: boolean,
+    artifact: "context" | "spec",
   ) => Promise<
     boolean | { existing: string } | { staged: string[] } | { rejected: string }
   >;
   appendContext: (content: string) => void;
+  appendSpecification: (content: string) => void;
   openRoadmap: () => Promise<unknown>;
 };
 
@@ -279,27 +283,39 @@ function renderAddition(append: string | CodeAddition): string {
 }
 
 /**
- * Completes a ready Research handoff. Validate additions and exact references against the
- * assessed snapshot, verify decisions and skip entries covered by context or a staged addition.
- * Persist the batch only after all checks pass and before opening Roadmap. A stale snapshot or
- * failed check prevents the switch. A verification rejection reports a short entry preview,
- * the available reason, and how to retry. An append requires a top-level heading; a no-op never writes.
+ * Completes a ready Research handoff. Verify requirements against the spec snapshot and technical
+ * decisions against the context snapshot, skipping entries covered by the appropriate artifact or
+ * staged addition. Recheck both snapshots before writing. Persist additions to their respective
+ * artifacts before opening Roadmap; a stale snapshot or failed write prevents the switch. Writes
+ * are best-effort rather than transactional, so successful earlier writes remain after a later
+ * failure. A verification rejection reports a short entry preview, the available reason, and how to
+ * retry. An append requires a top-level heading; a no-op never writes.
  */
 export async function completeResearchHandoff({
   handoff,
   command,
   context,
+  specification,
   required,
   readContext,
+  readSpecification,
   verifyAcceptance,
   appendContext,
+  appendSpecification,
   openRoadmap,
 }: HandoffOptions): Promise<void> {
-  if (!isRecord(handoff) || !Array.isArray(handoff.decisions))
-    invalidHandoff("expected a list of accepted decisions");
+  if (
+    !isRecord(handoff) ||
+    !Array.isArray(handoff.decisions) ||
+    (handoff.requirements !== undefined && !Array.isArray(handoff.requirements))
+  )
+    invalidHandoff("expected lists of accepted requirements and decisions");
 
   const settled = handoff.decisions.map((entry: unknown) =>
     parseEntry(entry, context, "decision"),
+  );
+  const requirements = (handoff.requirements ?? []).map((entry: unknown) =>
+    parseEntry(entry, specification, "requirement"),
   );
   const requiredEntry = (
     field: "proposal" | "clarification",
@@ -321,9 +337,11 @@ export async function completeResearchHandoff({
     "explicit /task accept clarification",
   );
   const additions = new Set<string>();
+  const specificationAdditions = new Set<string>();
   const verify = async (
     entry: HandoffCandidate,
     label: string,
+    artifact: "context" | "spec",
     {
       proposal,
       settled = false,
@@ -333,18 +351,24 @@ export async function completeResearchHandoff({
       required.clarificationNote,
       entry,
       proposal,
-      [...additions],
+      [...(artifact === "context" ? additions : specificationAdditions)],
       settled,
+      artifact,
     );
     if (verdict === true) {
-      if ("append" in entry) additions.add(renderAddition(entry.append));
+      if ("append" in entry)
+        (artifact === "context" ? additions : specificationAdditions).add(
+          renderAddition(entry.append),
+        );
       return;
     }
     if ("append" in entry && verdict) {
       if (
         "existing" in verdict &&
         verdict.existing.trim() &&
-        context.includes(verdict.existing)
+        (artifact === "context" ? context : specification).includes(
+          verdict.existing,
+        )
       )
         return;
       if (
@@ -353,7 +377,9 @@ export async function completeResearchHandoff({
         verdict.staged.every(
           (passage) =>
             passage.trim() &&
-            [...additions].some((item) => item.includes(passage)),
+            [
+              ...(artifact === "context" ? additions : specificationAdditions),
+            ].some((item) => item.includes(passage)),
         )
       )
         return;
@@ -379,7 +405,7 @@ export async function completeResearchHandoff({
       [
         `Invalid Research handoff: the proposed text does not verify the ${label}. The phase is unchanged.`,
         `${"existing" in entry ? "Referenced passage" : "Proposed addition"}: ${preview}${"append" in entry && typeof entry.append !== "string" ? " (code not shown)" : ""}`,
-        `No handoff entries were written to context.md. ${reason}`,
+        `No handoff entries were written to ${artifact === "context" ? "context.md" : "spec.md"}. ${reason}`,
         "",
         command === "accept"
           ? "/task accept — retry approval with your original note, if any"
@@ -390,17 +416,23 @@ export async function completeResearchHandoff({
     );
   };
   for (const entry of settled)
-    await verify(entry, "accepted decision", { settled: true });
+    await verify(entry, "accepted decision", "context", { settled: true });
+  for (const entry of requirements)
+    await verify(entry, "accepted requirement", "spec", { settled: true });
   if (proposal)
-    await verify(proposal, "accepted proposal", {
+    await verify(proposal, "accepted proposal", "context", {
       proposal: required.acceptedProposal,
     });
   if (clarification)
-    await verify(clarification, "explicit /task accept clarification");
+    await verify(
+      clarification,
+      "explicit /task accept clarification",
+      "context",
+    );
 
-  if (readContext() !== context)
+  if (readContext() !== context || readSpecification() !== specification)
     throw new Error(
-      "context.md changed during the Research assessment. The phase is unchanged; retry the transition.",
+      "context.md or spec.md changed during the Research assessment. The phase is unchanged; retry the transition.",
     );
   if (additions.size) {
     const append = `\n## Research handoff decisions\n\n${[...additions].join("\n")}\n`;
@@ -421,6 +453,27 @@ export async function completeResearchHandoff({
         "The Research handoff heading would not be top-level. Close the fenced code block at the end of context.md or fix the surrounding Markdown before retrying. The phase is unchanged.",
       );
     appendContext(append);
+  }
+  if (specificationAdditions.size) {
+    const append = `\n## Research handoff requirements\n\n${[...specificationAdditions].join("\n")}\n`;
+    const separator =
+      specification && !specification.endsWith("\n") ? "\n" : "";
+    const bomWidth = specification.startsWith("\uFEFF") ? 1 : 0;
+    const headingOffset =
+      specification.length + separator.length + 1 - bomWidth;
+    const document = fromMarkdown(`${specification}${separator}${append}`);
+    if (
+      !document.children.some(
+        (node) =>
+          node.type === "heading" &&
+          node.depth === 2 &&
+          node.position?.start.offset === headingOffset,
+      )
+    )
+      throw new Error(
+        "The Research handoff heading would not be top-level in spec.md. Close the fenced code block at the end of spec.md or fix the surrounding Markdown before retrying. The phase is unchanged.",
+      );
+    appendSpecification(append);
   }
   await openRoadmap();
 }

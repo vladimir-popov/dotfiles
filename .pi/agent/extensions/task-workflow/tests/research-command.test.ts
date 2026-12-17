@@ -93,6 +93,10 @@ function fixture(
   );
   writeFileSync(contextPath, context);
   writeFileSync(
+    join(task, "context", "spec.md"),
+    "# Requirements\n\nExports data.\n",
+  );
+  writeFileSync(
     statePath,
     JSON.stringify({
       id,
