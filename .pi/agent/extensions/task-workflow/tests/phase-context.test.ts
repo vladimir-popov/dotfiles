@@ -1175,7 +1175,6 @@ it("shows status and Markdown by command while busy without repairing task state
       "",
       "Open Pi session:",
       `  ${file}`,
-      "Available tools: read",
       "Task session:",
       "  none",
       "Task state:",
@@ -1191,7 +1190,7 @@ it("shows status and Markdown by command while busy without repairing task state
   assert.deepEqual(f.modelCalls, []);
 });
 
-it("lists available Pi tools separately from phase tools before the task session", async (t) => {
+it("shows phase tools without the tool registry in plain and terminal status", async (t) => {
   const f = fixture(t);
   await f.open(f.savedPhase("roadmap"));
   f.setRegisteredTools([
@@ -1207,18 +1206,16 @@ it("lists available Pi tools separately from phase tools before the task session
     plain,
     /Phase tools: read, grep, find, ls, task_write_artifact\n/,
   );
-  const inventory =
-    /Available tools: mcp__example__lookup, read, write\nTask session:/;
-  assert.match(plain, inventory);
+  const inventory = /Available tools:|mcp__example__lookup|retired_tool/;
+  assert.doesNotMatch(plain, inventory);
 
   f.renderStatusOverlays({ scroll: true });
   await f.run("status");
   const screen = f.statusScreens.at(-1);
   assert.ok(screen);
-  assert.match(
-    screen.map((row) => row.slice(2, -2).trimEnd()).join("\n"),
-    inventory,
-  );
+  const text = screen.map((row) => row.slice(2, -2).trimEnd()).join("\n");
+  assert.match(text, /Phase tools: read, grep, find, ls, task_write_artifact/);
+  assert.doesNotMatch(text, inventory);
 });
 
 it("renders the grouped and colored status for preparation", async (t) => {

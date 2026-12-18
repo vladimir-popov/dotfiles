@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.18.1
+
+- Show phase tools in `/task status` without listing every registered Pi tool.
+  Tool access is unchanged.
+
 ## 2.18.0
 
 - Require a Git working tree for new tasks. In the terminal UI, Research creation can initialize Git with consent or create a branch named after the task. Use `/task new` without an ID to start from the current branch name.

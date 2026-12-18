@@ -146,7 +146,6 @@ reference.
 `/task status` shows up to three lines of the task description, tools for the current phase,
 and workflow settings, starting with Git information. The roadmap checklist appears from step
 preparation through commit, marking completed steps and highlighting the current step.
-`Available tools` lists the tools registered in Pi, excluding hidden tools, regardless of phase.
 `Task session` is where the workflow resumes; `Open Pi session` is shown only when it differs.
 
 `Total Usage` covers saved task sessions, for example `~ 1.2M tokens · $3.427`. It includes

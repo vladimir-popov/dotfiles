@@ -1558,15 +1558,6 @@ async function taskStatus(
     if (currentSession || taskSession)
       pathLine("Open Pi session", currentSession || "ephemeral");
   }
-  const availableTools = pi
-    .getAllTools()
-    .filter(({ exposure }) => exposure !== "hidden")
-    .map(({ name }) => name)
-    .sort();
-  line(
-    part("Available tools:", section),
-    part(` ${availableTools.join(", ") || "none"}`, muted),
-  );
   pathLine("Task session", taskSession || "none");
   pathLine("Task state", stateFile);
   line();
@@ -7790,7 +7781,7 @@ export default function taskExtension(
               if (row.kind === "index") {
                 await deleteBrokenIndexEntry(ctx, row.issue, dialogs);
               } else if (row.kind === "task") {
-                // The Pi API is stale after detachment; snapshot the tool inventory for status.
+                // Capture the tool registry before detaching so status can resolve phase tools.
                 const registeredTools = tools.getAllTools();
                 return deleteDiscoveredTask(
                   ctx,
