@@ -54,7 +54,7 @@
     ]
   },
   "learn-english": {
-    "chance": 0.7,
+    "chance": 0.0,
     "model": "$LLM_LOW_MODEL",
     "provider": "$LLM_PROVIDER",
     "thinkingLevel": "off",
@@ -81,6 +81,11 @@
       "roadmap": [
         "list_buffers",
         "open_file"
+      ],
+      "prepare": [
+        "list_buffers",
+        "open_file",
+        "subagent"
       ],
       "implement": [
         "list_buffers",
