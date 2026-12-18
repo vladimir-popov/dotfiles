@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.18.0
 
 - Require a Git working tree for new tasks. In the terminal UI, Research creation can initialize Git with consent or create a branch named after the task. Use `/task new` without an ID to start from the current branch name.
 - Start Review Intake on the current branch without changing Git branches. Current-file review remains available, including before the first commit.
