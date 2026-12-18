@@ -18,6 +18,8 @@ A **planned** step starts in Preparation. Settle the design and acceptance check
 
 In **guided** mode, the approved roadmap item is the scope. The extension captures the baseline and opens Implementation without a model turn; you send one request at a time, and Pi waits again after each response. Between those turns the workflow doesn't prompt for automatic advancement. Use `/task next` when the whole step is ready for Review. If there is a saved design from an earlier Preparation session, it is supplementary, not approved by switching modes.
 
+![Planned and Guided strategies: shared entry phases, separate review paths, and mode switching](../assets/task-workflow-modes.png)
+
 ```mermaid
 flowchart TD
     R[Research] -->|Agreed requirements and context| P[Roadmap]
