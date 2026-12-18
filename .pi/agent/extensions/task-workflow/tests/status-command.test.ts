@@ -12,6 +12,12 @@ type CommandContext = Parameters<Command["handler"]>[1];
 test("/task status opens on Status and Tab switches views in the same overlay", async (t) => {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), "task-status-")));
   t.after(() => rm(cwd, { recursive: true, force: true }));
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = cwd;
+  t.after(() => {
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+  });
   const id = "test-task";
   const task = join(cwd, ".agents", "task-workflow", id);
   const statePath = join(task, "state.json");

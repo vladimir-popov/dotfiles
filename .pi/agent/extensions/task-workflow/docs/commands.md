@@ -14,7 +14,8 @@ Use this reference to look up commands and terminal controls. For the first task
 | `/task delete --global [ID]` | [Delete across indexed projects](#deletion-and-index-recovery) after confirmation. An ID is required outside the terminal UI. |
 | `/task status` | Show task status and context statistics without adding text to the conversation. Press **Tab** to switch views in the terminal UI. |
 | `/task config` | Show the full effective configuration for the active task without changing it. |
-| `/task config change` | Edit mode, deletion mode, manual review, and auto-commit in the terminal UI and save them in the active task's `config.json`. |
+| `/task config change` | Set the default mode for unstarted steps, deletion mode, or auto-commit in the terminal UI. |
+| `/task mode planned\|guided [STEP]` | Switch the active step or set the mode of an unstarted roadmap step by number. Requires idle Pi. See [switching strategies](workflow.md#switch-the-strategy-without-restarting-the-step). |
 | `/task config init project` | Create `.agents/task-workflow/config.json` with inherited settings; refuses to overwrite an existing file. |
 | `/task config init task` | Create `.agents/task-workflow/<task-id>/config.json` with inherited settings; refuses to overwrite an existing file. |
 | `/task resume` | Return to the active task in this project. If multiple tasks are available, choose one in the terminal UI; outside it, use `/task TASK-ID` to select. Explicitly resume paused work or a pending review; otherwise open the saved session without starting a turn. |
@@ -188,7 +189,7 @@ single-scope tasks created with `/task review`.
 ## Start from code review
 
 Use `/task review TASK-ID` to create a one-step task in **Review Intake**, without Research,
-Roadmap, or Step preparation. The new task starts in planned mode with Manual review enabled and
+Roadmap, or Step preparation. The new task starts in planned mode with required Manual Review and
 auto-commit disabled. These are task settings; the normal Commit phase still applies.
 
 Choose the source in the Intake conversation, for example:

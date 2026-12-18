@@ -21,11 +21,17 @@ import {
 /** Per-task archive directory name, excluded from implementation evidence. */
 export const MANUAL_REVIEW_HISTORY_DIR = "manual-review-history";
 
-/** Capture the reviewed diff, its recorded provenance, and the phase transition metadata. */
+/** Capture the reviewed diff and transition metadata, including a mode switch that returns to Implementation.
+ * @param state Task state at Manual Review exit.
+ * @param session The saved Manual Review session.
+ * @param command The user action that exits Manual Review.
+ * @param destination The next phase.
+ * @returns The history record to publish after the session switch.
+ */
 export function captureManualReviewHistory(
   state: TaskState,
   session: string,
-  command: "next" | "accept",
+  command: "next" | "accept" | "mode",
   destination: "implement" | "commit",
 ) {
   const step = state.currentStep;

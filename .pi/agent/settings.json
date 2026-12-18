@@ -65,7 +65,7 @@
     ]
   },
   "task-workflow": {
-    "mode": "semi-auto",
+    "mode": "planned",
     "help_language": "ru",
     "skills": {
       "implement": "public-api-docs",

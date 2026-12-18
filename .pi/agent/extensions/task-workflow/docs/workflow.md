@@ -12,7 +12,9 @@ Research ends when the discussion is ready to carry forward, not merely when the
 
 Roadmap turns the accepted result into numbered work. A step might cover the empty-result behavior across both export paths; a later step might cover a separately agreed improvement to export diagnostics. The useful boundary is a change that can be understood and checked on its own. Each step has its own scope, review loop, and closeout, so a repair in the first step need not reopen the whole plan.
 
-In **planned** mode, the default, the roadmap item begins a separate Step Preparation session. The user and agent settle the design and acceptance checks there, without editing project code. With the design settled, the extension saves it and captures an implementation baseline before opening the writable Implementation session. A failed baseline capture or cancelled switch leaves Preparation active instead of starting to code. Pi implements the approved design and can proceed to Review without another user command. In both modes, Implementation is instructed to stay within scope, run focused checks, document new or changed public APIs according to the project conventions, and leave committing to the Commit phase.
+Tag a step immediately after its number, for example `2. [guided] **Domain model** — Implement the agreed model.` Untagged steps inherit the task default when they start. Use `/task status` to see the default and step modes. Give planned steps a bounded scope suitable for delegation after design approval. Guided steps can be larger and broken down in conversation, but both modes must satisfy the same `spec.md` and agreed scope.
+
+A **planned** step starts in Preparation. Settle the design and acceptance checks without editing project code. Use `/task next` to approve the settled design or `/task accept` to approve a proposed design. The extension saves the design, captures the baseline if needed, and opens Implementation. A failed baseline capture or cancelled switch leaves Preparation active instead of starting to code. Pi implements the approved design and can proceed to Review without another user command. In both modes, Implementation is instructed to stay within scope, run focused checks, document new or changed public APIs according to the project conventions, and leave committing to the Commit phase.
 
 In **guided** mode, the approved roadmap item is the scope. The extension captures the baseline and opens Implementation without a model turn; you send one request at a time, and Pi waits again after each response. Between those turns the workflow doesn't prompt for automatic advancement. Use `/task next` when the whole step is ready for Review. If there is a saved design from an earlier Preparation session, it is supplementary, not approved by switching modes.
 
@@ -23,17 +25,39 @@ flowchart TD
     P -->|Guided: capture baseline| I[Implementation]
     D -->|Approved design and baseline| I
     I -->|Step diff| V[Automated Review]
-    V -->|Repairs needed, subject to checkpoint| I
-    V -->|Clear, planned with Manual Review enabled| M[Manual Review]
-    V -->|Clear, otherwise| C[Commit]
+    V -->|Planned repairs, subject to checkpoint| I
+    V -->|Guided findings: wait for user| I
+    V -->|Clear, planned| M[Manual Review]
+    V -->|Clear, guided| C[Commit]
     M -->|User findings| I
-    M -->|Discussion settled, no findings| C
+    M -->|User explicitly accepts settled result| C
     C -->|Next planned step| D
     C -->|Next guided step with new baseline| I
     C -->|Final step closed| T[Task complete]
 ```
 
-The diagram shows the usual paths, not every approval or retry. For the instructions, artifact inputs, and requests that start model turns along these paths, see [Phase reference](phase-reference.md). Planned and guided share a baseline and independent review, but guided returns findings to the saved Implementation session as context for the next request, rather than starting a repair turn. A clear guided review goes directly to Commit. Guided implementation treats earlier requests and review findings as context rather than permission to act on them. Existing `semi-auto` settings resolve to `planned`; explicit legacy `manual` settings still use manual transitions and skip Manual Review. Reading an existing task does not rewrite its settings. To leave an active Preparation session for guided work, select `guided` with `/task config change`, then run `/task next`. The saved Preparation session and draft remain.
+The diagram shows the usual paths, not every retry. See [Phase reference](phase-reference.md) for the context and kickoffs used at each transition.
+
+## Switch the strategy without restarting the step
+
+Use `/task mode guided` or `/task mode planned` while Pi is idle. To set an unstarted step without opening it, pass its number, for example `/task mode guided 3`, from Roadmap, Preparation, Implementation, or Manual Review. During Roadmap, the number defaults to the first step. The mode command does not approve changes to scope or requirements.
+
+```mermaid
+flowchart LR
+    P[Planned Preparation] -->|mode guided| G[Guided Implementation: wait]
+    I[Planned Implementation] -->|Escape if active, then mode guided| G
+    G -->|mode planned| P
+    P -->|Explicit design approval| I
+    M[Planned Manual Review] -->|mode guided: prior Review no longer clears step| G
+    G -->|User starts fresh Review| V[Independent Review]
+```
+
+- From Preparation, switching to guided keeps the draft and session, but does not approve the design. The first Implementation entry captures the baseline.
+- From Implementation, switching to guided keeps the same conversation. Earlier permissions no longer apply. Send a new explicit instruction to edit.
+- To delegate a partially implemented step, switch to planned. In Preparation, review what is already done and agree on the remaining design and acceptance checks. Approval starts planned Implementation with that design and the original baseline.
+- From Manual Review, switching to guided returns to Implementation with the discussion available as context. It does not accept the result. Make the guided changes and run another independent Review of the full step before Commit. An unchanged result must still be accepted in planned Manual Review.
+
+You cannot switch the active strategy in Research, Review, Commit, or Complete. During an autonomous run, press **Escape**, wait for the interruption to settle, then switch modes or run `/task resume` to keep working in the current mode. An interrupted Review must be finished with `/task resume` before its result can advance. No source edits, artifacts, or baseline are rolled back when you stop a run.
 
 ## Change sessions without losing the thread
 

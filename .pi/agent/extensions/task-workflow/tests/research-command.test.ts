@@ -128,6 +128,7 @@ function fixture(
     },
   } as Host);
   const ctx = {
+    isIdle: () => true,
     cwd,
     model,
     ui: {

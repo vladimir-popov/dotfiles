@@ -61,6 +61,7 @@ type State = {
   commitReady?: boolean;
   interruptedSession?: string;
   completedSteps?: readonly number[];
+  stepModes?: Record<string, "planned" | "guided">;
   pendingBaselineDir?: string;
   pendingFiles?: string[];
   pendingHashes?: Record<string, string | null>;
@@ -190,6 +191,7 @@ function fixture(
   }
   let onStatus: (key: string, value?: string) => void = () => {};
   let onMessage: (message: Delivered) => void | Promise<void> = () => {};
+  let beforeAutomaticCommand: () => void | Promise<void> = () => {};
   let intakeChanges: string[] = [];
   let manualReviewFindings: string[] = [];
   let transitionQuestions: string[] = [];
@@ -281,9 +283,10 @@ function fixture(
       options: { expandPromptTemplates?: boolean },
     ) {
       assert.equal(options.expandPromptTemplates, true);
-      assert.equal(command, "/task next");
-      dispatchedCommands.push(command);
-      await run("next");
+      assert.match(command, /^\/task next(?: --automatic=[\w-]+)?$/);
+      dispatchedCommands.push("/task next");
+      await beforeAutomaticCommand();
+      await run(command.slice("/task ".length));
     },
   } as unknown as Host);
   const ctx = {
@@ -317,7 +320,10 @@ function fixture(
           const answer = checkpointAnswers.shift();
           return typeof answer === "function" ? answer(options) : answer;
         }
-        if (title === "Workflow mode:" || title.startsWith("Task settings (")) {
+        if (
+          title === "Default mode for unstarted steps:" ||
+          title.startsWith("Task settings (")
+        ) {
           settingsChoices.push(options);
           const answer = settingsAnswers.shift();
           assert.ok(
@@ -676,6 +682,7 @@ function fixture(
       sections: {} as Record<string, string>,
       selectedTools: ["read", "write"],
     };
+    if (!message) fire("input", { source: "interactive", text: "Continue" });
     const result = fire("before_agent_start", {
       ...(message
         ? { messageType: "custom", message }
@@ -791,6 +798,12 @@ function fixture(
       idle = false;
       uiMode = mode;
       editorText = "Unsent draft";
+    },
+    setIdle: () => {
+      idle = true;
+    },
+    deferAutomaticCommand: (callback: typeof beforeAutomaticCommand) => {
+      beforeAutomaticCommand = callback;
     },
     editorText: () => editorText,
     async pressShortcut(key: string) {
@@ -1130,8 +1143,7 @@ it("shows status and Markdown by command while busy without repairing task state
       "Total Usage: ~ 1.2M tokens · $3.427",
       "",
       "Git repository: no",
-      "Mode: planned",
-      "Manual review (planned): on",
+      "Default mode: planned",
       "Auto-commit: off",
       "",
       "Open Pi session:",
@@ -1193,7 +1205,7 @@ it("renders the grouped and colored status for preparation", async (t) => {
     "roadmap.md",
     "1. **First** — Details\n2. **Second** — Details\n3. Third — Details\n",
   );
-  f.writeGlobalConfig({ mode: "manual" });
+  f.writeGlobalConfig({ mode: "planned" });
   await f.open(file);
   setStatusFixtureBytes(f, 2560);
   const root = dirname(f.statePath);
@@ -1218,11 +1230,11 @@ it("renders the grouped and colored status for preparation", async (t) => {
   );
   assert.match(
     text,
-    /Steps:\n  ☑ Step 1: First\n  ➤ Step 2: Second\n  ☐ Step 3: Third\n\nTotal Usage:/,
+    /Steps:\n  ☑ Step 1 \[planned\]: First\n  ➤ Step 2 \[planned\]: Second\n  ☐ Step 3 \[planned\]: Third\n\nTotal Usage:/,
   );
   assert.match(
     text,
-    /\nGit repository: no\nMode: manual\nManual review \(planned\): on\nAuto-commit: off/,
+    /\nGit repository: no\nDefault mode: planned\nStep mode: planned\nAuto-commit: off/,
   );
   assert.match(
     text,
@@ -1230,7 +1242,9 @@ it("renders the grouped and colored status for preparation", async (t) => {
   );
   assert.doesNotMatch(text, /"skills":|Version:/);
   assert.ok(
-    f.statusScreens.at(-1)?.at(-2)?.includes(`ver: ${taskPackage.version}`),
+    f.statusScreens
+      .at(-1)
+      ?.some((row) => row.includes(`ver: ${taskPackage.version}`)),
   );
   assert.doesNotMatch(text, /Open Pi session:/);
   const styles = new Map(f.overlayStyleCalls);
@@ -1239,12 +1253,18 @@ it("renders the grouped and colored status for preparation", async (t) => {
     styles.get("Phase tools:")?.fg,
   );
   assert.equal(styles.get("Steps:")?.fg, styles.get("➤")?.fg);
-  assert.equal(styles.get(" Step 2: Second  ")?.bold, true);
-  assert.ok(styles.get(" Step 2: Second  ")?.bg);
-  assert.equal(styles.get("Mode:")?.fg, styles.get("Task session:")?.fg);
-  assert.equal(styles.get("Git repository:")?.fg, styles.get("Mode:")?.fg);
-  assert.equal(styles.get(" manual")?.fg, "dim");
-  assert.notEqual(styles.get('"mode"')?.fg, styles.get('"manual"')?.fg);
+  assert.equal(styles.get(" Step 2 [planned]: Second  ")?.bold, true);
+  assert.ok(styles.get(" Step 2 [planned]: Second  ")?.bg);
+  assert.equal(
+    styles.get("Default mode:")?.fg,
+    styles.get("Task session:")?.fg,
+  );
+  assert.equal(
+    styles.get("Git repository:")?.fg,
+    styles.get("Default mode:")?.fg,
+  );
+  assert.equal(styles.get(" planned")?.fg, "dim");
+  assert.notEqual(styles.get('"mode"')?.fg, styles.get('"planned"')?.fg);
   assert.equal(styles.get("true")?.fg, styles.get("false")?.fg);
   assert.ok(styles.get('"mode"')?.bold);
 
@@ -1278,20 +1298,21 @@ it("shows unavailable task size without losing the status window", async (t) => 
   assert.match(text, /Phase: research[\s\S]*Task state:[\s\S]*Configuration:/);
 });
 
-it("shows the Git branch above Mode and hides the checklist on Roadmap and Complete", async (t) => {
+it("shows the Git branch above the default mode and lists roadmap strategies", async (t) => {
   const f = fixture(t);
   execFileSync("git", ["init", "-q", "-b", "feature/status"], { cwd: f.cwd });
   await f.open(f.savedPhase("roadmap"));
   await f.run("status");
   const planning = f.notices.at(-1) ?? "";
-  assert.match(planning, /Git branch: feature\/status\nMode: planned/);
-  assert.doesNotMatch(planning, /\bSteps:|Git repository:/);
+  assert.match(planning, /Git branch: feature\/status\nDefault mode: planned/);
+  assert.match(planning, /Step 1 \[planned\]/);
+  assert.doesNotMatch(planning, /Git repository:/);
 
   const archived = f.savedPhase("complete", { completedSteps: [1] });
   await f.run("status");
   const complete = f.notices.at(-1) ?? "";
   assert.match(complete, /Phase: complete/);
-  assert.doesNotMatch(complete, /\bSteps:|☑|➤|Current step:|Completed steps:/);
+  assert.match(complete, /Steps:/);
   assert.ok(complete.includes(archived));
   assert.match(
     complete,
@@ -1663,7 +1684,7 @@ function savedRenameTask(f: ReturnType<typeof fixture>) {
   mkdirSync(sessions);
   mkdirSync(baseline, { recursive: true });
   writeFileSync(join(baseline, "manifest.json"), '{"paths":[]}');
-  writeFileSync(join(runtime, "config.json"), '{"mode":"semi-auto"}\n');
+  writeFileSync(join(runtime, "config.json"), '{"mode":"planned"}\n');
   const parent = join(sessions, "prepare.jsonl");
   const saved = join(sessions, "implement.jsonl");
   const prose = `Historical note: ${f.contextPath}`;
@@ -1760,7 +1781,7 @@ it("renames the selected local task and reopens its saved phase under the new ID
   );
   assert.equal(
     readFileSync(join(destination, "config.json"), "utf8"),
-    '{"mode":"semi-auto"}\n',
+    '{"mode":"planned"}\n',
   );
   const state = JSON.parse(readFileSync(updatedStatePath, "utf8"));
   assert.equal(state.id, "New Task");
@@ -2156,8 +2177,8 @@ it("replans a step from Commit without losing its baseline, but protects a commi
   const f = fixture(t);
   const git = initGit(f);
   f.writeGlobalConfig({
-    mode: "semi-auto",
-    manualReview: false,
+    mode: "planned",
+
     autoCommit: false,
   });
   await f.open(f.savedPhase("prepare"));
@@ -2173,6 +2194,7 @@ it("replans a step from Commit without losing its baseline, but protects a commi
     content: "# Review\n\nNo remaining issues.\n",
   });
   await f.run("next");
+  await f.run("accept");
   assert.equal(f.state().phase, "commit", f.notices.join("\n"));
   assert.ok(f.state().commitReady);
   assert.equal(f.state().pendingBaselineDir, baseline);
@@ -2210,6 +2232,7 @@ it("replans a step from Commit without losing its baseline, but protects a commi
     content: "# Review\n\nNo remaining issues.\n",
   });
   await f.run("next");
+  await f.run("accept");
   assert.equal(f.state().phase, "commit");
   git("add", "example.ts");
   git("commit", "-qm", "Update value");
@@ -2460,9 +2483,9 @@ it("initializes project and task config with the selected profile and parent ove
   writeFileSync(
     f.configPath,
     JSON.stringify({
-      "task-workflow": { mode: "manual", autoCommit: true },
+      "task-workflow": { mode: "guided", autoCommit: true },
       profile: "work",
-      profiles: { work: { mode: "semi-auto", autoCommit: false } },
+      profiles: { work: { mode: "planned", autoCommit: false } },
     }),
   );
   const projectPath = join(dirname(dirname(f.statePath)), "config.json");
@@ -2472,13 +2495,13 @@ it("initializes project and task config with the selected profile and parent ove
   assert.equal(project.autoCommit, false);
 
   // Task initialization should also respect project overrides.
-  writeFileSync(projectPath, JSON.stringify({ mode: "manual" }));
+  writeFileSync(projectPath, JSON.stringify({ mode: "guided" }));
   await f.open(f.savedPhase("prepare"));
   await f.run("config init task");
   const task = JSON.parse(
     readFileSync(join(dirname(f.statePath), "config.json"), "utf8"),
   );
-  assert.equal(task.mode, "manual");
+  assert.equal(task.mode, "guided");
   assert.equal(task.autoCommit, false);
 });
 
@@ -3040,8 +3063,8 @@ it("lists only the reviewed step's files in the saved Manual review message", as
   await f.open(f.savedPhase("prepare"));
   initGit(f);
   f.writeGlobalConfig({
-    mode: "semi-auto",
-    manualReview: true,
+    mode: "planned",
+
     autoCommit: false,
   });
   writeFileSync(join(f.cwd, "pre-existing.ts"), "export {};\n");
@@ -3080,8 +3103,8 @@ for (const destination of ["review", "manual-review", "commit"] as const) {
     await f.open(f.savedPhase("prepare"));
     initGit(f);
     f.writeGlobalConfig({
-      mode: "semi-auto",
-      manualReview: destination === "manual-review",
+      mode: "planned",
+
       autoCommit: true,
     });
     await f.run("next");
@@ -3098,6 +3121,7 @@ for (const destination of ["review", "manual-review", "commit"] as const) {
         content: "# Review\n\n## Findings\n\nNo findings.\n",
       });
     }
+    if (destination === "commit") await f.run("next");
     const before = {
       file: f.session(),
       messages: f.messages.length,
@@ -3141,13 +3165,11 @@ for (const destination of ["review", "manual-review", "commit"] as const) {
       );
     } else {
       assert.match(readFileSync(diffPath, "utf8"), /\+export const value = 2;/);
-      assert.equal(state.phase, destination);
+      assert.equal(state.phase, "manual-review");
       assert.deepEqual(state.completedSteps, [1]);
-      const sessions = state.sessions?.[
-        destination === "manual-review" ? "manualReview" : "commit"
-      ] as Record<string, string | string[]>;
-      const ref = sessions["1"];
-      assert.ok(existsSync(Array.isArray(ref) ? ref[0] : ref));
+      const sessions = state.sessions?.manualReview as Record<string, string[]>;
+      assert.ok(existsSync(sessions["1"][0]));
+      assert.equal(state.sessions?.commit, undefined);
       assert.equal(state.commitReady, false);
       assert.ok(
         existsSync(join(dirname(f.contextPath), "review-1-round-0.md")),
@@ -3233,7 +3255,7 @@ it("introduces a draft roadmap without reporting a failed transition", async (t)
 
 it("starts guided steps without Preparation and waits again after automated review findings", async (t) => {
   const f = fixture(t);
-  f.writeGlobalConfig({ mode: "guided", manualReview: true });
+  f.writeGlobalConfig({ mode: "guided" });
   f.setFinalizedRoadmap(roadmap + "2. **Add coverage** — Test the example.\n");
   await f.open(f.savedPhase("roadmap"));
   const artifacts = dirname(f.contextPath);
@@ -3248,7 +3270,10 @@ it("starts guided steps without Preparation and waits again after automated revi
   assert.equal(f.messages.length, 1);
   assert.equal(f.messages[0].triggerTurn, false);
   assert.match(f.messages[0].content, /context\.md.*roadmap\.md/);
-  assert.match(f.prompt().text, /explicit request in the current turn/);
+  assert.match(
+    f.prompt().text,
+    /explicit edit instruction in the current agent run/,
+  );
   assert.equal(existsSync(join(artifacts, "step-1.md")), false);
   assert.ok(
     !f.modelCalls.some(({ systemPrompt }) =>
@@ -3325,17 +3350,227 @@ it("starts guided steps without Preparation and waits again after automated revi
   assert.equal(f.state().sessions?.prepare, undefined);
 });
 
-it("switches a saved legacy task in step 2 Preparation to guided without approving its draft", async (t) => {
+it("uses the default and independent mode tags in one roadmap", async (t) => {
+  const f = fixture(t);
+  const planning = f.savedPhase("roadmap");
+  const path = join(dirname(f.contextPath), "roadmap.md");
+  f.writeArtifact(
+    "roadmap.md",
+    roadmap +
+      "2. **Second** — More work.\n   Keep its existing scope.\n3. [planned] **Third** — Final checks.\n",
+  );
+  await f.open(planning);
+  await f.run("mode guided 2");
+  assert.equal(f.state().phase, "roadmap");
+  assert.equal(f.session(), planning);
+  assert.equal(f.messages.length, 0);
+  const agreed = readFileSync(path, "utf8");
+  assert.match(
+    agreed,
+    /^2\. \[guided\] \*\*Second\*\* — More work\.\n   Keep its existing scope\./m,
+  );
+  f.setFinalizedRoadmap(agreed);
+  await f.run("next");
+  assert.equal(f.state().phase, "prepare");
+  assert.deepEqual(f.state().stepModes, { "1": "planned" });
+  await f.run("next");
+  const baseline = f.state().pendingBaselineDir;
+  assert.ok(baseline);
+  await f.run("next");
+  await saveCheckpointReport(f, "No findings.\n");
+  await f.settle();
+  assert.equal(f.state().phase, "manual-review", f.notices.join("\n"));
+  await f.settle();
+  assert.equal(f.state().phase, "manual-review");
+  await f.run("accept");
+  assert.equal(f.state().phase, "commit");
+  await f.run("accept");
+  assert.equal(f.state().phase, "implement");
+  assert.equal(f.state().currentStep, 2);
+  assert.deepEqual(f.state().stepModes, { "1": "planned", "2": "guided" });
+  assert.equal(f.messages.at(-1)?.triggerTurn, false);
+  assert.notEqual(f.state().pendingBaselineDir, baseline);
+  assert.equal(readFileSync(path, "utf8"), agreed);
+  await f.run("next");
+  await saveCheckpointReport(f, "No findings.\n");
+  await f.settle();
+  assert.equal(f.state().phase, "commit");
+  await f.run("accept");
+  assert.equal(f.state().phase, "prepare");
+  assert.equal(f.state().currentStep, 3);
+  assert.deepEqual(f.state().stepModes, {
+    "1": "planned",
+    "2": "guided",
+    "3": "planned",
+  });
+  assert.deepEqual(f.state().completedSteps, [1, 2]);
+});
+
+it("hands a partial step back and forth without rewriting scope, baseline, or Implementation history", async (t) => {
+  const f = fixture(t);
+  await f.open(f.savedPhase("prepare"));
+  writeFileSync(f.source, baselineSource);
+  await f.run("next");
+  const implementation = f.session();
+  const baseline = f.state().pendingBaselineDir;
+  assert.ok(baseline);
+  const artifacts = dirname(f.contextPath);
+  const scope = readFileSync(join(artifacts, "roadmap.md"), "utf8");
+  const work = "export const value = 19;\n";
+  writeFileSync(f.source, work);
+  f.saveUserMessage("Preserve all existing exports.");
+  f.setBusy();
+  await f.run("mode guided");
+  assert.match(f.notices.at(-1) ?? "", /Escape/);
+  assert.equal(f.state().stepModes?.["1"], "planned");
+  f.setIdle();
+  await f.settle(true);
+  const before = f.messages.length;
+  await f.run("mode guided");
+  assert.equal(f.session(), implementation);
+  assert.equal(f.messages.length, before);
+  assert.equal(f.state().interruptedSession, undefined);
+  assert.equal(f.state().pendingBaselineDir, baseline);
+  assert.equal(f.state().stepModes?.["1"], "guided");
+  f.prompt({
+    customType: "external",
+    content: "Edit the example",
+    display: false,
+  });
+  assert.ok(f.checkWrite()?.block);
+  assert.match(
+    f.prompt().text,
+    /explicit edit instruction in the current agent run/,
+  );
+  await f.open(implementation);
+  assert.equal(f.state().stepModes?.["1"], "guided");
+  await f.run("mode planned");
+  assert.equal(f.state().phase, "prepare");
+  assert.match(f.messages.at(-1)?.content ?? "", /partly implemented/);
+  assert.ok(f.checkWrite()?.block);
+  assert.equal(f.state().pendingBaselineDir, baseline);
+  await f.settle();
+  assert.equal(f.state().phase, "prepare");
+  await f.run("accept");
+  assert.equal(f.session(), implementation);
+  assert.match(f.messages.at(-1)?.content ?? "", /newly approved design/);
+  assert.equal(f.messages.at(-1)?.triggerTurn, true);
+  assert.equal(f.state().pendingBaselineDir, baseline);
+  assert.equal(readFileSync(f.source, "utf8"), work);
+  assert.equal(readFileSync(join(artifacts, "roadmap.md"), "utf8"), scope);
+  assert.match(
+    readFileSync(implementation, "utf8"),
+    /Preserve all existing exports/,
+  );
+  await f.run("mode guided");
+  await f.run("next");
+  assert.equal(f.state().phase, "review");
+  await f.run("mode planned");
+  assert.match(f.notices.at(-1) ?? "", /Cannot switch to planned in review/);
+  assert.match(
+    readFileSync(join(artifacts, "implementation-1.diff"), "utf8"),
+    /-export const value = 1;\n\+export const value = 19;/,
+  );
+});
+
+it("returns from Manual Review to guided work and requires a new full Review", async (t) => {
+  const f = fixture(t);
+  await f.open(f.savedPhase("prepare"));
+  writeFileSync(f.source, baselineSource);
+  await f.run("next");
+  const baseline = f.state().pendingBaselineDir;
+  const implementation = f.session();
+  writeFileSync(f.source, "export const value = 3;\n");
+  await f.run("next");
+  await saveCheckpointReport(f, "No findings.\n");
+  await f.settle();
+  assert.equal(f.state().phase, "manual-review");
+  const manual = f.session();
+  f.saveUserMessage("The fallback should still return the old default.");
+  await f.run("mode guided");
+  assert.equal(f.session(), implementation);
+  assert.equal(f.state().pendingBaselineDir, baseline);
+  assert.deepEqual(f.state().completedSteps, []);
+  assert.ok(existsSync(manual));
+  assert.match(
+    f.messages.at(-1)?.content ?? "",
+    /The fallback should still return the old default/,
+  );
+  assert.equal(f.messages.at(-1)?.triggerTurn, false);
+  assert.ok(existsSync(join(dirname(f.contextPath), "review-1-round-0.md")));
+  await f.run("next");
+  assert.equal(f.state().phase, "implement");
+  assert.match(f.notices.at(-1) ?? "", /unchanged since Manual Review/);
+  writeFileSync(f.source, "export const value = 4;\n");
+  await f.run("next");
+  assert.equal(f.state().phase, "review");
+  assert.equal(f.state().reviewRound, 1);
+  assert.equal(f.state().reviewFocused, false);
+  assert.match(
+    readFileSync(join(dirname(f.contextPath), "implementation-1.diff"), "utf8"),
+    /-export const value = 1;\n\+export const value = 4;/,
+  );
+  await saveCheckpointReport(f, "No findings.\n");
+  await f.settle();
+  assert.equal(f.state().phase, "commit");
+  assert.equal(f.state().pendingBaselineDir, baseline);
+});
+
+it("discards automatic advancement when cancellation and takeover win before dispatch", async (t) => {
+  const f = fixture(t);
+  await f.open(f.savedPhase("prepare"));
+  await f.run("next");
+  const implementation = f.session();
+  f.deferAutomaticCommand(async () => {
+    await f.settle(true);
+    await f.run("mode guided");
+  });
+  await f.settle();
+  assert.equal(f.session(), implementation);
+  assert.equal(f.state().phase, "implement");
+  assert.equal(f.state().stepModes?.["1"], "guided");
+  assert.equal(f.state().reviewRound, undefined);
+});
+
+it("pauses automatic repairs and does not accept a report written during an interrupted Review", async (t) => {
+  const f = fixture(t);
+  await f.open(f.savedPhase("prepare"));
+  await f.run("next");
+  const implementation = f.session();
+  writeFileSync(f.source, "export const value = 5;\n");
+  await f.run("next");
+  const review = f.session();
+  await saveCheckpointReport(f, "No findings.\n");
+  await f.settle(true);
+  assert.equal(f.state().reviewPending, true);
+  await f.run("next");
+  assert.match(f.notices.at(-1) ?? "", /Review was interrupted/);
+  assert.equal(f.session(), review);
+  await f.run("resume");
+  assert.equal(f.messages.at(-1)?.triggerTurn, true);
+  f.prompt(f.messages.at(-1)!);
+  await saveCheckpointReport(
+    f,
+    "### [P2] Fix regression\nStatus: open\n",
+    "replace",
+  );
+  await f.settle();
+  assert.equal(f.session(), implementation);
+  assert.equal(f.messages.at(-1)?.triggerTurn, true);
+  await f.settle(true);
+  assert.equal(f.state().phase, "implement");
+  assert.equal(f.state().interruptedSession, implementation);
+  await f.run("mode guided");
+  assert.equal(f.session(), implementation);
+  assert.match(f.prompt().text, /No findings authorize edits/);
+});
+
+it("switches step 2 from Preparation to guided without approving its draft", async (t) => {
   const f = fixture(t);
   const preparation = f.savedPhase("prepare", {
     currentStep: 2,
     completedSteps: [1],
   });
-  const configPath = join(dirname(f.statePath), "config.json");
-  writeFileSync(
-    configPath,
-    JSON.stringify({ mode: "manual", manualReview: false }),
-  );
   f.writeArtifact(
     "roadmap.md",
     roadmap + "2. **Continue work** — Make a second change.\n",
@@ -3344,20 +3579,14 @@ it("switches a saved legacy task in step 2 Preparation to guided without approvi
   writeFileSync(draft, "# Draft\nAn unapproved alternative.\n");
   await f.open(preparation);
   f.setUiMode("tui");
-  f.settingsAnswers.push("Mode: manual", "guided", "Done");
-  await f.run("config change");
-  assert.deepEqual(f.settingsChoices[1], ["planned", "guided"]);
-  assert.deepEqual(JSON.parse(readFileSync(configPath, "utf8")), {
-    mode: "guided",
-    manualReview: false,
-  });
+
   assert.equal(f.state().phase, "prepare");
   assert.equal(f.session(), preparation);
   assert.ok(f.checkWrite()?.block);
 
   const calls = f.modelCalls.length;
   f.setTransition(["An unresolved design question"]);
-  await f.run("next");
+  await f.run("mode guided");
   assert.equal(f.state().phase, "implement", f.notices.join("\n"));
   assert.equal(f.state().currentStep, 2);
   assert.deepEqual(f.state().completedSteps, [1]);
@@ -3405,83 +3634,72 @@ it("applies a guided replan back to the same implementation session and baseline
   );
 });
 
-for (const mode of ["manual", "semi-auto"] as const) {
-  it(`keeps ${mode} implementation paused through discussion and restores the mode on resume`, async (t) => {
-    const f = fixture(t);
-    const prepare = f.savedPhase("prepare");
-    await f.open(prepare);
-    f.writeGlobalConfig({ mode });
-    await f.run("next");
-    assert.equal(f.state().phase, "implement", f.notices.join("\n"));
-    f.setUiMode("rpc");
-    const implementation = f.session();
-    await f.settle(true);
-    assert.equal(f.state().interruptedSession, implementation);
+it("keeps planned implementation paused through discussion and resumes explicitly", async (t) => {
+  const f = fixture(t);
+  const prepare = f.savedPhase("prepare");
+  await f.open(prepare);
+  f.writeGlobalConfig({ mode: "planned" });
+  await f.run("next");
+  assert.equal(f.state().phase, "implement", f.notices.join("\n"));
+  f.setUiMode("rpc");
+  const implementation = f.session();
+  await f.settle(true);
+  assert.equal(f.state().interruptedSession, implementation);
 
-    const messages = f.messages.length;
-    await f.open(prepare);
-    await f.run(id);
-    assert.equal(f.session(), implementation);
-    assert.equal(
-      f.messages.length,
-      messages,
-      "opening the task must not start work",
-    );
-    assert.equal(f.state().interruptedSession, implementation);
-    assert.match(f.prompt().text, /Discuss the user's questions/);
-    f.saveUserMessage("CLARIFICATION: Keep the existing export.");
-    f.saveAssistantSummary("Understood. The existing export stays.");
-    const checks = f.modelCalls.length;
-    await f.settle();
-    await f.settle();
+  const messages = f.messages.length;
+  await f.open(prepare);
+  await f.run(id);
+  assert.equal(f.session(), implementation);
+  assert.equal(
+    f.messages.length,
+    messages,
+    "opening the task must not start work",
+  );
+  assert.equal(f.state().interruptedSession, implementation);
+  assert.match(f.prompt().text, /Discuss the user's questions/);
+  f.saveUserMessage("CLARIFICATION: Keep the existing export.");
+  f.saveAssistantSummary("Understood. The existing export stays.");
+  const checks = f.modelCalls.length;
+  await f.settle();
+  await f.settle();
+  assert.equal(f.state().phase, "implement");
+  assert.equal(f.state().interruptedSession, implementation);
+  assert.deepEqual(f.dispatchedCommands, []);
+  assert.equal(
+    f.modelCalls.length,
+    checks,
+    "discussion does not check for transitions",
+  );
+
+  f.setMessageObserver(async (message) => {
+    if (message.session !== implementation || !message.triggerTurn) return;
     assert.equal(f.state().phase, "implement");
-    assert.equal(f.state().interruptedSession, implementation);
-    assert.deepEqual(f.dispatchedCommands, []);
-    assert.equal(
-      f.modelCalls.length,
-      checks,
-      "discussion does not check for transitions",
+    assert.doesNotMatch(f.prompt(message).text, /Discuss the user's questions/);
+    assert.equal(f.state().interruptedSession, undefined);
+    writeFileSync(f.source, "export const value = 2;\n");
+    f.saveAssistantSummary(
+      "Implementation complete; the export remains in place.",
     );
-
-    f.setMessageObserver(async (message) => {
-      if (message.session !== implementation || !message.triggerTurn) return;
-      assert.equal(f.state().phase, "implement");
-      assert.doesNotMatch(
-        f.prompt(message).text,
-        /Discuss the user's questions/,
-      );
-      assert.equal(f.state().interruptedSession, undefined);
-      writeFileSync(f.source, "export const value = 2;\n");
-      f.saveAssistantSummary(
-        "Implementation complete; the export remains in place.",
-      );
-      await f.settle();
-    });
-    await f.run("resume");
-    assert.equal(f.messages[messages]?.session, implementation);
-    assert.equal(f.messages[messages]?.triggerTurn, true);
-    assert.ok(
-      f.modelCalls
-        .slice(checks)
-        .some(({ input }) => input.includes("CLARIFICATION")),
-    );
-    if (mode === "manual") {
-      assert.deepEqual(f.dispatchedCommands, []);
-      assert.equal(f.state().phase, "implement");
-      await f.run("next");
-    } else {
-      assert.deepEqual(f.dispatchedCommands, ["/task next"]);
-    }
-    assert.equal(f.state().phase, "review", f.notices.join("\n"));
+    await f.settle();
   });
-}
+  await f.run("resume");
+  assert.equal(f.messages[messages]?.session, implementation);
+  assert.equal(f.messages[messages]?.triggerTurn, true);
+  assert.ok(
+    f.modelCalls
+      .slice(checks)
+      .some(({ input }) => input.includes("CLARIFICATION")),
+  );
+  assert.deepEqual(f.dispatchedCommands, ["/task next"]);
+  assert.equal(f.state().phase, "review", f.notices.join("\n"));
+});
 
-it("pauses semi-auto implementation for a pending proposal until explicitly accepted", async (t) => {
+it("pauses planned implementation for a pending proposal until explicitly accepted", async (t) => {
   const f = fixture(t);
   await f.open(f.savedPhase("prepare"));
   writeFileSync(
     join(dirname(f.statePath), "config.json"),
-    JSON.stringify({ mode: "semi-auto" }),
+    JSON.stringify({ mode: "planned" }),
   );
   await f.run("next");
   assert.equal(f.state().phase, "implement", f.notices.join("\n"));
@@ -3505,12 +3723,12 @@ it("pauses semi-auto implementation for a pending proposal until explicitly acce
 });
 
 for (const command of ["next", "accept"] as const) {
-  it(`keeps semi-auto Review in discussion until explicit /task ${command}`, async (t) => {
+  it(`keeps planned Review in discussion until explicit /task ${command}`, async (t) => {
     const f = fixture(t);
     await f.open(f.savedPhase("prepare"));
     writeFileSync(
       join(dirname(f.statePath), "config.json"),
-      JSON.stringify({ mode: "semi-auto" }),
+      JSON.stringify({ mode: "planned" }),
     );
     await f.run("next");
     writeFileSync(f.source, "export const value = 2;\n");
@@ -3607,7 +3825,6 @@ it("routes background Research checks and handoff requests independently", async
 it("uses shared defaults for partial background and Commit model overrides", async (t) => {
   const f = fixture(t);
   f.writeGlobalConfig({
-    manualReview: false,
     provider: "fixture",
     model: "commit",
     thinkingLevel: "high",
@@ -3628,6 +3845,7 @@ it("uses shared defaults for partial background and Commit model overrides", asy
   );
   f.writeState({ ...f.state(), reviewPending: false });
   await f.run("next");
+  await f.run("accept");
   assert.equal(f.state().phase, "commit", f.notices.join("\n"));
   assert.equal(f.state().commitReady, true, f.notices.join("\n"));
   const id = ({ model }: (typeof f.modelCalls)[number]) =>
@@ -3716,7 +3934,6 @@ const viewReviewIssues = "View open issues";
 
 it("pauses after two repair returns and requires an explicit decision after resume", async (t) => {
   const f = fixture(t);
-  f.writeGlobalConfig({ manualReview: false });
   f.setUiMode("tui");
   await f.open(f.savedPhase("prepare"));
   initGit(f);
@@ -3783,7 +4000,7 @@ it("pauses after two repair returns and requires an explicit decision after resu
     messages,
     "resume must not restart a paused run",
   );
-  f.writeGlobalConfig({ reviewCyclesBeforePause: 20, manualReview: false });
+  f.writeGlobalConfig({ reviewCyclesBeforePause: 20 });
   await f.run("accept");
   assert.equal(f.checkpointPrompts.length, 1);
   assert.equal(f.state().reviewPaused, true);
@@ -3813,7 +4030,7 @@ it("pauses after two repair returns and requires an explicit decision after resu
   );
   await writeFinding("No findings.\n");
   await f.run("next");
-  assert.equal(f.state().phase, "commit", f.notices.join("\n"));
+  assert.equal(f.state().phase, "manual-review", f.notices.join("\n"));
   assert.equal(f.state().reviewRound, 3);
 });
 
@@ -3822,8 +4039,8 @@ it("uses scoped checkpoint limits and defers only explicitly selected nonblockin
   await f.open(f.savedPhase("prepare"));
   initGit(f);
   f.writeGlobalConfig({
-    mode: "semi-auto",
-    manualReview: false,
+    mode: "planned",
+
     reviewCyclesBeforePause: 3,
   });
   writeFileSync(
@@ -3859,7 +4076,7 @@ it("uses scoped checkpoint limits and defers only explicitly selected nonblockin
   assert.equal(
     f.dispatchedCommands.length,
     dispatched,
-    "semi-auto must not advance a saved checkpoint",
+    "planned must not advance a saved checkpoint",
   );
   const original = readFileSync(report, "utf8");
   const paused = f.state();
@@ -3901,7 +4118,7 @@ it("uses scoped checkpoint limits and defers only explicitly selected nonblockin
     "[Minor] First",
     "[Minor] Second",
   ]);
-  assert.equal(f.state().phase, "commit", f.notices.join("\n"));
+  assert.equal(f.state().phase, "manual-review", f.notices.join("\n"));
 });
 
 const minorFinding = "### [P3] Optional cleanup\nStatus: open\n";
@@ -3914,7 +4131,7 @@ function saveCheckpointReport(
   return f.editArtifact({ artifact: "review", operation, content });
 }
 
-async function checkpointFixture(t: TestContext, manualReview = false) {
+async function checkpointFixture(t: TestContext) {
   const f = fixture(t);
   await f.open(f.savedPhase("prepare"));
   initGit(f);
@@ -3922,8 +4139,7 @@ async function checkpointFixture(t: TestContext, manualReview = false) {
     join(dirname(f.statePath), "config.json"),
     JSON.stringify({
       reviewCyclesBeforePause: 0,
-      mode: manualReview ? "semi-auto" : "manual",
-      manualReview,
+      mode: "planned",
     }),
   );
   await f.run("next");
@@ -3934,25 +4150,23 @@ async function checkpointFixture(t: TestContext, manualReview = false) {
   return { ...f, report: join(dirname(f.contextPath), "review-1-round-0.md") };
 }
 
-for (const destination of ["commit", "manual-review"] as const) {
-  it(`advances a newly clean checkpoint directly to ${destination}`, async (t) => {
-    const f = await checkpointFixture(t, destination === "manual-review");
-    const p2 = "### [P2] Incorrect value\nStatus: open\n";
-    await saveCheckpointReport(f, p2);
-    f.checkpointAnswers.push(undefined);
-    await f.run("next");
-    assert.equal(f.state().phase, "review");
-    assert.equal(f.state().reviewPaused, true);
-    assert.equal(f.state().reviewRepairReturns ?? 0, 0);
-    assert.equal(readFileSync(f.report, "utf8"), p2);
-    assert.ok(!f.checkpointPrompts[0].options.includes(deferReviewIssue));
-    await saveCheckpointReport(f, "No findings.\n", "replace");
-    await f.run("next");
-    assert.equal(f.state().phase, destination, f.notices.join("\n"));
-    assert.equal(f.state().reviewPaused, undefined);
-    assert.equal(f.checkpointPrompts.length, 1);
-  });
-}
+it("advances a newly clean checkpoint to mandatory Manual Review", async (t) => {
+  const f = await checkpointFixture(t);
+  const p2 = "### [P2] Incorrect value\nStatus: open\n";
+  await saveCheckpointReport(f, p2);
+  f.checkpointAnswers.push(undefined);
+  await f.run("next");
+  assert.equal(f.state().phase, "review");
+  assert.equal(f.state().reviewPaused, true);
+  assert.equal(f.state().reviewRepairReturns ?? 0, 0);
+  assert.equal(readFileSync(f.report, "utf8"), p2);
+  assert.ok(!f.checkpointPrompts[0].options.includes(deferReviewIssue));
+  await saveCheckpointReport(f, "No findings.\n", "replace");
+  await f.run("next");
+  assert.equal(f.state().phase, "manual-review", f.notices.join("\n"));
+  assert.equal(f.state().reviewPaused, undefined);
+  assert.equal(f.checkpointPrompts.length, 1);
+});
 
 it("ignores fenced headings and statuses when deferring a Review finding", async (t) => {
   const f = await checkpointFixture(t);
@@ -3964,7 +4178,7 @@ it("ignores fenced headings and statuses when deferring a Review finding", async
   );
   f.checkpointAnswers.push(deferReviewIssue, "#1 [P3] Optional cleanup");
   await f.run("next");
-  assert.equal(f.state().phase, "commit", f.notices.join("\n"));
+  assert.equal(f.state().phase, "manual-review", f.notices.join("\n"));
   assert.match(f.checkpointPrompts[0].title, /1 open issue\./);
   assert.equal(
     readFileSync(f.report, "utf8"),
@@ -4164,7 +4378,7 @@ it("carries approval beyond the review excerpt without approving a new proposal"
     field.exec(input)?.[1] === JSON.stringify([approval]) ? "" : approval,
   );
   await f.run("next");
-  assert.equal(f.state().phase, "commit");
+  assert.equal(f.state().phase, "manual-review");
   assert.equal(f.state().reviewApprovals, undefined);
 });
 
@@ -4308,7 +4522,7 @@ for (const cleanByDeferral of [false, true]) {
       assert.doesNotMatch(readFileSync(f.report, "utf8"), /Accepted proposal/);
       if (blocker === "proposal") {
         await f.run("accept");
-        assert.equal(f.state().phase, "commit");
+        assert.equal(f.state().phase, "manual-review");
         assert.match(
           readFileSync(f.report, "utf8"),
           /Accepted proposal\n\nKeep the current value/,
@@ -4332,7 +4546,7 @@ it("retains a final authorized deferral when the exit switch is cancelled", asyn
   assert.deepEqual(f.state().completedSteps, []);
   assert.deepEqual(f.state().reviewDeferredFindings, ["[P3] Optional cleanup"]);
   await f.run("next");
-  assert.equal(f.state().phase, "commit");
+  assert.equal(f.state().phase, "manual-review");
   assert.equal(f.checkpointPrompts.length, 2);
 });
 
@@ -4455,9 +4669,9 @@ it("carries automated and manual repairs through verified Commit and preserves r
   await f.open(f.savedPhase("prepare"));
   const git = initGit(f);
   f.writeGlobalConfig({
-    mode: "semi-auto",
+    mode: "planned",
     autoCommit: false,
-    manualReview: true,
+
     allowTreeNavigation: true,
   });
   const originalContext = readFileSync(f.contextPath, "utf8");
@@ -4823,9 +5037,8 @@ it("auto-adds reviewed new files only after rechecking their contents", async (t
   await f.open(f.savedPhase("prepare"));
   const git = initGit(f);
   f.writeGlobalConfig({
-    mode: "semi-auto",
+    mode: "planned",
     autoCommit: true,
-    manualReview: false,
   });
   const exclude = join(f.cwd, ".git", "info", "exclude");
   writeFileSync(exclude, "/.agents/\n/local1.ts\n");
@@ -4845,6 +5058,7 @@ it("auto-adds reviewed new files only after rechecking their contents", async (t
 
   f.setCommitDraft("");
   await f.run("next");
+  await f.run("accept");
   assert.equal(f.state().phase, "commit");
   assert.match(f.notices.at(-1)!, /did not submit a commit message/);
 
@@ -4869,9 +5083,8 @@ for (const legacy of [false, true]) {
     const git = initGit(f);
     const initialHead = git("rev-parse", "HEAD");
     f.writeGlobalConfig({
-      mode: "semi-auto",
+      mode: "planned",
       autoCommit: true,
-      manualReview: false,
     });
     const exclude = join(f.cwd, ".git", "info", "exclude");
     const local = "local/existing.ts";
@@ -4899,6 +5112,7 @@ for (const legacy of [false, true]) {
     f.writeState({ ...f.state(), reviewPending: false });
 
     await f.run("next");
+    await f.run("accept");
     assert.equal(f.state().phase, "commit", f.notices.join("\n"));
     assert.ok(!f.state().commitReady);
     const notice = f.notices.at(-1)!;
@@ -5017,9 +5231,8 @@ it("auto-commits a reviewed unstaged deletion", async (t) => {
   await f.open(f.savedPhase("prepare"));
   const git = initGit(f);
   f.writeGlobalConfig({
-    mode: "semi-auto",
+    mode: "planned",
     autoCommit: true,
-    manualReview: false,
   });
   await f.run("next");
   rmSync(f.source);
@@ -5031,6 +5244,7 @@ it("auto-commits a reviewed unstaged deletion", async (t) => {
   );
   f.writeState({ ...f.state(), reviewPending: false });
   await f.run("next");
+  await f.run("accept");
   assert.equal(f.state().phase, "complete", f.notices.join("\n"));
   assert.equal(git("diff", "HEAD^", "HEAD", "--name-status"), "D\texample.ts");
 });
@@ -5092,7 +5306,7 @@ it("archives a legacy reviewed diff without feedback fields or warnings", async 
 it("archives Manual Review before a repair turn can advance to another session", async (t) => {
   const f = fixture(t);
   await f.open(f.savedPhase("prepare"));
-  f.writeGlobalConfig({ mode: "semi-auto", manualReview: true });
+  f.writeGlobalConfig({ mode: "planned" });
   writeFileSync(f.source, baselineSource);
   await f.run("next");
   writeFileSync(f.source, "export const value = 2;\n");
@@ -5127,9 +5341,8 @@ for (const gitRepository of [false, true]) {
     await f.open(f.savedPhase("prepare"));
     const git = gitRepository ? initGit(f) : undefined;
     f.writeGlobalConfig({
-      mode: "semi-auto",
+      mode: "planned",
       autoCommit: false,
-      manualReview: true,
     });
     writeFileSync(f.source, "export const value = 2;\n");
     await f.run("next");
@@ -5269,9 +5482,8 @@ it("reviews and commits a dangling symlink even when it is the only change", asy
   await f.open(f.savedPhase("prepare"));
   const git = initGit(f);
   f.writeGlobalConfig({
-    mode: "semi-auto",
+    mode: "planned",
     autoCommit: true,
-    manualReview: true,
   });
   await f.run("next");
   const link = join(f.cwd, "dangling");
@@ -5309,7 +5521,7 @@ it("finishes a saved manual Commit with a legacy symlink hash", async (t) => {
   const f = fixture(t);
   await f.open(f.savedPhase("prepare"));
   const git = initGit(f);
-  f.writeGlobalConfig({ mode: "manual", autoCommit: false });
+  f.writeGlobalConfig({ mode: "planned", autoCommit: false });
   await f.run("next");
   symlinkSync("example.ts", join(f.cwd, "reviewed-link"));
   await f.run("next");
@@ -5320,6 +5532,7 @@ it("finishes a saved manual Commit with a legacy symlink hash", async (t) => {
   );
   f.writeState({ ...f.state(), reviewPending: false });
   await f.run("next");
+  await f.run("accept");
   assert.equal(f.state().phase, "commit", f.notices.join("\n"));
   assert.ok(f.state().commitReady);
   const legacy = createHash("sha256").update(baselineSource).digest("hex");
@@ -5350,9 +5563,8 @@ it("requires fresh Review before auto-committing a legacy symlink snapshot", asy
   const git = initGit(f);
   const baselineCommit = git("rev-parse", "HEAD");
   f.writeGlobalConfig({
-    mode: "semi-auto",
+    mode: "planned",
     autoCommit: true,
-    manualReview: false,
   });
   await f.run("next");
   const baseline = f.state().pendingBaselineDir;
@@ -5368,6 +5580,7 @@ it("requires fresh Review before auto-committing a legacy symlink snapshot", asy
     reviewPending: false,
   });
   await f.run("next");
+  await f.run("accept");
   assert.equal(f.state().phase, "commit", f.notices.join("\n"));
   assert.ok(!f.state().commitReady);
   assert.match(
@@ -5394,6 +5607,7 @@ it("requires fresh Review before auto-committing a legacy symlink snapshot", asy
   f.writeArtifact("review-1-round-1.md", clearReport);
   f.writeState({ ...f.state(), reviewPending: false });
   await f.run("next");
+  await f.run("accept");
   assert.equal(f.state().phase, "complete", f.notices.join("\n"));
   assert.match(git("ls-tree", "HEAD", "reviewed-link"), /^120000 blob /);
   assert.equal(git("show", "HEAD:reviewed-link"), "example.ts");
@@ -5404,7 +5618,7 @@ it("accepts omitted reviewed files only after the reviewed paths are clean", asy
   f.setUiMode("tui");
   await f.open(f.savedPhase("prepare"));
   const git = initGit(f);
-  f.writeGlobalConfig({ mode: "manual", autoCommit: false });
+  f.writeGlobalConfig({ mode: "planned", autoCommit: false });
   await f.run("next");
   const omitted = join(f.cwd, "omitted.ts");
   writeFileSync(omitted, baselineSource);
@@ -5415,6 +5629,7 @@ it("accepts omitted reviewed files only after the reviewed paths are clean", asy
   f.writeArtifact(report, "# Review: step 1\n\n## Findings\n\nNo findings.\n");
   f.writeState({ ...f.state(), reviewPending: false });
   await f.run("next");
+  await f.run("accept");
   assert.equal(f.state().phase, "commit", f.notices.join("\n"));
   const commitSession = f.session();
 
@@ -5490,7 +5705,7 @@ it("rejects a committed symlink in place of a newly reviewed regular file", asyn
   const f = fixture(t);
   await f.open(f.savedPhase("prepare"));
   const git = initGit(f);
-  f.writeGlobalConfig({ mode: "manual", autoCommit: false });
+  f.writeGlobalConfig({ mode: "planned", autoCommit: false });
   await f.run("next");
   const path = join(f.cwd, "reviewed.ts");
   writeFileSync(path, baselineSource);
@@ -5500,6 +5715,7 @@ it("rejects a committed symlink in place of a newly reviewed regular file", asyn
   f.writeArtifact(report, "# Review: step 1\n\n## Findings\n\nNo findings.\n");
   f.writeState({ ...f.state(), reviewPending: false });
   await f.run("next");
+  await f.run("accept");
   assert.equal(f.state().phase, "commit", f.notices.join("\n"));
   const digest = createHash("sha256").update(baselineSource).digest("hex");
   assert.equal(
@@ -5528,7 +5744,7 @@ it("rejects a committed gitlink in place of a reviewed deletion", async (t) => {
   const f = fixture(t);
   await f.open(f.savedPhase("prepare"));
   const git = initGit(f);
-  f.writeGlobalConfig({ mode: "manual", autoCommit: false });
+  f.writeGlobalConfig({ mode: "planned", autoCommit: false });
   await f.run("next");
   rmSync(f.source);
   await f.run("next");
@@ -5540,6 +5756,7 @@ it("rejects a committed gitlink in place of a reviewed deletion", async (t) => {
   f.writeArtifact(report, "# Review: step 1\n\n## Findings\n\nNo findings.\n");
   f.writeState({ ...f.state(), reviewPending: false });
   await f.run("next");
+  await f.run("accept");
   assert.equal(f.state().phase, "commit", f.notices.join("\n"));
   assert.equal(f.state().commitPendingHashes?.["example.ts"], "missing");
 
@@ -5578,7 +5795,7 @@ it("does not auto-commit an empty model response", async (t) => {
   await f.open(f.savedPhase("prepare"));
   const git = initGit(f);
   const initialHead = git("rev-parse", "HEAD");
-  f.writeGlobalConfig({ autoCommit: true, manualReview: false });
+  f.writeGlobalConfig({ autoCommit: true });
   f.setCommitDraft(" \n\n");
   await f.run("next");
   writeFileSync(join(f.cwd, "new.ts"), baselineSource);
@@ -5590,6 +5807,7 @@ it("does not auto-commit an empty model response", async (t) => {
   );
   f.writeState({ ...f.state(), reviewPending: false });
   await f.run("next");
+  await f.run("accept");
   assert.equal(f.state().phase, "commit", f.notices.join("\n"));
   assert.notEqual(f.state().commitReady, true);
   assert.match(f.notices.at(-1) ?? "", /did not submit a commit message/);
@@ -5602,7 +5820,7 @@ it("does not commit after an aborted drafting turn and retries the saved message
   await f.open(f.savedPhase("prepare"));
   const git = initGit(f);
   const initialHead = git("rev-parse", "HEAD");
-  f.writeGlobalConfig({ autoCommit: true, manualReview: false });
+  f.writeGlobalConfig({ autoCommit: true });
   await f.run("next");
   const newPath = join(f.cwd, "new.ts");
   writeFileSync(newPath, baselineSource);
@@ -5614,6 +5832,7 @@ it("does not commit after an aborted drafting turn and retries the saved message
   });
   f.setCommitDraft("Add new example", true);
   await f.run("next");
+  await f.run("accept");
   assert.equal(f.state().phase, "commit");
   assert.equal(f.state().commitDraft, "Add new example");
   assert.equal(git("rev-parse", "HEAD"), initialHead);
@@ -5630,15 +5849,14 @@ it("does not commit after an aborted drafting turn and retries the saved message
   assert.equal(f.state().commitDraft, undefined);
 });
 
-it("finishes semi-auto Commit with the title-only message submitted by the Commit turn", async (t) => {
+it("finishes planned Commit with the title-only message submitted by the Commit turn", async (t) => {
   const f = fixture(t);
   await f.open(f.savedPhase("prepare"));
   const git = initGit(f);
   f.setCommitDraft("Update example value");
   f.writeGlobalConfig({
-    mode: "semi-auto",
+    mode: "planned",
     autoCommit: true,
-    manualReview: false,
   });
   const originalContext = readFileSync(f.contextPath, "utf8");
   const artifacts = dirname(f.contextPath);
@@ -5660,6 +5878,7 @@ it("finishes semi-auto Commit with the title-only message submitted by the Commi
       transitionStatuses.push({ session: f.session(), value });
   });
   await f.run("next");
+  await f.run("accept");
   assert.equal(f.state().phase, "complete", f.notices.join("\n"));
   assert.deepEqual(f.dispatchedCommands, ["/task next"]);
   assert.deepEqual(
@@ -5685,8 +5904,8 @@ it("finishes semi-auto Commit with the title-only message submitted by the Commi
   assert.equal(git("log", "-1", "--format=%B"), "Update example value");
   assert.equal(
     f.modelCalls.length,
-    beforeCommitCalls + 1,
-    "only readiness runs in the background",
+    beforeCommitCalls + 2,
+    "only Review and Manual Review readiness run in the background",
   );
   assert.equal(git("show", "HEAD:example.ts"), "export const value = 6;");
   assert.deepEqual(readdirSync(artifacts).sort(), durableFiles);

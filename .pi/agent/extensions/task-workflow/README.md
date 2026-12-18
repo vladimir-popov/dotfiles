@@ -16,7 +16,7 @@ A new Review session can then compare the code and diff against the agreed resul
 
 ## Choose how to work
 
-In **planned** mode, the default, you settle the design for a roadmap step before implementation begins. Pi can then implement the agreed step and advance to Review. In **guided** mode, approving the roadmap opens Implementation without starting a model turn. You give Pi one request at a time and decide when the whole step is ready for Review. Both modes carry the agreed context forward and keep review evidence while the step is active; they differ in how much initiative the agent takes between your decisions.
+Choose a strategy for each roadmap step. **Planned** delegates the implementation after you approve a design and requires your explicit acceptance after independent Review. **Guided** opens Implementation without starting a model turn: give Pi one edit instruction at a time and start Review yourself. A clear guided Review goes straight to Commit. The task default applies to steps without a mode tag. You can also [switch an active step](docs/workflow.md#switch-the-strategy-without-restarting-the-step) without losing work.
 
 ## Start a task
 

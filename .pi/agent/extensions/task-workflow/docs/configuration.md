@@ -70,10 +70,8 @@ project → task. `phaseModels`, `backgroundModels`, `phaseTools`, `additionalPh
 entire entry for that key. Other settings use the most local value. Missing keys inherit.
 
 Run `/task config init project` or `/task config init task` to create a config without overwriting
-an existing file. These commands copy the inherited `mode`, `deleteMode`, `manualReview`,
-`autoCommit`, `include`, and `exclude`. Delete a copied key to resume inheriting that value.
-Other settings continue to inherit. Use `/task config change` in the terminal UI to change mode,
-deletion mode, manual review, and auto-commit for the active task; other task settings are preserved.
+an existing file. These commands copy the inherited `mode`, `deleteMode`, `autoCommit`, `include`, and `exclude`. Delete a copied key to resume inheriting that value.
+Other settings continue to inherit. Use `/task config change` in the terminal UI to change the task’s default mode, deletion mode, and auto-commit. Changing the default affects only unstarted steps without an explicit mode. Use `/task mode` to switch an active step.
 Edit the config file directly to change other values.
 
 ## Example: project settings
@@ -83,7 +81,7 @@ This project config sets interactive and background models independently:
 ```json
 {
   "mode": "planned",
-  "manualReview": true,
+
   "reviewCyclesBeforePause": 2,
   "autoCommit": false,
   "statusColors": {
@@ -128,10 +126,9 @@ The model IDs above are examples. Use a provider and model available in your Pi 
 
 | Property | Type and default | Effect |
 | --- | --- | --- |
-| `mode` | `planned` or `guided`; `planned` | Selects the [workflow mode](workflow.md#let-steps-be-boundaries-not-just-items-in-a-list). Legacy `semi-auto` resolves to `planned`; explicit `manual` remains supported for existing configs. |
+| `mode` | `planned` or `guided`; `planned` | Default [strategy](workflow.md#let-steps-be-boundaries-not-just-items-in-a-list) for roadmap steps without an explicit mode. |
 | `help_language` | `en` or `ru`; `en` | Language used by contextual `/task help`. |
-| `manualReview` | Boolean; `true` | In `planned`, pause for Manual Review after a clear automated review. Ignored in `guided` and legacy `manual`. |
-| `autoCommit` | Boolean; `false` | Run auto-commit instead of waiting for the user, subject to the [commit checks](verification.md#close-the-step-with-the-reviewed-scope). |
+| `autoCommit` | Boolean; `false` | Run auto-commit once the step reaches Commit, subject to the [commit checks](verification.md#close-the-step-with-the-reviewed-scope). |
 | `deleteMode` | `trash` or `permanent`; `trash` | Move selected task data to the OS trash or delete it permanently. See [Deletion and index recovery](commands.md#deletion-and-index-recovery) for failure and confirmation behavior. |
 | `statusColors` | Object; see below | Colors of the phase header. |
 | `phaseModels`, `backgroundModels` | Objects; `{}` | Model overrides. See [Model settings](#model-settings) and [Background models](#background-models). |
@@ -139,7 +136,7 @@ The model IDs above are examples. Use a provider and model available in your Pi 
 | `phaseTools`, `additionalPhaseTools` | Objects; no overrides | Replace or extend a phase's default tool set. See [Phase tool settings](#phase-tool-settings). |
 | `allowTreeNavigation` | Boolean; `false` | Allows Pi's `/tree` in task sessions. See [session and state ownership](architecture.md#a-task-owns-progress-a-session-owns-a-conversation). |
 | `hotkeys` | Object; see below | See [Hotkeys](#hotkeys). |
-| `reviewCyclesBeforePause` | Nonnegative integer; `2` | Repair returns allowed per approved design before the [review checkpoint](verification.md#repair-checkpoint). `0` pauses on the first report with open findings. |
+| `reviewCyclesBeforePause` | Nonnegative integer; `2` | Planned repair returns allowed per approved design before the [review checkpoint](verification.md#repair-checkpoint). `0` pauses on the first report with open findings. |
 | `include`, `exclude`, `snapshotMaxFiles`, `snapshotMaxMiB` | See below | See [File scope and snapshot limits](#file-scope-and-snapshot-limits). |
 
 `statusColors` defaults to `brightGreen` for `taskName`, `brightBlack` for `currentSettings`,

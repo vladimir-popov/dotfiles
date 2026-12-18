@@ -24,11 +24,11 @@ After the Research handoff, a new session starts with this hidden kickoff:
 
 > Propose a numbered roadmap with a short bold title and brief explanation for each step. Discuss additions and update context when we agree on them.
 
-The system instructions tell the model to read `spec.md` and `context.md` and maintain a complete numbered draft in `roadmap.md`. Once the discussion is settled, the extension finalizes that artifact in a separate request. Planned mode then opens Step Preparation; guided mode captures a baseline and opens Implementation without starting a turn.
+The system instructions tell the model to read `spec.md` and `context.md` and maintain a complete numbered draft in `roadmap.md`. A step can carry a `[planned]` or `[guided]` tag after its number. Planned scopes must be suitable for delegation; guided scopes may be larger without relaxing the specification. Once the discussion is settled, the extension finalizes that artifact in a separate request. Planned mode then opens Step Preparation; guided mode captures a baseline and opens Implementation without starting a turn.
 
 ## Step Preparation
 
-In planned mode, the hidden kickoff identifies the step and includes the roadmap item's summary in the message itself. It points the model to `roadmap.md`, any existing `step-N.md`, and relevant earlier `step-result-N.md` files. The job is to settle the design and acceptance checks in `step-N.md`, not edit code. On advancement, the extension finalizes the design and captures a baseline before starting Implementation. A failed baseline or cancelled switch does not start coding.
+In planned mode, the hidden kickoff identifies the step and includes the roadmap item's summary in the message itself. It points the model to `roadmap.md`, any existing `step-N.md`, and relevant earlier `step-result-N.md` files. The job is to settle the design and acceptance checks in `step-N.md`, not edit code. After a switch from guided, the instructions ask the model to inspect the partial implementation and plan the remaining work, not repeat completed work. On explicit approval, the extension finalizes the design and captures a baseline only if one does not exist. A failed baseline or cancelled switch does not start coding.
 
 ## Implementation
 
@@ -53,9 +53,9 @@ Once the report is saved, the workflow can check whether to return for repairs, 
 
 ## Manual Review
 
-After a clear automated review in planned mode with `manualReview` enabled, a separate session opens with a visible message but no hidden kickoff or automatic turn. The message points to the diff and changed files, or to the selected file scope for a current-file review. On your turn, the system instructions ask the model to help inspect that evidence and read `step-result-N.md` if relevant. They do not ask for another automated audit or a new report.
+After a clear automated review in planned mode, a separate session opens with a visible message but no hidden kickoff or automatic turn. The message points to the diff and changed files, or to the selected file scope for a current-file review. On your turn, the system instructions ask the model to help inspect that evidence and read `step-result-N.md` if relevant. They do not ask for another automated audit or a new report.
 
-On advancement, a background check extracts actionable findings from the discussion. Those findings go inline to the saved Implementation session; an empty findings result goes to Commit.
+On `/task next` or `/task accept`, a background check extracts actionable findings. Findings go inline to the saved Implementation session; if none remain, the explicit command accepts the result and enters Commit. `/task mode guided` returns the Manual Review notes to Implementation without running the agent or accepting the result.
 
 ## Commit
 

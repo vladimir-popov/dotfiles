@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import type { Phase, TaskState } from "./phase-model.ts";
+import type { Phase, TaskState, WorkflowMode } from "./phase-model.ts";
 import { parseArguments } from "./task-arguments.ts";
 import { runtimeDir, type TaskLayout } from "./task-state.ts";
 
@@ -31,19 +31,15 @@ const BACKGROUND_MODEL_OPERATIONS = [
 export type BackgroundModelOperation =
   (typeof BACKGROUND_MODEL_OPERATIONS)[number];
 
-/** Selectable workflow modes. Legacy manual tasks keep their transition policy. */
-export type WorkflowMode = "planned" | "guided" | "manual";
-
 /** Default mode for tasks without an explicit or inherited mode. */
 export const DEFAULT_WORKFLOW_MODE: WorkflowMode = "planned";
 
-/** Settings at any supported scope, after resolving user env references and mode aliases. */
+/** Settings at any supported scope, after resolving user environment references. */
 export type Config = ModelSettings & {
   mode?: WorkflowMode;
   help_language?: "en" | "ru";
   deleteMode?: DeleteMode;
   autoCommit?: boolean;
-  manualReview?: boolean;
   /** Number of repair returns permitted before a review checkpoint. */
   reviewCyclesBeforePause?: number;
   include?: string[] | null;
@@ -88,7 +84,6 @@ const CONFIG_KEYS = {
   help_language: true,
   deleteMode: true,
   autoCommit: true,
-  manualReview: true,
   reviewCyclesBeforePause: true,
   include: true,
   exclude: true,
@@ -207,7 +202,6 @@ export function materializedConfig(config: Config): Config {
     mode: config.mode ?? DEFAULT_WORKFLOW_MODE,
     deleteMode: config.deleteMode ?? "trash",
     autoCommit: config.autoCommit ?? false,
-    manualReview: config.manualReview ?? true,
     reviewCyclesBeforePause:
       config.reviewCyclesBeforePause ?? DEFAULT_REVIEW_CYCLES_BEFORE_PAUSE,
     phaseModels: config.phaseModels ?? {},
@@ -326,13 +320,9 @@ export function createTaskConfig<Color>(
     if (
       values.mode !== undefined &&
       values.mode !== "planned" &&
-      values.mode !== "guided" &&
-      values.mode !== "manual" &&
-      values.mode !== "semi-auto"
+      values.mode !== "guided"
     )
-      throw new Error(
-        `mode must be planned or guided (legacy: manual or semi-auto): ${path}`,
-      );
+      throw new Error(`mode must be planned or guided: ${path}`);
     if (
       values.help_language !== undefined &&
       values.help_language !== "en" &&
@@ -350,11 +340,6 @@ export function createTaskConfig<Color>(
       values.deleteMode !== "permanent"
     )
       throw new Error(`deleteMode must be trash or permanent: ${path}`);
-    if (
-      values.manualReview !== undefined &&
-      typeof values.manualReview !== "boolean"
-    )
-      throw new Error(`manualReview must be a boolean: ${path}`);
     if (
       values.reviewCyclesBeforePause !== undefined &&
       (typeof values.reviewCyclesBeforePause !== "number" ||
@@ -410,12 +395,7 @@ export function createTaskConfig<Color>(
       }
     }
     return Object.fromEntries(
-      Object.entries(values)
-        .filter(([key]) => Object.hasOwn(CONFIG_KEYS, key))
-        .map(([key, value]) => [
-          key,
-          key === "mode" && value === "semi-auto" ? "planned" : value,
-        ]),
+      Object.entries(values).filter(([key]) => Object.hasOwn(CONFIG_KEYS, key)),
     ) as Config;
   }
 
@@ -517,18 +497,14 @@ export function createTaskConfig<Color>(
   }
 
   /** Resolve a workflow setting with its default. */
-  function effectiveSetting<K extends "mode" | "autoCommit" | "manualReview">(
+  function effectiveSetting<K extends "mode" | "autoCommit">(
     state: TaskState,
     key: K,
   ): K extends "mode" ? WorkflowMode : boolean {
     const config = effectiveConfig(state);
     const mode = config.mode ?? DEFAULT_WORKFLOW_MODE;
     return (
-      key === "mode"
-        ? mode
-        : key === "manualReview"
-          ? (config.manualReview ?? true)
-          : (config.autoCommit ?? false)
+      key === "mode" ? mode : (config.autoCommit ?? false)
     ) as K extends "mode" ? WorkflowMode : boolean;
   }
 

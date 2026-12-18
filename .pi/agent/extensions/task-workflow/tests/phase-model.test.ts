@@ -1,6 +1,48 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { sessionFor, setSessionFor } from "../src/phase-model.ts";
+import {
+  modeSwitchPhase,
+  sessionFor,
+  setSessionFor,
+  TASK_PHASES,
+} from "../src/phase-model.ts";
+import { parseRoadmapItems, withRoadmapMode } from "../src/roadmap-replan.ts";
+
+test("only permits the supported active-step mode switches", () => {
+  for (const phase of TASK_PHASES) {
+    if (phase === "implement") {
+      assert.equal(modeSwitchPhase(phase, "planned"), "prepare");
+      assert.equal(modeSwitchPhase(phase, "guided"), "implement");
+    } else {
+      assert.throws(() => modeSwitchPhase(phase, "planned"), /Cannot switch/);
+      if (phase === "prepare" || phase === "manual-review")
+        assert.equal(modeSwitchPhase(phase, "guided"), "implement");
+      else
+        assert.throws(() => modeSwitchPhase(phase, "guided"), /Cannot switch/);
+    }
+  }
+});
+
+test("parses an optional strategy tag and replaces it without changing scope or line endings", () => {
+  const roadmap =
+    "# Roadmap\r\n\r\n1. **One** — First.\r\n2. [planned]  **Two** — Second.\r\n   More details.\r\n";
+  assert.deepEqual(
+    parseRoadmapItems(roadmap).map(({ title, mode }) => [title, mode]),
+    [
+      ["One", undefined],
+      ["Two", "planned"],
+    ],
+  );
+  assert.equal(
+    withRoadmapMode(roadmap, 1, "guided"),
+    roadmap.replace("1. ", "1. [guided] "),
+  );
+  assert.equal(
+    withRoadmapMode(roadmap, 2, "guided"),
+    roadmap.replace("[planned]", "[guided]"),
+  );
+  assert.throws(() => withRoadmapMode(roadmap, 3, "planned"), /not present/);
+});
 
 type State = Parameters<typeof sessionFor>[0];
 

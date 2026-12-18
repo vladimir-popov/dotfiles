@@ -68,7 +68,7 @@ test("bounds discovery to project and indexed roots, deduplicates candidates, an
     statePath: indexed.path,
   });
   writeFileSync(duplicate, raw);
-  const projectSettings = '{"mode":"semi-auto"}\n';
+  const projectSettings = '{"mode":"planned"}\n';
   const localConfig = join(dirname(dirname(active.path)), "config.json");
   const indexedConfig = join(dirname(dirname(indexed.path)), "config.json");
   writeFileSync(localConfig, projectSettings);
