@@ -13,15 +13,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import {
-  basename,
-  dirname,
-  isAbsolute,
-  join,
-  relative,
-  resolve,
-  sep,
-} from "node:path";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import picomatch from "picomatch";
 import { MANUAL_REVIEW_HISTORY_DIR } from "./manual-review-history.ts";
 import type {
@@ -56,7 +48,8 @@ export type Baseline = {
   directory: string;
   paths: Map<string, string | null>;
   hashes: Map<string, string | null>;
-  gitRepository: boolean;
+  /** True for older manifests that used filesystem snapshots instead of Git. */
+  legacyFileSnapshot?: boolean;
   /** Starting HEAD and ignored entries for a clean Git baseline; absent in older manifests. */
   autoAdd?: { head: string | null; ignoredPaths: string[] };
 };
@@ -114,23 +107,22 @@ export function resolveReviewFilePaths(
   ].sort();
 }
 
-async function projectFiles(
+async function scopedFiles(
   state: TaskState,
+  filePaths: readonly string[],
   onProgress?: (message: string) => void,
-  filePaths?: readonly string[],
 ): Promise<Set<string>> {
   const files = new Set<string>();
   const excludedDirectories = new Set([
     resolve(taskDir(state)),
     resolve(runtimeDir(state)),
-    ...(filePaths ? [join(state.projectRoot, ".agents", "task-workflow")] : []),
+    join(state.projectRoot, ".agents", "task-workflow"),
   ]);
   const stack: string[] = [];
-  for (const file of filePaths ?? ["."]) {
-    const entry = filePaths ? fileScopeEntry(state, file) : undefined;
+  for (const file of filePaths) {
+    const entry = fileScopeEntry(state, file);
     if (entry?.isFile()) files.add(file);
-    if (!filePaths || entry?.isDirectory())
-      stack.push(join(state.projectRoot, file));
+    if (entry?.isDirectory()) stack.push(join(state.projectRoot, file));
   }
   let inspected = 0;
   while (stack.length) {
@@ -140,15 +132,11 @@ async function projectFiles(
       if (
         excludedDirectories.has(resolve(path)) ||
         entry.isSymbolicLink() ||
-        (filePaths && entry.name === ".git")
+        entry.name === ".git"
       )
         continue;
       if (entry.isDirectory()) {
-        const isHistory =
-          entry.name === MANUAL_REVIEW_HISTORY_DIR &&
-          dirname(directory) ===
-            join(state.projectRoot, ".agents", "task-workflow");
-        if (entry.name !== ".git" && !isHistory) stack.push(path);
+        stack.push(path);
       } else if (entry.isFile()) {
         files.add(relative(state.projectRoot, path));
       }
@@ -212,27 +200,37 @@ export function changedPaths(state: TaskState): string[] {
   return [...new Set(paths.filter(Boolean))];
 }
 
+/** Select which entries to copy into a Git workflow's baseline. */
+type BaselineOptions = {
+  /** Review Intake paths to snapshot, instead of using changed Git paths. */
+  filePaths?: readonly string[];
+  /** A Git Intake comparison already supplies its own starting state. */
+  skipLocalChanges?: boolean;
+};
+
 /**
- * Create a step baseline, optionally copying filtered worktree entries within snapshot limits.
- * Git snapshots preserve symlink targets and treat replacement directories as absent entries.
- * Clean Git baselines also record ignored entries so unignoring them does not count as creation.
+ * Capture the before state within configured filters and limits.
+ * @param state Task whose project and runtime directories are used.
+ * @param config Effective file filters and snapshot limits.
+ * @param onProgress Optional receiver for scanning and copy progress.
+ * @param options Defaults to preserving existing Git changes. Current-file Intake
+ * copies only its selected scope; clean Git baselines also record ignored paths.
+ * @returns The saved snapshot and its metadata. Throws on capture failure.
  */
 export async function captureBaseline(
   state: TaskState,
-  gitRepository: boolean,
   config: Config,
   onProgress?: (message: string) => void,
-  snapshotLocalChanges = true,
-  filePaths?: readonly string[],
+  { filePaths, skipLocalChanges }: BaselineOptions = {},
 ): Promise<Baseline> {
   const maxFiles = config.snapshotMaxFiles ?? DEFAULT_SNAPSHOT_MAX_FILES;
   const maxMiB = config.snapshotMaxMiB ?? DEFAULT_SNAPSHOT_MAX_MIB;
   const includes = config.include?.length ? config.include : undefined;
   const excludes = config.exclude ?? [];
   const matchesFilters = createFileFilter(includes, excludes);
-  const gitChanges = gitRepository ? changedPaths(state) : [];
+  const gitChanges = filePaths ? [] : changedPaths(state);
   const autoAdd =
-    gitRepository && gitChanges.length === 0
+    !filePaths && gitChanges.length === 0
       ? {
           head: resolveGitHead(state.projectRoot),
           ignoredPaths: git(state.projectRoot, [
@@ -248,11 +246,11 @@ export async function captureBaseline(
         }
       : undefined;
   const files = (
-    !snapshotLocalChanges
-      ? []
-      : gitRepository
-        ? gitChanges
-        : [...(await projectFiles(state, onProgress, filePaths))]
+    filePaths
+      ? [...(await scopedFiles(state, filePaths, onProgress))]
+      : skipLocalChanges
+        ? []
+        : gitChanges
   ).filter(matchesFilters);
   if (filePaths) files.sort();
   let copyCount = 0;
@@ -260,7 +258,7 @@ export async function captureBaseline(
   for (const [index, file] of files.entries()) {
     const source = join(state.projectRoot, file);
     const entry = worktreeEntry(source);
-    if (!entry || (gitRepository && entry.isDirectory())) continue;
+    if (!entry || entry.isDirectory()) continue;
     copyCount++;
     if (copyCount > maxFiles)
       throw new Error(
@@ -285,7 +283,7 @@ export async function captureBaseline(
     for (const [index, file] of files.entries()) {
       const source = join(state.projectRoot, file);
       const entry = worktreeEntry(source);
-      if (!entry || (gitRepository && entry.isDirectory())) {
+      if (!entry || entry.isDirectory()) {
         paths.set(file, null);
         hashes.set(file, null);
         continue;
@@ -297,7 +295,7 @@ export async function captureBaseline(
           "File changed while capturing the review scope: " +
             JSON.stringify(file),
         );
-      if (gitRepository && entry.isSymbolicLink()) {
+      if (entry.isSymbolicLink()) {
         const target = await fsPromises.readlink(source, {
           encoding: "buffer",
         });
@@ -324,7 +322,6 @@ export async function captureBaseline(
   writeFileSync(
     join(directory, "manifest.json"),
     JSON.stringify({
-      gitRepository,
       paths: [...paths].map(([file, snapshot]) => [
         file,
         snapshot ? basename(snapshot) : null,
@@ -334,7 +331,7 @@ export async function captureBaseline(
     }),
     "utf8",
   );
-  return { directory, paths, hashes, gitRepository, autoAdd };
+  return { directory, paths, hashes, autoAdd };
 }
 
 /** Load a previously captured baseline, including legacy manifest data. */
@@ -342,14 +339,14 @@ export function loadBaseline(directory: string): Baseline {
   const manifest = JSON.parse(
     readFileSync(join(directory, "manifest.json"), "utf8"),
   ) as {
-    gitRepository: boolean;
+    gitRepository?: boolean;
     paths: Array<[string, string | null]>;
     hashes?: Array<[string, string | null]>;
     autoAdd?: Baseline["autoAdd"];
   };
   return {
     directory,
-    gitRepository: manifest.gitRepository,
+    legacyFileSnapshot: manifest.gitRepository === false,
     autoAdd: manifest.autoAdd,
     paths: new Map(
       manifest.paths.map(([file, snapshot]) => [
@@ -391,9 +388,9 @@ export async function reviewFileScopeIsCurrent(
     source.include?.length ? source.include : undefined,
     source.exclude ?? [],
   );
-  const files = [
-    ...(await projectFiles(state, undefined, source.filePaths)),
-  ].filter(matches);
+  const files = [...(await scopedFiles(state, source.filePaths))].filter(
+    matches,
+  );
   return (
     files.length === baseline.paths.size &&
     files.every((file) => {
@@ -559,16 +556,18 @@ export async function implementationDiff(
   patches: Map<string, string>;
   revision: DiffRevision;
 }> {
-  const gitHeadAtDiff = baseline.gitRepository
-    ? resolveGitHead(state.projectRoot)
-    : null;
+  if (baseline.legacyFileSnapshot && !filePaths)
+    throw new Error(
+      "This step has a legacy project snapshot. Start a new task in Git and reuse its task artifacts.",
+    );
+  const gitHeadAtDiff = filePaths ? null : resolveGitHead(state.projectRoot);
   const patches = new Map<string, string>();
   const includes = config.include?.length ? config.include : undefined;
   const excludes = config.exclude ?? [];
   const matchesFilters = createFileFilter(includes, excludes);
-  const currentFiles = baseline.gitRepository
-    ? undefined
-    : await projectFiles(state, onProgress, filePaths);
+  const currentFiles = filePaths
+    ? await scopedFiles(state, filePaths, onProgress)
+    : undefined;
   // A path can differ from its saved baseline even if it is now clean in Git.
   const candidates = [
     ...new Set(
@@ -581,16 +580,15 @@ export async function implementationDiff(
   for (const [index, file] of candidates.entries()) {
     const current = join(state.projectRoot, file);
     let patch: string;
-    if (!baseline.gitRepository) {
+    if (currentFiles) {
       const snapshot = baseline.paths.get(file);
-      if (snapshot && currentFiles!.has(file)) {
+      if (snapshot && currentFiles.has(file)) {
         const before =
           baseline.hashes.get(file) ??
           fileHash(baseline.directory, basename(snapshot));
         const sameMode =
-          !filePaths ||
           (statSync(snapshot).mode & 0o111) ===
-            (statSync(current).mode & 0o111);
+          (statSync(current).mode & 0o111);
         if (sameMode && before === fileHash(state.projectRoot, file)) {
           if (index % 100 === 0) {
             onProgress?.(
@@ -604,7 +602,7 @@ export async function implementationDiff(
       patch = diffNoIndex(
         state.projectRoot,
         baseline.paths.get(file) || null,
-        currentFiles!.has(file) ? current : null,
+        currentFiles.has(file) ? current : null,
         file,
       );
     } else {
@@ -654,8 +652,8 @@ export async function implementationDiff(
     patches,
     revision: {
       gitHeadAtDiff,
-      baselineKind: !baseline.gitRepository
-        ? "non-git-snapshot"
+      baselineKind: filePaths
+        ? "file-scope"
         : baseline.paths.size
           ? "git-with-local-changes"
           : "git-clean",
@@ -709,10 +707,7 @@ export async function captureReviewSnapshot(
       }
       paths.push([file, name]);
     }
-    writeFileSync(
-      join(directory, "manifest.json"),
-      JSON.stringify({ gitRepository: baseline.gitRepository, paths }),
-    );
+    writeFileSync(join(directory, "manifest.json"), JSON.stringify({ paths }));
     if (previous) {
       const snapshots = new Map(paths);
       const delta: string[] = [];

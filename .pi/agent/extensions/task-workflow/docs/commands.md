@@ -6,7 +6,7 @@ Use this reference to look up commands and terminal controls. For the first task
 
 | Command | Action |
 | --- | --- |
-| `/task new TASK-ID` | Create a task with the given ID; in the terminal UI, choose a fresh Research session or a copy of the current session. |
+| `/task new [TASK-ID]` | Create a Research task. Without an ID, use the current Git branch to suggest one. |
 | `/task TASK-ID` | Open an existing task. |
 | `/task` or `/task list` | List tasks in the current project. In the terminal UI, continue, inspect, or delete the selected task. |
 | `/task list all` | List tasks across indexed projects, including broken index entries. |
@@ -25,17 +25,31 @@ Use this reference to look up commands and terminal controls. For the first task
 | `/task next` | [Advance when the phase is ready](#advance-or-resume-a-task); in Commit, verify or retry. |
 | `/task accept [NOTE]` | [Agree to a proposal and advance](#advance-or-resume-a-task); in Commit, see [allowed exceptions](verification.md#close-the-step-with-the-reviewed-scope). |
 | `/task help` | Explain the active task's current stopping point and the specific user input needed, using recent session context. Supports `en` and `ru` via the scoped `help_language` setting. |
-| `/task review TASK-ID` | Create a one-step [code review task](#start-from-code-review). |
+| `/task review TASK-ID` | Create a one-step [code review task](#start-from-code-review) on the current Git branch. |
 | `/task about` | Show the static command and workflow reference. |
 
 ## Open and manage tasks
 
 ### Create or open a task
 
-Start Pi in the project directory and enter `/task TASK-100500`. Pi asks whether to create a missing
-task or continue an existing one. When creating a task in the terminal UI, choose to start with a
-fresh Research session or copy the current conversation into Research; canceling leaves the current
-session unchanged. Outside the terminal UI, task creation starts with a fresh Research session.
+Start Pi in your Git working tree. Use `/task new TASK-100500` to name a new Research task or
+`/task TASK-100500` to open an existing task (or create it if missing). When creating with an
+explicit ID in the terminal UI, choose to stay on the current branch or create a branch named
+after the task. The branch name is adapted to Git's rules. Creating a branch this way does not
+isolate uncommitted edits: they remain in your working tree.
+
+Use `/task new` to stay on the current branch and use its name as the task ID (for example,
+`feature/TASK-100500` suggests `feature-TASK-100500`). In the terminal UI you can enter a
+different ID. If the ID already exists, the workflow offers to open that task. With a detached
+`HEAD`, enter an ID and create a branch in the terminal UI, or check out a branch first. Then choose a fresh
+Research session or copy the current conversation. A new branch is created only after you confirm
+that session choice.
+
+Outside a Git working tree, the terminal UI offers to run `git init` for a new Research task.
+Declining cancels creation. Initialization does not stage files or create a commit. Outside the
+terminal UI the command does not initialize Git or switch branches and starts new Research
+sessions fresh. Existing task files remain available for inspection without Git, but phase
+advancement requires Git.
 
 ### Read the task picker
 
@@ -188,9 +202,10 @@ single-scope tasks created with `/task review`.
 
 ## Start from code review
 
-Use `/task review TASK-ID` to create a one-step task in **Review Intake**, without Research,
-Roadmap, or Step preparation. The new task starts in planned mode with required Manual Review and
-auto-commit disabled. These are task settings; the normal Commit phase still applies.
+Use `/task review TASK-ID` on the Git branch you want to review. This creates a one-step task
+in **Review Intake**, without Research, Roadmap, or Step preparation. It does not initialize a
+repository, create a branch, or switch branches. The new task starts in planned mode with required
+Manual Review and auto-commit disabled. The normal Commit phase still applies.
 
 Choose the source in the Intake conversation, for example:
 
@@ -200,15 +215,14 @@ Choose the source in the Intake conversation, for example:
   `main` to `HEAD`. Unrelated local changes are excluded; overlapping local changes must be moved
   aside first.
 - "Review the current code in `index.ts`, `src/`, and `tests/`" reviews the contents of the
-  selected files and directories. No Git repository is required. Directory selections are recursive;
+  selected files and directories. Directory selections are recursive;
   symlinks and workflow artifacts are skipped. Choose source directories explicitly to avoid
   including dependencies or generated files.
 
 All sources use the configured file filters. Git comparisons require a `HEAD` commit and save
-`review-original.diff`. The current-file source saves `review-files.md` and snapshots the listed files.
-Automated and Manual Review inspect the code itself; the implementation diff shows only repairs
-relative to the snapshot. Repair diffs use `git diff --no-index`, which needs the Git executable
-but not a repository. Without a repository, use `/task accept` in Commit to skip the commit.
+`review-original.diff`. The current-file source works on a branch with no commits yet: it saves
+`review-files.md` and snapshots the selected files. Automated and Manual Review inspect the code
+itself; the implementation diff shows only repairs relative to the snapshot.
 
 To update a preview, ask to refresh the scope in the conversation. If the scope or its contents
 changed, restate any repair proposals that still apply.

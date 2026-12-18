@@ -28,7 +28,7 @@ export function reviewScopePreviewPath(state: TaskState): string {
 export function reviewIntakeInstructions(state: TaskState): string {
   const scope = state.reviewSource
     ? "Inspect the selected scope in " + reviewScopePreviewPath(state) + "."
-    : "Ask what the user wants to review if they have not specified it: uncommitted changes, changes relative to a Git ref, or current files or directories (no Git repository required). Do not guess the source.";
+    : "Ask what the user wants to review if they have not specified it: uncommitted changes, changes relative to a Git ref, or current files or directories. Do not guess the source.";
   return (
     scope +
     " Use task_select_review_source when the user names or asks to refresh the scope. After saving, tell the user what is included and where the preview is. For current files, read the listed project files directly; do not follow symlinks. Discuss any initial code concerns and separate concrete proposed repairs from questions for automated review. Do not edit code, commit, or write a review report. Use /task accept for proposed repairs or /task next if no repairs are proposed."
@@ -127,7 +127,7 @@ Start with # Review: step ${state.currentStep}, then include ## Summary and ## F
   commit: ({ state }) =>
     state.commitReady
       ? `Read spec.md as the normative requirements source and context.md as the general entry point. Present and explain the commit result already saved in this session. Do not implement, review, or edit project code. Task-artifact edits remain available through task_write_artifact. If a manual commit is pending, the user must commit the reviewed files before leaving; /task next verifies this. Only /task next (or /task accept) leaves this phase and starts the next step or completes the task.`
-      : "Read spec.md as the normative requirements source and context.md as the general entry point. The commit result is not ready. If the workflow asks you to prepare a commit message, use the supplied commit diff as the complete scope and follow that request. Do not run Git, change project files, or invent a commit result. /task next retries Git detection or message drafting; /task accept can skip Commit when Git is unavailable.",
+      : "Read spec.md as the normative requirements source and context.md as the general entry point. The commit result is not ready. If the workflow asks you to prepare a commit message, use the supplied commit diff as the complete scope and follow that request. Do not run Git, change project files, or invent a commit result. /task next retries message drafting or verifies the reviewed commit.",
   complete: () =>
     "Read spec.md as the normative requirements source and context.md as the general entry point. The task is complete. Do not edit project code through this task session; task-artifact edits remain available through task_write_artifact.",
 };

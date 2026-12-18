@@ -20,13 +20,13 @@ Choose a strategy for each roadmap step. **Planned** delegates the implementatio
 
 ## Start a task
 
-For a local checkout, install the dependencies with `npm ci` in the extension directory. Start Pi in the project you want to work on, with the extension loaded (`/task about` shows its built-in reference), and run:
+For a local checkout, install the dependencies with `npm ci` in the extension directory. Start Pi in your Git project with the extension loaded (`/task about` shows its built-in reference), and run:
 
 ```text
 /task new export-header
 ```
 
-In the terminal UI, choose a fresh Research session. Describe the outcome in a normal message: “Keep the column headers when a filtered CSV export has no rows. Preserve the output for exports with rows.” Pi can now investigate without beginning implementation. Answer material questions in the conversation. Once the discussion is settled, use `/task next` to move toward Roadmap, or `/task accept` if a specific proposal is waiting for your approval.
+In the terminal UI, choose the current branch or create one for the task, then choose a fresh Research session. If your branch already names the task, use `/task new` to take the ID from that branch instead. See [Commands](docs/commands.md#create-or-open-a-task) for starting in a folder without a repository. Describe the outcome in a normal message: “Keep the column headers when a filtered CSV export has no rows. Preserve the output for exports with rows.” Pi can now investigate without beginning implementation. Answer material questions in the conversation. Once the discussion is settled, use `/task next` to move toward Roadmap, or `/task accept` if a specific proposal is waiting for your approval.
 
 The phase indicator shows where you are; `/task status` gives more detail and `/task help` explains what input is needed when progress stops. If you leave Pi, `/task export-header` reopens the saved task session. To continue work explicitly paused by an interruption, use `/task resume`.
 

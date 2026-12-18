@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import {
   mkdtempSync,
   mkdirSync,
@@ -74,6 +75,7 @@ function fixture(
   const cwd = realpathSync(
     mkdtempSync(join(tmpdir(), "research-command-test-")),
   );
+  execFileSync("git", ["init", "-q", "-b", "main"], { cwd });
   const previousDir = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = cwd;
   t.after(() => {

@@ -91,6 +91,8 @@ function fixture(
   const temp = realpathSync(mkdtempSync(join(tmpdir(), "phase-context-test-")));
   const cwd = join(temp, "project");
   mkdirSync(cwd);
+  execFileSync("git", ["init", "-q", "-b", "main"], { cwd });
+  writeFileSync(join(cwd, ".git", "info", "exclude"), "/.agents/\n");
   const previousDir = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = temp;
   t.after(() => {
@@ -132,6 +134,10 @@ function fixture(
   const renameInputs: (string | undefined)[] = [];
   let uiMode: "print" | "tui" | "rpc" = "print";
   const checkpointPrompts: { title: string; options: string[] }[] = [];
+  const branchAnswers: Array<string | undefined> = [];
+  const taskIdAnswers: Array<string | undefined> = [];
+  const taskIdChoices: string[][] = [];
+  const taskIdChoiceAnswers: Array<string | undefined> = [];
   const taskStartPrompts: { title: string; options: string[] }[] = [];
   let widgetText = "";
   const taskStartAnswers: Array<string | undefined> = [];
@@ -301,11 +307,27 @@ function fixture(
     model: { provider: "fixture", contextWindow: 128_000, maxTokens: 4096 },
     ui: {
       getEditorText: () => editorText,
-      async input() {
+      async input(title: string) {
+        if (title === "Task ID") {
+          assert.ok(taskIdAnswers.length, "Unscripted task ID prompt");
+          return taskIdAnswers.shift();
+        }
         assert.ok(renameInputs.length, "Rename prompt opened unexpectedly");
         return renameInputs.shift();
       },
       async select(title: string, options: string[]) {
+        if (title === "Task ID from current branch") {
+          taskIdChoices.push(options);
+          assert.ok(taskIdChoiceAnswers.length, "Unscripted task ID chooser");
+          return taskIdChoiceAnswers.shift();
+        }
+        if (title.startsWith("Git branch for task ")) {
+          const answer = branchAnswers.length
+            ? branchAnswers.shift()
+            : options[0];
+          assert.ok(answer === undefined || options.includes(answer));
+          return answer;
+        }
         if (title.startsWith("Start task ")) {
           taskStartPrompts.push({ title, options });
           assert.ok(taskStartAnswers.length, `Unscripted chooser: ${title}`);
@@ -754,6 +776,10 @@ function fixture(
     checkpointAnswers,
     taskStartPrompts,
     taskStartAnswers,
+    branchAnswers,
+    taskIdAnswers,
+    taskIdChoices,
+    taskIdChoiceAnswers,
     settingsChoices,
     settingsAnswers,
     widgetText: () => widgetText,
@@ -1123,6 +1149,7 @@ it("shows status and Markdown by command while busy without repairing task state
   const state = readFileSync(f.statePath, "utf8");
   f.setBusy();
   const metadata = t.mock.method(fs, "lstat");
+  rmSync(join(f.cwd, ".git"), { recursive: true });
 
   await f.run("status");
   assert.equal(metadata.mock.callCount(), 0);
@@ -1213,6 +1240,7 @@ it("renders the grouped and colored status for preparation", async (t) => {
   const walks = () =>
     opens.mock.calls.filter(({ arguments: [path] }) => path === root).length;
   f.renderStatusOverlays({ scroll: true });
+  rmSync(join(f.cwd, ".git"), { recursive: true });
   await f.run("status");
   assert.equal(walks(), 1);
 
@@ -1300,7 +1328,7 @@ it("shows unavailable task size without losing the status window", async (t) => 
 
 it("shows the Git branch above the default mode and lists roadmap strategies", async (t) => {
   const f = fixture(t);
-  execFileSync("git", ["init", "-q", "-b", "feature/status"], { cwd: f.cwd });
+  execFileSync("git", ["switch", "-qc", "feature/status"], { cwd: f.cwd });
   await f.open(f.savedPhase("roadmap"));
   await f.run("status");
   const planning = f.notices.at(-1) ?? "";
@@ -2030,15 +2058,19 @@ it("copies the current conversation into Research and keeps the original session
   assert.equal(f.messages.at(-1)?.triggerTurn, true);
 });
 
-it("cancels task creation from the Research start chooser", async (t) => {
+it("cancels task creation from the Research start chooser before creating a branch", async (t) => {
   const f = fixture(t);
+  const git = initGit(f);
   f.setUiMode("tui");
+  f.branchAnswers.push(`Create branch ${id}`);
   f.taskStartAnswers.push(undefined);
 
   await f.run(`new ${id}`);
 
   assert.deepEqual(f.taskStartPrompts[0]?.options, ["Start fresh"]);
   assert.equal(existsSync(f.statePath), false);
+  assert.equal(git("branch", "--list", id), "");
+  assert.equal(git("branch", "--show-current"), "main");
   assert.deepEqual(f.switches, []);
 });
 
@@ -2624,63 +2656,21 @@ it(
   },
 );
 
-it("enters Commit without Git and waits for an explicit command without opening a dialog", async (t) => {
+it("keeps legacy non-Git task evidence readable without advancing or skipping Commit", async (t) => {
   const f = fixture(t);
-  await f.open(f.savedPhase("manual-review", { completedSteps: [1] }));
-  f.setUiMode("tui");
+  await f.open(f.savedPhase("commit", { completedSteps: [1] }));
+  rmSync(join(f.cwd, ".git"), { recursive: true });
   const diff = join(dirname(f.contextPath), "implementation-1.diff");
   writeFileSync(diff, "# example.ts\n");
-
-  await f.run("next");
-
-  assert.match(
-    f.messages.at(-1)?.content ?? "",
-    /Git repository not detected[^\n]*\n\n- `\/task next` — [^\n]+\n- `\/task accept` — [^\n]+$/,
-  );
-  assert.deepEqual(f.notices, []);
-  assert.deepEqual(f.dispatchedCommands, []);
-  assert.equal(f.state().phase, "commit");
-  assert.ok(existsSync(diff));
-});
-
-it("retains Commit evidence on a no-Git retry and cleans up only after explicit skip", async (t) => {
-  const f = fixture(t);
-  f.setUiMode("tui");
-  const baseline = join(dirname(f.statePath), "baseline");
-  await f.open(
-    f.savedPhase("commit", {
-      completedSteps: [1],
-      pendingBaselineDir: baseline,
-    }),
-  );
-  mkdirSync(baseline);
-  writeFileSync(join(baseline, "manifest.json"), "{}");
-  const baselines = join(dirname(f.statePath), "baselines");
-  const leftover = join(baselines, "implementation-leftover");
-  mkdirSync(leftover, { recursive: true });
-  writeFileSync(join(leftover, "manifest.json"), "{}");
-  const diff = join(dirname(f.contextPath), "implementation-1.diff");
-  const report = join(dirname(f.contextPath), "review-1-round-0.md");
-  writeFileSync(diff, "# example.ts\n");
-  writeFileSync(report, "# Review\n");
   const before = readFileSync(f.statePath, "utf8");
+
   await f.run("next");
-  assert.match(
-    f.messages.at(-1)?.content ?? "",
-    /Git repository not detected.*remains open/,
-  );
-  assert.equal(readFileSync(f.statePath, "utf8"), before);
-  assert.ok(
-    [baseline, leftover, diff, report].every((path) => existsSync(path)),
-  );
+  assert.match(f.notices.at(-1)!, /requires a Git working tree/);
   await f.run("accept");
-  assert.equal(f.state().phase, "complete");
-  assert.equal(f.state().pendingBaselineDir, undefined);
-  assert.ok(
-    [baseline, baselines, diff, report].every((path) => !existsSync(path)),
-  );
+  assert.match(f.notices.at(-1)!, /requires a Git working tree/);
+  assert.equal(readFileSync(f.statePath, "utf8"), before);
+  assert.ok(existsSync(diff));
   assert.ok(existsSync(f.contextPath));
-  assert.ok(existsSync(f.session()));
   assert.equal(f.modelCalls.length, 0);
 });
 
@@ -2698,6 +2688,105 @@ function initGit(f: Fixture) {
   git("commit", "-qm", "Baseline");
   return git;
 }
+
+it("requires consent to initialize Git before creating a Research task", async (t) => {
+  const f = fixture(t);
+  const dotGit = join(f.cwd, ".git");
+  rmSync(dotGit, { recursive: true });
+  writeFileSync(f.source, baselineSource);
+  await f.run(`new ${id}`);
+  assert.match(f.notices.at(-1)!, /requires a Git working tree/);
+  assert.ok(!existsSync(dotGit));
+
+  f.setUiMode("tui");
+  f.confirmationAnswers.push(false);
+  await f.run(`new ${id}`);
+  assert.ok(!existsSync(dotGit));
+  assert.ok(!existsSync(f.statePath));
+
+  f.confirmationAnswers.push(true);
+  f.taskStartAnswers.push("Start fresh");
+  await f.run(`new ${id}`);
+  assert.equal(f.state().phase, "research", f.notices.join("\n"));
+  const git = (...args: string[]) =>
+    execFileSync("git", args, {
+      cwd: f.cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trimEnd();
+  assert.throws(() => git("rev-parse", "--verify", "HEAD"));
+  assert.equal(git("ls-files", "--cached"), "");
+  assert.equal(readFileSync(f.source, "utf8"), baselineSource);
+});
+
+it("uses the current branch as the default task ID without switching branches", async (t) => {
+  const f = fixture(t);
+  const git = initGit(f);
+  git("switch", "-qc", "feature/export");
+  f.setUiMode("tui");
+  f.taskIdChoiceAnswers.push("Use feature-export");
+  f.taskStartAnswers.push("Start fresh");
+
+  await f.run("new");
+
+  assert.deepEqual(f.taskIdChoices, [
+    ["Use feature-export", "Enter a different task ID"],
+  ]);
+  assert.ok(
+    existsSync(
+      join(dirname(dirname(f.statePath)), "feature-export", "state.json"),
+    ),
+  );
+  assert.equal(git("branch", "--show-current"), "feature/export");
+});
+
+it("creates a normalized task branch and leaves existing branches and local edits intact", async (t) => {
+  const f = fixture(t);
+  const git = initGit(f);
+  const task = "Fix export.lock.";
+  const branch = "Fix-export.lock-task";
+  const previous = git("rev-parse", "HEAD");
+  git("branch", branch);
+  writeFileSync(f.source, "local change\n");
+  f.setUiMode("tui");
+  f.branchAnswers.push(`Create branch ${branch}`);
+  f.taskStartAnswers.push("Start fresh");
+  await f.run(`new "${task}"`);
+  assert.match(f.notices.at(-1)!, /already exists/);
+  assert.equal(git("branch", "--show-current"), "main");
+  const state = join(dirname(dirname(f.statePath)), task, "state.json");
+  assert.ok(!existsSync(state));
+
+  git("branch", "-D", branch);
+  f.branchAnswers.push(`Create branch ${branch}`);
+  f.taskStartAnswers.push("Start fresh");
+  await f.run(`new "${task}"`);
+  assert.ok(existsSync(state), f.notices.join("\n"));
+  assert.equal(git("branch", "--show-current"), branch);
+  assert.equal(git("rev-parse", "HEAD"), previous);
+  assert.equal(readFileSync(f.source, "utf8"), "local change\n");
+});
+
+it("starts Review Intake only on the current Git branch and never initializes Git", async (t) => {
+  const f = fixture(t);
+  const git = initGit(f);
+  git("switch", "-qc", "review-source");
+  git("switch", "-q", "--detach");
+  f.setUiMode("tui");
+  await f.run(`review ${id}`);
+  assert.match(f.notices.at(-1)!, /Check out a Git branch/);
+  assert.ok(!existsSync(f.statePath));
+  git("switch", "-q", "review-source");
+  await f.run(`review ${id}`);
+  assert.equal(f.state().phase, "review-intake");
+  assert.equal(git("branch", "--show-current"), "review-source");
+
+  rmSync(join(f.cwd, ".git"), { recursive: true });
+  await f.run("review another-task");
+  assert.match(f.notices.at(-1)!, /requires a Git working tree/);
+  assert.deepEqual(f.confirmations, []);
+  assert.ok(!existsSync(join(f.cwd, ".git")));
+});
 
 it("rejects scope arguments on the command that creates a Review Intake task", async (t) => {
   const f = fixture(t);
@@ -2947,7 +3036,7 @@ it("rejects branch Intake when local work overlaps the committed scope", async (
   );
 });
 
-it("reviews selected current files without a Git repository or a repair diff", async (t) => {
+it("reviews selected current files in Git without a HEAD commit or a repair diff", async (t) => {
   const f = fixture(t);
   writeFileSync(f.source, baselineSource);
   writeFileSync(join(f.cwd, "outside.ts"), "not selected\n");
@@ -3255,6 +3344,7 @@ it("introduces a draft roadmap without reporting a failed transition", async (t)
 
 it("starts guided steps without Preparation and waits again after automated review findings", async (t) => {
   const f = fixture(t);
+  const git = initGit(f);
   f.writeGlobalConfig({ mode: "guided" });
   f.setFinalizedRoadmap(roadmap + "2. **Add coverage** — Test the example.\n");
   await f.open(f.savedPhase("roadmap"));
@@ -3336,6 +3426,8 @@ it("starts guided steps without Preparation and waits again after automated revi
   await f.settle();
   assert.equal(f.state().phase, "commit", f.notices.join("\n"));
   assert.equal(f.state().sessions?.manualReview, undefined);
+  git("add", "example.ts");
+  git("commit", "-qm", "Finish the guided step");
   f.cancelNextSwitch();
   await f.run("accept");
   assert.equal(f.state().phase, "commit");
@@ -5335,76 +5427,68 @@ it("archives Manual Review before a repair turn can advance to another session",
   assert.ok(archivedAtKickoff, "Archive was missing when repair started");
 });
 
-for (const gitRepository of [false, true]) {
-  it(`archives revision metadata for a local baseline (Git: ${gitRepository})`, async (t) => {
-    const f = fixture(t);
-    await f.open(f.savedPhase("prepare"));
-    const git = gitRepository ? initGit(f) : undefined;
-    f.writeGlobalConfig({
-      mode: "planned",
-      autoCommit: false,
-    });
-    writeFileSync(f.source, "export const value = 2;\n");
-    await f.run("next");
-    assert.equal(f.state().phase, "implement", f.notices.join("\n"));
-    const reviewedHead = git?.("rev-parse", "HEAD") ?? null;
-    writeFileSync(f.source, "export const value = 3;\n");
-    writeFileSync(join(f.cwd, "new.ts"), "export const added = true;\n");
-    await f.run("next");
-    assert.equal(f.state().phase, "review", f.notices.join("\n"));
-    f.writeArtifact(
-      "review-1-round-0.md",
-      "# Review: step 1\n\n## Findings\n\nNo findings.\n",
-    );
-    f.writeState({ ...f.state(), reviewPending: false });
-    await f.run("next");
-    assert.equal(f.state().phase, "manual-review", f.notices.join("\n"));
-    if (git) {
-      git("commit", "--allow-empty", "-qm", "Move HEAD during Manual Review");
-      assert.notEqual(git("rev-parse", "HEAD"), reviewedHead);
-    }
-    await f.run("next");
-    assert.equal(f.state().phase, "commit", f.notices.join("\n"));
-    const history = join(dirname(f.statePath), "manual-review-history");
-    const [file] = readdirSync(history);
-    const record = JSON.parse(readFileSync(join(history, file), "utf8"));
-    assert.match(record.diff, /^-export const value = 2;$/m);
-    assert.deepEqual(record.diffRevision, {
-      gitHeadAtDiff: reviewedHead,
-      baselineKind: gitRepository
-        ? "git-with-local-changes"
-        : "non-git-snapshot",
-      baselinePaths: ["example.ts"],
-    });
+it("archives revision metadata for a Git baseline with local changes", async (t) => {
+  const f = fixture(t);
+  await f.open(f.savedPhase("prepare"));
+  const git = initGit(f);
+  f.writeGlobalConfig({
+    mode: "planned",
+    autoCommit: false,
   });
-}
+  writeFileSync(f.source, "export const value = 2;\n");
+  await f.run("next");
+  assert.equal(f.state().phase, "implement", f.notices.join("\n"));
+  const reviewedHead = git("rev-parse", "HEAD");
+  writeFileSync(f.source, "export const value = 3;\n");
+  writeFileSync(join(f.cwd, "new.ts"), "export const added = true;\n");
+  await f.run("next");
+  assert.equal(f.state().phase, "review", f.notices.join("\n"));
+  f.writeArtifact(
+    "review-1-round-0.md",
+    "# Review: step 1\n\n## Findings\n\nNo findings.\n",
+  );
+  f.writeState({ ...f.state(), reviewPending: false });
+  await f.run("next");
+  assert.equal(f.state().phase, "manual-review", f.notices.join("\n"));
+  git("commit", "--allow-empty", "-qm", "Move HEAD during Manual Review");
+  assert.notEqual(git("rev-parse", "HEAD"), reviewedHead);
+  await f.run("next");
+  assert.equal(f.state().phase, "commit", f.notices.join("\n"));
+  const history = join(dirname(f.statePath), "manual-review-history");
+  const [file] = readdirSync(history);
+  const record = JSON.parse(readFileSync(join(history, file), "utf8"));
+  assert.match(record.diff, /^-export const value = 2;$/m);
+  assert.deepEqual(record.diffRevision, {
+    gitHeadAtDiff: reviewedHead,
+    baselineKind: "git-with-local-changes",
+    baselinePaths: ["example.ts"],
+  });
+});
 
-for (const gitRepository of [false, true]) {
-  it(`excludes other tasks' review archives from implementation evidence (Git: ${gitRepository})`, async (t) => {
-    const f = fixture(t);
-    await f.open(f.savedPhase("prepare"));
-    if (gitRepository) initGit(f);
-    const otherHistory = join(
-      dirname(dirname(f.statePath)),
-      "other-task",
-      "manual-review-history",
-    );
-    mkdirSync(otherHistory, { recursive: true });
-    writeFileSync(join(otherHistory, "previous.json"), "Previously archived.");
-    await f.run("next");
-    assert.equal(f.state().phase, "implement", f.notices.join("\n"));
-    writeFileSync(join(otherHistory, "new.json"), "HISTORY_ONLY");
-    writeFileSync(f.source, "export const value = 2;\n");
-    await f.run("next");
-    assert.equal(f.state().phase, "review", f.notices.join("\n"));
-    const diff = readFileSync(
-      join(dirname(f.contextPath), "implementation-1.diff"),
-      "utf8",
-    );
-    assert.match(diff, /^\+export const value = 2;$/m);
-    assert.doesNotMatch(diff, /HISTORY_ONLY|manual-review-history/);
-  });
-}
+it("excludes other tasks' review archives from implementation evidence", async (t) => {
+  const f = fixture(t);
+  await f.open(f.savedPhase("prepare"));
+  initGit(f);
+  const otherHistory = join(
+    dirname(dirname(f.statePath)),
+    "other-task",
+    "manual-review-history",
+  );
+  mkdirSync(otherHistory, { recursive: true });
+  writeFileSync(join(otherHistory, "previous.json"), "Previously archived.");
+  await f.run("next");
+  assert.equal(f.state().phase, "implement", f.notices.join("\n"));
+  writeFileSync(join(otherHistory, "new.json"), "HISTORY_ONLY");
+  writeFileSync(f.source, "export const value = 2;\n");
+  await f.run("next");
+  assert.equal(f.state().phase, "review", f.notices.join("\n"));
+  const diff = readFileSync(
+    join(dirname(f.contextPath), "implementation-1.diff"),
+    "utf8",
+  );
+  assert.match(diff, /^\+export const value = 2;$/m);
+  assert.doesNotMatch(diff, /HISTORY_ONLY|manual-review-history/);
+});
 
 it("reviews changes to pre-existing local paths even when Git is now clean", async (t) => {
   const f = fixture(t);

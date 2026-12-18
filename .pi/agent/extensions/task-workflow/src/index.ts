@@ -304,7 +304,7 @@ function researchAllowedTools(pi: Pick<ExtensionAPI, "getAllTools">): string[] {
 const HELP = `Task workflow
 
 /task TASK-ID              Start or continue a task after confirmation
-/task new TASK-ID           Create a new task (choose fresh or copy current session)
+/task new [TASK-ID]         Create a task (default ID from the current Git branch)
 /task review TASK-ID        Start a planned task in Review Intake
 /task or /task list         List tasks in the current project
 /task list all              List tasks across indexed projects
@@ -330,7 +330,7 @@ Default hotkeys: Alt+N = next, Alt+A = accept, Alt+S = status, Alt+W = show.
 Configure or disable them with task-workflow.hotkeys in settings.json; use /hotkeys to inspect active bindings.
 
 Quote an ID containing spaces, for example: /task "TASK 100500".
-Starting or opening a specific task requires an explicit ID.
+A new task requires a Git working tree. /task new derives a default ID from the current branch.
 /task delete moves task data to the OS trash by default; permanent deletion is configurable.
 Code outside a recognized task directory remains untouched.
 Research gathers task context and investigates the code in one saved Pi session. Later phases use their own sessions.
@@ -346,11 +346,9 @@ In guided mode, Implementation waits for your requests. Use /task next to start 
 Guided findings return without starting repairs; planned findings may start repairs automatically.
 In Manual Review, use /task next or /task accept to accept a settled result. Switching to guided returns to Implementation and requires a fresh Review.
 Commit-message generation failures stay in commit; /task next retries them.
-Without Git, /task next retries detection; /task accept skips the commit and continues.
 With manual commits, /task next checks that the reviewed versions were committed.
 If the reviewed paths have no uncommitted changes, /task accept can accept differences from review.
 Use /task resume to continue an interrupted run or pending review in the active task. After an interruption, discuss in the saved phase without advancing; /task resume restores normal workflow behavior.
-/task next leaves Commit when its requirements are met. Without Git, /task accept skips Commit and continues.
 Use Pi's normal progress and cancellation controls during implementation and review.
 Use /task next when discussion is settled; use /task accept to agree to proposals and advance.
 Agreement is implied by /task accept; add a note only to clarify a choice or decision.
@@ -1315,6 +1313,34 @@ function taskProgress(state: TaskState): string {
     /* Review may be missing or stale. */
   }
   return `Reviewing step ${step}${total ? `/${total}` : ""}${findings}`;
+}
+
+const MISSING_WORKFLOW_GIT =
+  "Task workflow requires a Git working tree. Existing task files can still be inspected.";
+
+function requireWorkflowGit(root: string): void {
+  if (!hasGitRepository(root)) throw new Error(MISSING_WORKFLOW_GIT);
+}
+
+function currentGitBranch(root: string): string | undefined {
+  try {
+    const ref = git(root, ["symbolic-ref", "--quiet", "HEAD"]);
+    return ref.startsWith("refs/heads/")
+      ? ref.slice("refs/heads/".length)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function taskBranchName(root: string, id: string): string {
+  const normalized = id.replace(/ +|\.{2,}/g, "-").replace(/\.+$/, "");
+  const branch =
+    normalized === "HEAD" || normalized.endsWith(".lock")
+      ? normalized + "-task"
+      : normalized;
+  git(root, ["check-ref-format", "--branch", branch]);
+  return branch;
 }
 
 function requireTask(
@@ -3330,7 +3356,7 @@ function phaseKickoff(state: TaskState, phase: Phase, step: number): string {
   if (phase === "manual-review")
     return `The automated review is complete. This is the manual review phase for step ${step}. Read ${stepResultPath(state, step)} if relevant and available. ${manualReviewInput(state, step)} Do not edit project code. Use task_write_artifact for any agreed task-artifact updates. Use /task next when the discussion is settled; use /task accept to approve a proposed solution. Findings return to implementation; an empty review proceeds to commit.`;
   if (phase === "commit")
-    return `Review has been accepted. This is the separate commit phase for step ${step}. Check the commit result shown in this session; if generation failed, use /task next to retry. Commit the reviewed files if a manual commit is pending, then use /task next to continue. If Git is unavailable, /task next retries detection and /task accept skips the commit and continues.`;
+    return `Review has been accepted. This is the separate commit phase for step ${step}. Check the commit result shown in this session; if generation failed, use /task next to retry. Commit the reviewed files if a manual commit is pending, then use /task next to continue.`;
   return `Review step ${step}. ${reviewRoundScope(state, step, isGuided(state))} Inspect relevant project code. Save the review at ${reviewPath(state, step)} using task_write_artifact with artifact "review", step ${step}, and operation "create" (or "replace" if revising an existing report). Do not edit project code or advance the workflow. Discuss findings with me and update their statuses only after we agree.`;
 }
 
@@ -3613,7 +3639,7 @@ function resumeKickoff(state: TaskState): string {
   if (state.phase === "commit")
     return state.commitReady
       ? `Resume the separate commit phase for step ${state.currentStep}. Revisit the saved commit result, do not change project code, state, or implementation diffs, and wait for /task next before continuing. Task-artifact edits remain available through task_write_artifact.`
-      : `Resume the separate commit phase for step ${state.currentStep}. The commit result is not ready; use /task next to generate or retry it. If Git is unavailable, /task accept skips the commit and continues.`;
+      : `Resume the separate commit phase for step ${state.currentStep}. The commit result is not ready; use /task next to generate or retry it.`;
   const step = state.awaitingReview || state.currentStep;
   const reviewReport = reviewPath(state, step);
   const reviewReminder =
@@ -3724,6 +3750,7 @@ async function resumeTaskSession(
     throw new Error(
       `Task ${state.id} is complete; there is no phase to resume.`,
     );
+  requireWorkflowGit(state.projectRoot);
   if (!ctx.isIdle())
     throw new Error(
       "Wait for Pi to finish or cancel its current run before resuming a task.",
@@ -3896,16 +3923,12 @@ async function beginImplementation(
     throw new Error(
       `The design for current step ${step} is missing. Discuss it in this session before starting implementation.`,
     );
-  const gitRepository =
-    target.pendingGitRepository ?? hasGitRepository(state.projectRoot);
+  requireWorkflowGit(state.projectRoot);
   const baselineClean =
     target.pendingAutoCommitEligible ??
-    (!target.pendingBaselineDir &&
-      gitRepository &&
-      changedPaths(state).length === 0);
+    (!target.pendingBaselineDir && changedPaths(state).length === 0);
   if (
     !target.pendingBaselineDir &&
-    gitRepository &&
     effectiveSetting(state, "autoCommit") &&
     !baselineClean
   )
@@ -3917,11 +3940,8 @@ async function beginImplementation(
   try {
     baseline = target.pendingBaselineDir
       ? loadBaseline(target.pendingBaselineDir)
-      : await captureBaseline(
-          state,
-          gitRepository,
-          effectiveConfig(state),
-          (message) => ctx.ui.setStatus("task-baseline", message),
+      : await captureBaseline(state, effectiveConfig(state), (message) =>
+          ctx.ui.setStatus("task-baseline", message),
         );
   } finally {
     ctx.ui.setStatus("task-baseline", undefined);
@@ -3957,7 +3977,6 @@ async function beginImplementation(
         ...updates,
         stepModes: { ...target.stepModes, [String(step)]: mode },
         pendingBaselineDir: baseline.directory,
-        pendingGitRepository: gitRepository,
         pendingAutoCommitEligible: baselineClean,
       },
     );
@@ -4012,6 +4031,7 @@ async function saveReviewScope(
   state: TaskState,
   selection: ReviewScopeSelection,
 ) {
+  requireWorkflowGit(state.projectRoot);
   validateTaskContextDirectory(state.projectRoot, state.id, taskDir(state));
   const config = effectiveConfig(state);
   const previous = state.reviewSource;
@@ -4024,14 +4044,9 @@ async function saveReviewScope(
     let sameSource: boolean;
     if (selection.source === "files") {
       const filePaths = resolveReviewFilePaths(state, selection.paths);
-      newBaseline = await captureBaseline(
-        state,
-        false,
-        config,
-        undefined,
-        true,
+      newBaseline = await captureBaseline(state, config, undefined, {
         filePaths,
-      );
+      });
       source = {
         filePaths,
         include: config.include,
@@ -4124,12 +4139,9 @@ function intakeBaselineSettings(
   state: TaskState,
   baseline: Baseline,
 ): Partial<TaskState> {
-  const gitRepository = hasGitRepository(state.projectRoot);
   return {
     pendingBaselineDir: baseline.directory,
-    pendingGitRepository: gitRepository,
-    pendingAutoCommitEligible:
-      gitRepository && changedPaths(state).length === 0,
+    pendingAutoCommitEligible: changedPaths(state).length === 0,
   };
 }
 
@@ -4176,13 +4188,9 @@ async function leaveReviewIntake(
     );
   const stepBaseline =
     baseline ??
-    (await captureBaseline(
-      state,
-      true,
-      effectiveConfig(state),
-      undefined,
-      false,
-    ));
+    (await captureBaseline(state, effectiveConfig(state), undefined, {
+      skipLocalChanges: true,
+    }));
   const excluded = fileScope ? [] : source.excludedLocalPaths;
   let switched = false;
   try {
@@ -4573,9 +4581,6 @@ async function transitionNeedsInput(
     !effectiveConfig(state).backgroundModels?.openQuestionsCheck
   )
     return false;
-
-  if (state.phase === "commit" && !hasGitRepository(state.projectRoot))
-    return true;
 
   const researchContext =
     state.phase === "research" ? readResearchContext(state) : undefined;
@@ -5429,18 +5434,8 @@ async function prepareCommitPhase(
   let result: string;
   let commitPendingFiles: string[] | undefined;
   let commitPendingHashes: Record<string, string | null> | undefined;
-  if (!hasGitRepository(state.projectRoot)) {
-    await sendResult(
-      [
-        "Git repository not detected. The commit phase remains open.",
-        "",
-        "- `/task next` — check again for a Git repository",
-        "- `/task accept` — skip the commit and continue",
-      ].join("\n"),
-    );
-    setPhaseWidget(appVersion, ctx, state, true);
-    return;
-  } else if (!state.pendingFiles?.length) {
+  requireWorkflowGit(state.projectRoot);
+  if (!state.pendingFiles?.length) {
     result =
       "No code changes were produced, so there is no commit message to propose.";
   } else {
@@ -5556,40 +5551,9 @@ async function finishCommitPhase(
   state: TaskState,
   acceptReviewDifferences: boolean,
 ): Promise<boolean> {
-  if (
-    state.commitReady &&
-    state.commitResult?.includes("No Git repository; commit skipped")
-  ) {
-    state.commitReady = false;
-    state.commitResult = undefined;
-    state.commitPendingFiles = undefined;
-    state.commitPendingHashes = undefined;
-    if (hasGitRepository(state.projectRoot)) {
-      const diffPath = join(
-        taskDir(state),
-        `implementation-${state.currentStep}.diff`,
-      );
-      const diff = existsSync(diffPath) ? readFileSync(diffPath, "utf8") : "";
-      const files = [...diff.matchAll(/^# (.+)$/gm)].map((match) => match[1]);
-      if (!files.length)
-        throw new Error(
-          "The previous no-Git commit result cannot be retried because the implementation diff has no file list. Review the task diff before proceeding.",
-        );
-      state.pendingFiles = [...new Set(files)];
-      state.pendingHashes = Object.fromEntries(
-        state.pendingFiles.map((file) => [
-          file,
-          reviewFileHash(state.projectRoot, file),
-        ]),
-      );
-    }
-    saveState(state);
-  }
+  requireWorkflowGit(state.projectRoot);
   if (!state.commitReady) {
-    if (
-      autoCommitNeedsFreshReview(state) &&
-      hasGitRepository(state.projectRoot)
-    )
+    if (autoCommitNeedsFreshReview(state))
       return restartReviewForLegacyAutoCommit(ctx, state);
     await prepareCommitPhase(
       appVersion,
@@ -5656,7 +5620,6 @@ async function finishCommitPhase(
     pendingHashes: undefined,
     pendingSummary: undefined,
     pendingAutoCommitEligible: undefined,
-    pendingGitRepository: undefined,
     pendingDiffRevision: undefined,
     reviewRound: undefined,
     reviewSnapshot: undefined,
@@ -7116,6 +7079,10 @@ export default function taskExtension(
         reason:
           "This task session is not the active phase. Use /task TASK-ID to continue the current session.",
       };
+    if (!hasGitRepository(state.projectRoot))
+      return READ_TOOLS.includes(event.toolName)
+        ? undefined
+        : { block: true, reason: MISSING_WORKFLOW_GIT };
     if (commitDraftPending(state) && commitDraftOffered(ctx)) {
       if (
         event.toolName === "read" ||
@@ -7182,9 +7149,11 @@ export default function taskExtension(
     if (taskLink(ctx)) {
       pi.setActiveTools(
         active
-          ? state.phase === "implement" && isGuided(state)
-            ? GUIDED_READ_TOOLS
-            : phaseActiveTools(pi, effectiveConfig(state), state.phase)
+          ? !hasGitRepository(state.projectRoot)
+            ? READ_TOOLS
+            : state.phase === "implement" && isGuided(state)
+              ? GUIDED_READ_TOOLS
+              : phaseActiveTools(pi, effectiveConfig(state), state.phase)
           : [],
       );
     }
@@ -7255,6 +7224,7 @@ export default function taskExtension(
     const active = state && sessionMatches(ctx, state);
     const submittedThisTurn = !!session && session === submittedCommitSession;
     if (submittedThisTurn) submittedCommitSession = undefined;
+    if (active && !hasGitRepository(state.projectRoot)) return;
     if (event.aborted && active && state.phase !== "complete" && session) {
       state.interruptedSession = session;
       if (state.phase === "review") state.reviewPending = true;
@@ -7347,6 +7317,11 @@ export default function taskExtension(
     if (!sessionMatches(ctx, state)) {
       event.systemPromptOptions.selectedTools = [];
       event.systemPromptOptions.sections.task_workflow = `This is an archived task session. The active phase is ${state.phase}. Do not edit files. Use /task ${state.id} to continue.`;
+      return;
+    }
+    if (!hasGitRepository(state.projectRoot)) {
+      event.systemPromptOptions.selectedTools = READ_TOOLS;
+      event.systemPromptOptions.sections.task_workflow = MISSING_WORKFLOW_GIT;
       return;
     }
     if (
@@ -7522,6 +7497,7 @@ export default function taskExtension(
           claimTaskTransition();
           const note = rawArgs.slice(replanPrefix[0].length).trim();
           const state = requireTask(ctx);
+          requireWorkflowGit(state.projectRoot);
           if (note === "cancel")
             await finishReplan(appVersion, ctx, state, false);
           else await startReplan(ctx, state, note);
@@ -7576,7 +7552,7 @@ export default function taskExtension(
           throw new Error(`Use /task TASK-ID instead of /task ${command}.`);
         if (command === "skip-commit")
           throw new Error(
-            "/task skip-commit was removed. During commit, use /task next to retry Git detection or /task accept to skip the commit and continue.",
+            "/task skip-commit was removed. Use /task next to verify the reviewed commit.",
           );
         if (command === "log" || command === "abort")
           throw new Error(
@@ -7602,6 +7578,7 @@ export default function taskExtension(
           )
             throw new Error("Usage: /task mode (planned|guided) [STEP]");
           const state = requireTask(ctx);
+          requireWorkflowGit(state.projectRoot);
           claimTaskTransition();
 
           await changeStepMode(
@@ -8255,14 +8232,64 @@ export default function taskExtension(
         }
         if (!command || command === "new" || command === "review") {
           const intake = command === "review";
-          if (args.length !== 1 || !args[0] || args[0].startsWith("--"))
+          const inferId = command === "new" && args.length === 0;
+          if (
+            !inferId &&
+            (args.length !== 1 || !args[0] || args[0].startsWith("--"))
+          )
             throw new Error(
               intake
                 ? "Usage: /task review TASK-ID"
-                : "A task ID is required. Usage: /task TASK-ID",
+                : command === "new"
+                  ? "Usage: /task new [TASK-ID]"
+                  : "Usage: /task TASK-ID",
             );
           const root = projectRoot(ctx.cwd);
-          const id = args[0];
+          const ensureGit = async () => {
+            if (hasGitRepository(root)) return true;
+            if (intake || ctx.mode !== "tui")
+              throw new Error(MISSING_WORKFLOW_GIT);
+            if (
+              !(await ctx.ui.confirm(
+                "Initialize Git?",
+                `Run git init in ${root} to create a task? No files will be staged or committed.`,
+              ))
+            )
+              return false;
+            git(root, ["init"]);
+            requireWorkflowGit(root);
+            return true;
+          };
+          let id = args[0];
+          if (inferId) {
+            if (!(await ensureGit())) return;
+            const branch = currentGitBranch(root);
+            const suggested = branch
+              ?.replace(/[^A-Za-z0-9._-]+/g, "-")
+              .replace(/^[^A-Za-z0-9]+/, "");
+            if (ctx.mode === "tui") {
+              const useBranch = suggested ? `Use ${suggested}` : undefined;
+              const choice = useBranch
+                ? await ctx.ui.select("Task ID from current branch", [
+                    useBranch,
+                    "Enter a different task ID",
+                  ])
+                : "Enter a task ID";
+              if (!choice) return;
+              const entered =
+                choice === useBranch
+                  ? suggested
+                  : await ctx.ui.input("Task ID");
+              if (entered === undefined) return;
+              id = entered;
+            } else {
+              if (!suggested)
+                throw new Error(
+                  "No task ID can be inferred. Use /task new TASK-ID on a Git branch.",
+                );
+              id = suggested;
+            }
+          }
           validateTaskId(id);
           const artifactDir = parseArtifactDir(root, id);
           const taskRuntime = parseRuntimeDir(root, id);
@@ -8313,6 +8340,26 @@ export default function taskExtension(
             throw new Error(
               `Runtime directory already exists without task state: ${taskRuntime}`,
             );
+          if (!inferId && !(await ensureGit())) return;
+          const branch = currentGitBranch(root);
+          let newBranch: string | undefined;
+          if (!intake && (!inferId || !branch) && ctx.mode === "tui") {
+            const stay = branch ? `Stay on ${branch}` : undefined;
+            const name = taskBranchName(root, id);
+            const create = `Create branch ${name}`;
+            const choice = await ctx.ui.select(
+              `Git branch for task ${id}`,
+              stay ? [stay, create] : [create],
+            );
+            if (!choice) return;
+            if (choice === create) newBranch = name;
+          } else if (!branch) {
+            throw new Error(
+              intake
+                ? "Check out a Git branch before starting Review Intake."
+                : "No current Git branch. Check one out or create a branch with /task new TASK-ID in the terminal UI.",
+            );
+          }
           const contextPath = join(artifactDir, "context.md");
           const entry = intake ? "review-intake" : "research";
           const state: TaskState = {
@@ -8339,6 +8386,7 @@ export default function taskExtension(
             if (!choice) return;
             copyCurrentSession = choice === "Copy current session";
           }
+          if (newBranch) git(root, ["switch", "-c", newBranch]);
           mkdirSync(artifactDir, { recursive: true });
           mkdirSync(taskRuntime, { recursive: true });
           const ignoredRuntime = ignoreRuntimeDirectory(root, taskRuntime);
@@ -8360,7 +8408,7 @@ export default function taskExtension(
           saveState(state);
           try {
             rememberTask(state, taskStatePath(state));
-            if (hasGitRepository(state.projectRoot) && !ignoredRuntime)
+            if (!ignoredRuntime)
               ctx.ui.notify(
                 `Could not add ${taskRuntime} to .git/info/exclude; add it to .gitignore to keep local task state out of Git.`,
                 "warning",
@@ -8413,6 +8461,8 @@ export default function taskExtension(
           return;
         }
         const state = acceptState ?? requireTask(ctx);
+        if (command === "next" || command === "accept")
+          requireWorkflowGit(state.projectRoot);
         if (
           state.phase === "replan" &&
           (command === "next" || command === "accept")
@@ -8486,20 +8536,12 @@ export default function taskExtension(
               throw new Error(
                 "The commit phase does not accept approval notes.",
               );
-            if (command === "accept") {
-              if (!hasGitRepository(state.projectRoot)) {
-                state.commitPendingFiles = undefined;
-                state.commitPendingHashes = undefined;
-                state.commitReady = true;
-                state.commitResult = `Commit intentionally skipped by user for step ${state.currentStep}.`;
-                saveState(state);
-              } else if (
-                !state.commitReady &&
-                effectiveSetting(state, "autoCommit")
-              ) {
-                throw new Error("Use /task next to retry auto-commit.");
-              }
-            }
+            if (
+              command === "accept" &&
+              !state.commitReady &&
+              effectiveSetting(state, "autoCommit")
+            )
+              throw new Error("Use /task next to retry auto-commit.");
             sessionReplaced = await finishCommitPhase(
               appVersion,
               pi,

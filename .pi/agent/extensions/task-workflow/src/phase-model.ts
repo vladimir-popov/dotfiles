@@ -51,9 +51,11 @@ export type SessionRefs = {
 
 /** Provenance captured when the step diff is generated, not when review closes. */
 export type DiffRevision = {
-  /** Full Git commit used for clean paths; null without a resolvable HEAD. */
+  /** Full Git commit used for clean paths; null for file scopes or an unborn branch. */
   gitHeadAtDiff: string | null;
-  baselineKind: "git-clean" | "git-with-local-changes" | "non-git-snapshot";
+  /** Provenance of the baseline; non-git-snapshot is retained for older records. */
+  baselineKind:
+    "git-clean" | "git-with-local-changes" | "file-scope" | "non-git-snapshot";
   /** Changed paths whose before state came from the local baseline manifest. */
   baselinePaths: string[];
 };
@@ -96,7 +98,6 @@ export type TaskState = {
   pendingHashes?: Record<string, string | null>;
   pendingSummary?: string;
   pendingAutoCommitEligible?: boolean;
-  pendingGitRepository?: boolean;
   pendingBaselineDir?: string;
   /** Provenance for the current implementation diff, absent for legacy rounds. */
   pendingDiffRevision?: DiffRevision;
