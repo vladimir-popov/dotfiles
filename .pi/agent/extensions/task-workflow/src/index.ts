@@ -3077,7 +3077,7 @@ function phaseHint(state: TaskState): string {
       : "Say what to review: uncommitted changes, changes relative to a Git ref, or current files.";
   if (state.phase === "implement")
     return isGuided(state)
-      ? "Send the next instruction, use /task next for Review, or /task mode planned to discuss delegation."
+      ? "Waiting for your input. Tell Pi what to change; use /task next for Review or /task mode planned to discuss delegation."
       : "Ready for review? Use /task next. To take over, press Escape if needed, then /task mode guided.";
   if (state.phase === "review")
     return state.reviewPaused

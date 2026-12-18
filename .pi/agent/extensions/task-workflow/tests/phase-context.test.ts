@@ -3390,6 +3390,7 @@ it("introduces a draft roadmap without reporting a failed transition", async (t)
 
 it("starts guided steps without Preparation and waits again after automated review findings", async (t) => {
   const f = fixture(t);
+  f.setUiMode("tui");
   const git = initGit(f);
   f.setFinalizedRoadmap(
     roadmap.replace("1. ", "1. [guided] ") +
@@ -3405,6 +3406,10 @@ it("starts guided steps without Preparation and waits again after automated revi
   assert.equal(f.state().phase, "implement", f.notices.join("\n"));
   assert.ok(existsSync(join(baseline, "manifest.json")));
   assert.equal(f.state().sessions?.prepare, undefined);
+  assert.match(
+    f.widgetText(),
+    /Waiting for your input\. Tell Pi what to change/,
+  );
   assert.equal(f.messages.length, 1);
   assert.equal(f.messages[0].triggerTurn, false);
   assert.match(f.messages[0].content, /context\.md.*roadmap\.md/);

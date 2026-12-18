@@ -22,6 +22,11 @@
   mode. New steps default to Planned unless Guided is selected. `/task mode` explains
   available changes and their effects without calling a model.
 
+## 2.18.2
+
+- Show an explicit waiting-for-input hint above the editor when entering
+  Implementation in guided mode.
+
 ## 2.18.1
 
 - Show phase tools in `/task status` without listing every registered Pi tool.
