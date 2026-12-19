@@ -7,7 +7,25 @@ import {
   TASK_PHASES,
 } from "../src/phase-model.ts";
 import { parseRoadmapItems, withRoadmapMode } from "../src/roadmap-replan.ts";
-import { decideModeChange } from "../src/step-mode.ts";
+import { decideModeChange, migrateLegacyStepModes } from "../src/step-mode.ts";
+
+test("migrates legacy roadmap tags and defaults idempotently without changing explicit modes", () => {
+  const saved = state({
+    phase: "implement",
+    currentStep: 2,
+    completedSteps: [1],
+    stepModes: { "1": "planned" },
+  });
+  const roadmap =
+    "# Roadmap\n\n1. [guided] **One** — scope.\n2. **Two** — scope.\n";
+  const migrated = migrateLegacyStepModes(saved, roadmap, "guided");
+  assert.deepEqual(migrated.stepModes, { "1": "planned", "2": "guided" });
+  assert.deepEqual(
+    migrateLegacyStepModes(migrated, roadmap, "planned"),
+    migrated,
+  );
+  assert.deepEqual(saved.completedSteps, [1]);
+});
 
 test("explains and executes the same active-step switches in every phase", () => {
   for (const phase of TASK_PHASES) {

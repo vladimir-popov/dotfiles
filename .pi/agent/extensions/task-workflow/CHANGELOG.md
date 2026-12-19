@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.19.1
+
+- Require a complete, unique ID-based coverage assessment for the spec inventory; retain covered rows and bind exemptions to requirement IDs and the exact specification digest.
+- Give each reviewed step a durable `step-evidence-N.md` implementation receipt. Missing or incomplete receipts make coverage uncertain; receipts are preserved after Review cleanup.
+- Bind final Commit verification to its Git branch, history, and reviewed file contents/modes. Stale Git state blocks coverage without creating another commit.
+- Materialize missing modes on older approved roadmap steps from saved tags and legacy defaults when a task is opened; new steps remain Planned by default.
+- Include Git executable mode in Review digests when `core.filemode` enables it; older content-only digests require fresh Review for regular files.
+- Save `state.json` through a same-directory temporary file and atomic replacement, preserving the previous state when a write fails; record Complete before deleting recovery artifacts.
+
 ## 2.19.0
 
 - Check specification coverage after the final Commit in both Planned and Guided mode.

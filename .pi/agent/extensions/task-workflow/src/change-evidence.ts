@@ -751,7 +751,17 @@ function fileHash(root: string, file: string): string | null {
     return `symlink:${createHash("sha256")
       .update(readlinkSync(path, { encoding: "buffer" }))
       .digest("hex")}`;
-  return createHash("sha256").update(readFileSync(path)).digest("hex");
+  const filemode = (() => {
+    try {
+      return (
+        git(root, ["config", "--bool", "--get", "core.filemode"]) !== "false"
+      );
+    } catch {
+      return true;
+    }
+  })();
+  const mode = filemode && entry.mode & 0o111 ? "100755" : "100644";
+  return `${mode}:${createHash("sha256").update(readFileSync(path)).digest("hex")}`;
 }
 
 /** Hash the worktree entry with its type, including symlink or missing entries. */
@@ -791,7 +801,8 @@ export function matchesManualCommitHash(
   if (actual === expected) return true;
   if (expected === null) return actual === "missing";
   if (!isLegacyReviewDigest(expected)) return false;
-  if (actual === `file:${expected}`) return true;
+  // A legacy content-only digest cannot prove the executable bit. Require a fresh
+  // Review rather than treating an old snapshot as equivalent to the new mode-aware hash.
   if (!actual.startsWith("symlink:")) return false;
   // Older ready Commit states stored the digest of the file the symlink resolved to.
   // Keep that comparison only for legacy expectations, never for link-aware hashes.

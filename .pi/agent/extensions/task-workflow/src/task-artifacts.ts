@@ -47,6 +47,11 @@ export function stepResultPath(state: TaskState, n: number): string {
   return join(taskDir(state), `step-result-${n}.md`);
 }
 
+/** Return the durable implementation and Review evidence path for one step. */
+export function stepEvidencePath(state: TaskState, n: number): string {
+  return join(taskDir(state), `step-evidence-${n}.md`);
+}
+
 /** Return paths for earlier step results that exist on disk. */
 export function previousStepResultPaths(
   state: TaskState,
@@ -68,7 +73,13 @@ export function reviewPath(
 
 /** Standard task artifact categories; custom artifacts are selected separately. */
 export type ArtifactKind =
-  "context" | "spec" | "roadmap" | "step" | "step-result" | "review";
+  | "context"
+  | "spec"
+  | "roadmap"
+  | "step"
+  | "step-result"
+  | "step-evidence"
+  | "review";
 
 /** Resolve a standard artifact path; selecting it does not authorize access. */
 export function artifactPath(
@@ -83,6 +94,8 @@ export function artifactPath(
     return reviewPath(state, step || state.awaitingReview || state.currentStep);
   if (kind === "step-result")
     return stepResultPath(state, step || state.currentStep);
+  if (kind === "step-evidence")
+    return stepEvidencePath(state, step || state.currentStep);
   return stepPath(state, step || state.currentStep);
 }
 
@@ -159,7 +172,7 @@ export function applyTaskArtifact(
   }
   if (step !== undefined && (kind === "context" || kind === "roadmap"))
     throw new Error(
-      "The step argument is only valid for step, step-result, and review artifacts.",
+      "The step argument is only valid for step, step-result, step-evidence, and review artifacts.",
     );
   const targetStep =
     kind === "review"
@@ -198,7 +211,7 @@ export function writeGeneratedArtifact(
 ): { path: string; targetStep: number } {
   if (step !== undefined && (kind === "context" || kind === "roadmap"))
     throw new Error(
-      "The step argument is only valid for step, step-result, and review artifacts.",
+      "The step argument is only valid for step, step-result, step-evidence, and review artifacts.",
     );
   const targetStep =
     kind === "review"

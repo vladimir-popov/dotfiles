@@ -90,6 +90,9 @@ export type TaskState = {
   pendingDiffRevision?: DiffRevision;
   commitPendingFiles?: string[];
   commitPendingHashes?: Record<string, string | null>;
+  /** Reviewed paths retained for the final Git verification witness after auto-commit. */
+  commitSourceFiles?: string[];
+  commitSourceHashes?: Record<string, string | null>;
   commitReady?: boolean;
   /** Message submitted by the Commit turn, retained until the outcome is saved. */
   commitDraft?: string;
@@ -98,7 +101,13 @@ export type TaskState = {
   commitResult?: string;
   /** Final Commit was verified; retry coverage or advance a follow-up without redoing Commit. */
   commitVerified?: true;
-  /** Latest blocking assessment, numbered for explicit user decisions. */
+  /** Git identity and reviewed file state captured before the final coverage request. */
+  commitVerification?: {
+    head: string | null;
+    branch: string;
+    files: Record<string, string>;
+  };
+  /** Latest complete coverage assessment, including covered requirements. */
   coverageReport?: CoverageReport;
   /** Explicit user exemptions, retained across follow-up steps and specification revisions. */
   coverageExemptions?: CoverageExemption[];

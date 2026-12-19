@@ -1,4 +1,11 @@
-import { existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { setSessionFor, TASK_PHASES, type TaskState } from "./phase-model.ts";
 
@@ -111,10 +118,25 @@ export function loadState(path: string, maintainLegacyFiles = true): TaskState {
   return data;
 }
 
-/** Write state to its canonical path; the runtime directory must already exist. */
+/** Write state atomically to its canonical path; the runtime directory must already exist. */
 export function saveState(state: TaskState): void {
   const path = taskStatePath(state);
-  writeFileSync(path, `${JSON.stringify(state, null, 2)}\n`, "utf8");
+  const temporary = `${path}.${process.pid}.${Math.random().toString(16).slice(2)}.tmp`;
+  try {
+    writeFileSync(temporary, `${JSON.stringify(state, null, 2)}\n`, {
+      encoding: "utf8",
+      flag: "wx",
+      mode: 0o600,
+    });
+    renameSync(temporary, path);
+  } catch (error) {
+    try {
+      rmSync(temporary, { force: true });
+    } catch {
+      // Preserve the write/rename error; recovery can remove an orphaned temp file.
+    }
+    throw error;
+  }
 }
 
 /** Recognize a current or historical state path lexically, without checking the filesystem. */

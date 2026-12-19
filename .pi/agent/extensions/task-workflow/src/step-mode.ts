@@ -1,4 +1,29 @@
 import type { Phase, TaskState, WorkflowMode } from "./phase-model.ts";
+import { parseRoadmapItems } from "./roadmap-replan.ts";
+
+/** Materialize legacy mode precedence into explicit approved per-step state.
+ * @param state Saved task state.
+ * @param roadmap Approved roadmap Markdown.
+ * @param legacyDefault Effective task mode from the pre-2.19 configuration.
+ * @returns A migrated copy; existing explicit per-step values always win.
+ */
+export function migrateLegacyStepModes(
+  state: TaskState,
+  roadmap: string,
+  legacyDefault: WorkflowMode,
+): TaskState {
+  if (state.phase === "research" || state.phase === "roadmap") return state;
+  const items = parseRoadmapItems(roadmap);
+  const stepModes = { ...(state.stepModes ?? {}) };
+  let changed = false;
+  for (const item of items) {
+    const key = String(item.number);
+    if (stepModes[key]) continue;
+    stepModes[key] = item.mode ?? legacyDefault;
+    changed = true;
+  }
+  return changed ? { ...state, stepModes } : state;
+}
 
 /** A step-mode request, or the alternative to show when no mode was requested. */
 export type ModeDecision =

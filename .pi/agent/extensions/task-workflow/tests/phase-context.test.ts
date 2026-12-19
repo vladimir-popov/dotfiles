@@ -20,6 +20,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { it, type TestContext } from "node:test";
 import taskPackage from "../package.json" with { type: "json" };
+import { reviewFileHash } from "../src/change-evidence.ts";
 import { taskExtension } from "./load-task-extension.ts";
 
 const id = "context-test";
@@ -166,8 +167,16 @@ function fixture(
         ...values,
       }),
     );
-  const writeArtifact = (name: string, content: string) =>
+  const writeArtifact = (name: string, content: string) => {
     writeFileSync(join(artifacts, name), content);
+    if (/^review-(\d+)-round-\d+\.md$/.test(name)) {
+      const [, step] = name.match(/^review-(\d+)-round-\d+\.md$/)!;
+      writeFileSync(
+        join(artifacts, `step-evidence-${step}.md`),
+        `## Step\n${step}\n\n## Requirements addressed\nreq-example: Task requirements.\n\n## Implemented behavior\nFixture implementation result.\n\n## Checks and results\nFixture checks passed.\n\n## Limitations and unresolved issues\nNone known.\n\n## User-approved deviations\nNone recorded.\n\n## Git revision\nNot applicable in fixture.\n`,
+      );
+    }
+  };
   const messages: Delivered[] = [];
   const notices: string[] = [];
   const confirmations: { title: string; description: string }[] = [];
@@ -602,25 +611,27 @@ function fixture(
         });
         if (transitionFailure && systemPrompt.startsWith("You decide whether"))
           return { ...transitionFailure, content: [] };
-        if (systemPrompt.startsWith("Assess specification coverage"))
+        if (systemPrompt.startsWith("Assess specification coverage")) {
+          const coverageInput = JSON.parse(
+            request.messages[0].content[0].text,
+          ) as { requirements: Array<{ id: string; requirement: string }> };
           return {
             stopReason: "stop",
             content: [
               {
                 type: "text",
                 text: JSON.stringify({
-                  requirements: [
-                    {
-                      requirement: "Task requirements.",
-                      status: "covered",
-                      reason: "Fixture confirms completion.",
-                      artifacts: ["step-1.md"],
-                    },
-                  ],
+                  requirements: coverageInput.requirements.map((item) => ({
+                    ...item,
+                    status: "covered",
+                    reason: "Fixture confirms completion.",
+                    artifacts: ["step-evidence-1.md"],
+                  })),
                 }),
               },
             ],
           };
+        }
         const text = systemPrompt.startsWith("You decide whether")
           ? JSON.stringify({
               openQuestions: transitionQuestions,
@@ -679,6 +690,11 @@ function fixture(
     writeArtifact("note.md", noteMarker);
     writeArtifact("roadmap.md", roadmap);
     writeArtifact("step-1.md", "# Preparation draft\n");
+    if (phase === "commit" && (more.completedSteps ?? []).includes(1))
+      writeArtifact(
+        "step-evidence-1.md",
+        "## Step\n1\n\n## Requirements addressed\nreq-example: Task requirements.\n\n## Implemented behavior\nFixture implementation result.\n\n## Checks and results\nFixture checks passed.\n\n## Limitations and unresolved issues\nNone known.\n\n## User-approved deviations\nNone recorded.\n\n## Git revision\nNot applicable in fixture.\n",
+      );
     const linkPhase = phase === "complete" ? "commit" : phase;
     const file = join(runtime, `${linkPhase}.jsonl`);
     const step = more.currentStep ?? 1;
@@ -2662,7 +2678,7 @@ it(
     const f = fixture(t);
     await f.open(f.savedPhase("review", { reviewPending: true }));
     const before = readFileSync(f.statePath, "utf8");
-    chmodSync(f.statePath, 0o444);
+    chmodSync(dirname(f.statePath), 0o555);
     try {
       await assert.rejects(
         f.editArtifact({
@@ -2681,7 +2697,7 @@ it(
       );
       assert.equal(readFileSync(f.statePath, "utf8"), before);
     } finally {
-      chmodSync(f.statePath, 0o644);
+      chmodSync(dirname(f.statePath), 0o755);
     }
   },
 );
@@ -3580,6 +3596,27 @@ it("shows contextual mode help without editing state, artifacts, or sessions or 
     await help(),
     /Complete[\s\S]*Completed steps cannot change mode/,
   );
+});
+
+it("migrates a legacy task default and tagged modes once when reopening", async (t) => {
+  const f = fixture(t);
+  f.setUiMode("tui");
+  const session = f.savedPhase("implement", {
+    stepModes: undefined,
+    currentStep: 1,
+    completedSteps: [],
+  });
+  writeFileSync(
+    join(dirname(f.statePath), "config.json"),
+    JSON.stringify({ mode: "guided" }),
+  );
+  await f.open(session);
+  assert.deepEqual(f.state().stepModes, { "1": "guided" });
+  const first = readFileSync(f.statePath, "utf8");
+  await f.open(session);
+  assert.equal(readFileSync(f.statePath, "utf8"), first);
+  await f.run("mode guided");
+  assert.match(f.notices.at(-1)!, /already guided/);
 });
 
 it("uses the fixed default and independent mode tags in one roadmap", async (t) => {
@@ -5964,6 +6001,19 @@ it("accepts omitted reviewed files only after the reviewed paths are clean", asy
   assert.equal(git("status", "--porcelain"), "?? unrelated.ts");
 });
 
+it("includes Git's executable mode in review evidence when core.filemode is enabled", (t) => {
+  const f = fixture(t);
+  initGit(f);
+  const file = join(f.cwd, "mode.txt");
+  writeFileSync(file, "same contents\\n");
+  const before = reviewFileHash(f.cwd, "mode.txt");
+  chmodSync(file, 0o755);
+  const after = reviewFileHash(f.cwd, "mode.txt");
+  assert.notEqual(after, before);
+  execFileSync("git", ["config", "core.filemode", "false"], { cwd: f.cwd });
+  assert.equal(reviewFileHash(f.cwd, "mode.txt"), before);
+});
+
 it("rejects a committed symlink in place of a newly reviewed regular file", async (t) => {
   const f = fixture(t);
   await f.open(f.savedPhase("prepare"));
@@ -5983,7 +6033,7 @@ it("rejects a committed symlink in place of a newly reviewed regular file", asyn
   const digest = createHash("sha256").update(baselineSource).digest("hex");
   assert.equal(
     f.state().commitPendingHashes?.["reviewed.ts"],
-    `file:${digest}`,
+    `file:100644:${digest}`,
   );
   rmSync(path);
   symlinkSync("example.ts", path);
@@ -6132,6 +6182,7 @@ it("finishes planned Commit with the title-only message submitted by the Commit 
     "review-1-round-0.md",
     "# Review: step 1\n\n## Findings\n\nNo findings.\n",
   );
+  durableFiles.push("step-evidence-1.md");
   f.writeState({ ...f.state(), reviewPending: false });
   const beforeCommit = f.messages.length;
   const beforeCommitCalls = f.modelCalls.length;

@@ -485,6 +485,46 @@ export function createTaskConfig<Color>(
     writeScopedConfig(path, { ...readScopedConfig(path), deleteMode: mode });
   }
 
+  /** Recover only the legacy default mode for one-time migration of saved tasks. */
+  function effectiveLegacyMode(state: TaskState): "planned" | "guided" {
+    const { settings } = settingsFile();
+    const global = settings["task-workflow"];
+    const selectedProfile = (() => {
+      const selector = settings.profile;
+      if (typeof selector !== "string" || !selector) return undefined;
+      const match = ENV_REFERENCE.exec(selector);
+      const name = match ? (process.env[match[1]] ?? "") : selector;
+      const profiles = settings.profiles;
+      return name && profiles && typeof profiles === "object"
+        ? (profiles as Record<string, unknown>)[name]
+        : undefined;
+    })();
+    const readRawMode = (path: string): unknown => {
+      if (!existsSync(path)) return undefined;
+      const raw = JSON.parse(readFileSync(path, "utf8")) as Record<
+        string,
+        unknown
+      >;
+      return raw.mode;
+    };
+    const globalMode =
+      global && typeof global === "object" && !Array.isArray(global)
+        ? (global as Record<string, unknown>).mode
+        : undefined;
+    const profileMode =
+      selectedProfile &&
+      typeof selectedProfile === "object" &&
+      !Array.isArray(selectedProfile)
+        ? (selectedProfile as Record<string, unknown>).mode
+        : undefined;
+    const value =
+      readRawMode(taskConfigPath(state)) ??
+      readRawMode(projectConfigPath(state.projectRoot)) ??
+      profileMode ??
+      globalMode;
+    return value === "guided" ? "guided" : "planned";
+  }
+
   /** Resolve the configured auto-commit setting. */
   function effectiveAutoCommit(state: TaskState): boolean {
     return effectiveConfig(state).autoCommit ?? false;
@@ -703,6 +743,7 @@ export function createTaskConfig<Color>(
     effectiveDeletionMode,
     setTaskDeletionMode,
     effectiveAutoCommit,
+    effectiveLegacyMode,
     readConfig,
     readSelectedProfile,
     configuredHotkeys,

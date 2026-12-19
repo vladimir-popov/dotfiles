@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {
   mkdtempSync,
   mkdirSync,
+  chmodSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -55,6 +56,35 @@ test("saves version-1 state explicitly at the current canonical path", (t) => {
     message: `Invalid task state: ${path}`,
   });
 });
+
+test(
+  "failed atomic state writes preserve the previous state",
+  { skip: process.getuid?.() === 0 },
+  (t) => {
+    const root = mkdtempSync(join(tmpdir(), "task-state-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const dir = join(root, ".agents", "task-workflow", "sample");
+    mkdirSync(dir, { recursive: true });
+    const state = {
+      version: 1 as const,
+      id: "sample",
+      projectRoot: root,
+      contextPath: join(dir, "context", "context.md"),
+      phase: "research" as const,
+      currentStep: 1,
+      completedSteps: [],
+    };
+    saveState(state);
+    const previous = readFileSync(taskStatePath(state), "utf8");
+    chmodSync(dir, 0o555);
+    try {
+      assert.throws(() => saveState({ ...state, phase: "roadmap" }));
+      assert.equal(readFileSync(taskStatePath(state), "utf8"), previous);
+    } finally {
+      chmodSync(dir, 0o755);
+    }
+  },
+);
 
 test("recognizes historical layout and normalizes legacy manual review without writing", (t) => {
   const root = mkdtempSync(join(tmpdir(), "task-state-"));

@@ -13,13 +13,18 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { reviewFileHash } from "../src/change-evidence.ts";
 import type { TaskState, WorkflowMode } from "../src/phase-model.ts";
-import type { CoverageInput } from "../src/specification-coverage.ts";
+import {
+  extractSpecificationRequirements,
+  parseCoverageReport,
+  type CoverageInput,
+} from "../src/specification-coverage.ts";
 import { taskExtension } from "./load-task-extension.ts";
 
 const requirement =
   "Export UTF-8 CSV with headers in both foreground and background.";
 const originalRoadmap = "# Roadmap\n\n1. **Export** — Implement CSV export.\n";
 const covered = {
+  id: extractSpecificationRequirements(requirement)[0].id,
   requirement,
   status: "covered",
   reason: "Both paths were delivered.",
@@ -36,6 +41,63 @@ const uncertain = {
   reason:
     "The design includes headers, but the artifacts do not establish they were delivered.",
 };
+
+test("coverage parser requires one unique assessment for every inventory ID", () => {
+  const spec = "# Specification\nFirst requirement.\n\nSecond requirement.\n";
+  const requirements = extractSpecificationRequirements(spec);
+  const input: CoverageInput = {
+    task: { id: "test", phase: "commit", currentStep: 1, completedSteps: [1] },
+    artifacts: { "spec.md": spec },
+    requirements,
+    missingEvidenceSteps: [],
+    exemptions: [],
+    specificationDigest: "digest",
+  };
+  const row = (item: (typeof requirements)[number]) => ({
+    ...item,
+    status: "covered",
+    reason: "Implementation evidence supports this.",
+    artifacts: [],
+  });
+  assert.throws(
+    () =>
+      parseCoverageReport(
+        JSON.stringify({ requirements: [row(requirements[0])] }),
+        input,
+      ),
+    /invalid response/,
+  );
+  assert.throws(
+    () =>
+      parseCoverageReport(
+        JSON.stringify({
+          requirements: [row(requirements[0]), row(requirements[0])],
+        }),
+        input,
+      ),
+    /invalid response/,
+  );
+  assert.throws(
+    () =>
+      parseCoverageReport(
+        JSON.stringify({
+          requirements: [
+            row(requirements[0]),
+            row({ id: "unknown", requirement: "Unknown" }),
+          ],
+        }),
+        input,
+      ),
+    /invalid response/,
+  );
+  assert.equal(
+    parseCoverageReport(
+      JSON.stringify({ requirements: requirements.map(row) }),
+      input,
+    ).requirements.length,
+    2,
+  );
+});
 
 type Host = Parameters<typeof taskExtension>[0];
 type Command = Parameters<Host["registerCommand"]>[1];
@@ -82,6 +144,10 @@ function fixture(
   );
   write("context.md", "# Technical context\n\nUse UTF-8.\n");
   write("step-1.md", "# Design\n\nExport and verify CSV output.\n");
+  write(
+    "step-evidence-1.md",
+    `## Step\n1\n\n## Requirements addressed\n${requirement}\n\n## Implemented behavior\nBoth export paths produce CSV.\n\n## Checks and results\nTests passed.\n\n## Limitations and unresolved issues\nNone known.\n\n## User-approved deviations\nNone recorded.\n\n## Git revision\nNot applicable in fixture.\n`,
+  );
   write("roadmap.md", originalRoadmap);
   writeFileSync(
     join(runtime, "config.json"),
@@ -286,6 +352,10 @@ for (const mode of ["planned", "guided"] as const) {
       }
       await task.run("next");
       assert.equal(task.state().phase, "complete", task.notices.join("\n"));
+      assert.equal(
+        task.state().coverageReport?.requirements[0].status,
+        "covered",
+      );
       assert.equal(task.git("rev-list", "--count", "HEAD"), "2");
       assert.equal(task.requests.length, 1);
       assert.deepEqual(Object.keys(task.requests[0].artifacts).sort(), [
@@ -293,6 +363,7 @@ for (const mode of ["planned", "guided"] as const) {
         "roadmap.md",
         "spec.md",
         "step-1.md",
+        "step-evidence-1.md",
       ]);
       assert.equal(task.requests[0].task.stepModes?.[1], mode);
     });
@@ -319,6 +390,47 @@ for (const row of [
   });
 }
 
+test("missing implementation evidence forces covered assessments to uncertain", async (t) => {
+  const task = fixture(t);
+  task.write("step-evidence-1.md", "");
+  task.respond(() => ({ requirements: [covered] }));
+  await task.run("next");
+  assert.equal(task.state().phase, "commit");
+  assert.equal(task.state().coverageReport?.blockers[0].status, "uncertain");
+});
+
+test("reverting a verified implementation prevents a later coverage pass from completing", async (t) => {
+  const task = fixture(t, { commit: "auto" });
+  task.respond(() => ({ requirements: [missing] }));
+  await task.run("next");
+  assert.equal(task.state().phase, "commit");
+  const legacyCheckpoint = task.state();
+  delete legacyCheckpoint.commitVerification;
+  delete legacyCheckpoint.commitSourceFiles;
+  delete legacyCheckpoint.commitSourceHashes;
+  task.persist(legacyCheckpoint);
+  task.git("revert", "--no-edit", "HEAD");
+  task.respond(() => ({ requirements: [covered] }));
+  await task.run("next");
+  assert.equal(task.state().phase, "commit");
+  assert.match(
+    task.notices.join("\\n"),
+    /old Commit result changed after verification/,
+  );
+});
+
+test("a Git change during the background coverage request invalidates its reply", async (t) => {
+  const task = fixture(t, { commit: "auto" });
+  task.respond(() => {
+    task.git("revert", "--no-edit", "HEAD");
+    return { requirements: [covered] };
+  });
+  await task.run("next");
+  assert.equal(task.state().phase, "commit");
+  assert.equal(task.state().coverageReport, undefined);
+  assert.match(task.notices.join("\\n"), /verified implementation changed/);
+});
+
 test("an automatically dispatched no-change close checks only once until explicitly retried", async (t) => {
   const task = fixture(t, { mode: "guided", autoAdvance: true });
   task.respond(() => ({ requirements: [missing] }));
@@ -342,7 +454,9 @@ test("an explicit exemption survives reopening and is applied by the orchestrato
   await task.run("coverage exempt 1");
   assert.equal(task.state().coverageExemptions?.[0].requirement, requirement);
   await task.run("next");
-  assert.deepEqual(task.requests[1].exemptions, [requirement]);
+  assert.deepEqual(task.requests[1].exemptions, [
+    { requirementId: covered.id, requirement },
+  ]);
   assert.equal(task.state().phase, "complete", task.notices.join("\n"));
 });
 
@@ -356,7 +470,12 @@ test("editing the specification invalidates the displayed report and prior exemp
   await task.run("coverage exempt 1");
   assert.match(task.notices.at(-1)!, /spec\.md changed/);
   task.respond(() => ({
-    requirements: [{ ...missing, requirement: changed }],
+    requirements: [
+      {
+        ...missing,
+        ...extractSpecificationRequirements(changed)[0],
+      },
+    ],
   }));
   await task.run("next");
   assert.deepEqual(task.requests[1].exemptions, []);
@@ -402,6 +521,10 @@ test("coverage follow-ups use approved replan, preserve step 1, and check again 
   assert.equal(task.git("rev-parse", "HEAD"), head);
   assert.equal(task.state().sessions?.commit?.[1], commitSession);
   task.write("step-result-2.md", "Background exports now include headers.\n");
+  task.write(
+    "step-evidence-2.md",
+    "## Step\n2\n\n## Requirements addressed\nBackground export requirement.\n\n## Implemented behavior\nBackground exports include headers.\n\n## Checks and results\nTests passed.\n\n## Limitations and unresolved issues\nNone known.\n\n## User-approved deviations\nNone recorded.\n\n## Git revision\nNot applicable in fixture.\n",
+  );
   task.atFollowUpCommit();
   task.respond(() => ({
     requirements: [

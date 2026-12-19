@@ -55,18 +55,19 @@ New tasks use project-local storage:
         ├── spec.md
         ├── roadmap.md
         ├── step-N.md                  # Approved design, planned mode
-        ├── step-result-N.md           # Optional durable handoff
+        ├── step-result-N.md           # Optional reusable knowledge handoff
+        ├── step-evidence-N.md          # Durable implementation/review receipt
         ├── review-N-round-M.md        # Active-step report
         └── implementation-N.diff      # Active-step diff
 ```
 
-The context directory can also contain supporting notes, saved roadmap drafts, or a Review Intake preview (`review-original.diff` or `review-files.md`). Completing a step removes its temporary implementation diff and automated review reports and releases its baseline. Completing the final step removes the baseline directory. Saved sessions, designs, and durable handoffs remain. [Manual Review history](verification.md#manual-review-is-deliberation-not-a-new-snapshot) is stored outside the context directory and is removed with the task.
+The context directory can also contain supporting notes, saved roadmap drafts, or a Review Intake preview (`review-original.diff` or `review-files.md`). Completing a step removes its temporary implementation diff and automated review reports and releases its baseline. Completing the final step removes the baseline directory. Saved sessions, designs, reusable handoffs, and implementation evidence receipts remain. [Manual Review history](verification.md#manual-review-is-deliberation-not-a-new-snapshot) is stored outside the context directory and is removed with the task.
 
 The extension recognizes historical tasks under `.agents/projects/<task-id>/`; project settings still live in `.agents/task-workflow/config.json`. The shared index is under `~/.pi/agent/task-workflow-index/` (or under `PI_CODING_AGENT_DIR`). It points discovery to known roots; it doesn't represent a recursive scan of the disk. These directories hold local task data; exclude them with `.gitignore` if appropriate. See [Commands](commands.md#deletion-and-index-recovery) for what can be listed, moved, or deleted.
 
 ## Editing artifact files
 
-`task_write_artifact` selects the path for standard kinds `context`, `spec`, `roadmap`, `step`, `step-result`, and `review`, using the relevant step or round where applicable. For custom artifacts, specify a Markdown basename that does not collide with standard names. Every call specifies an operation:
+`task_write_artifact` selects the path for standard kinds `context`, `spec`, `roadmap`, `step`, `step-result`, `step-evidence`, and `review`, using the relevant step or round where applicable. For custom artifacts, specify a Markdown basename that does not collide with standard names. Every call specifies an operation:
 
 | Operation | Contract |
 | --- | --- |
@@ -75,4 +76,4 @@ The extension recognizes historical tasks under `.agents/projects/<task-id>/`; p
 | `replace_text` | Replace one unique, exact, partial `oldText` match in an existing file. Reject missing, ambiguous, or whole-file matches. |
 | `replace` | Replace the entire content of an existing file. |
 
-`oldText` is accepted only for `replace_text`. Writes are atomic at the file level, are confined to task Markdown files, and reject symlinks and non-regular files. The fixed context directory and its ancestors must be real directories. The tool cannot target project code, `state.json`, implementation diffs, or saved sessions. Its availability is separate from permission to edit project code; see [Architecture](architecture.md#tools-are-a-phase-policy-not-a-sandbox).
+`oldText` is accepted only for `replace_text`. Writes are atomic at the file level, are confined to task Markdown files, and reject symlinks and non-regular files. The fixed context directory and its ancestors must be real directories. The tool cannot target project code, `state.json`, implementation diffs, or saved sessions. `step-evidence-N.md` is a compact, durable record from Review; it is separate from optional `step-result-N.md`, which carries reusable knowledge. Its availability is separate from permission to edit project code; see [Architecture](architecture.md#tools-are-a-phase-policy-not-a-sandbox).

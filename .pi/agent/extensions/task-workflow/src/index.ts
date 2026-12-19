@@ -113,6 +113,7 @@ import {
   MODE_PHASE_LABELS,
   type ModeBlocker,
   type ModeDecision,
+  migrateLegacyStepModes,
 } from "./step-mode.ts";
 import { formatTaskContextStats } from "./task-context-stats.ts";
 import {
@@ -158,6 +159,7 @@ import {
   specPath,
   stepPath,
   stepResultPath,
+  stepEvidencePath,
   writeGeneratedArtifact,
   type ArtifactKind,
 } from "./task-artifacts.ts";
@@ -166,6 +168,7 @@ import {
   describeCoverageBlockers,
   parseCoverageReport,
   readCoverageInput,
+  extractSpecificationRequirements,
 } from "./specification-coverage.ts";
 import {
   git,
@@ -213,6 +216,7 @@ const {
   effectiveConfig,
   effectiveDeletionMode,
   effectiveAutoCommit,
+  effectiveLegacyMode,
   parseStatusColor,
   readConfig,
   readSelectedProfile,
@@ -1385,6 +1389,30 @@ function requireTask(
   }
   if (root !== linked.projectRoot)
     throw new Error(projectMismatchMessage(linked, root, link.statePath));
+  if (linked.phase !== "research" && linked.phase !== "roadmap") {
+    const roadmap = roadmapPath(linked);
+    try {
+      if (lstatSync(roadmap).isFile()) {
+        const markdown = readFileSync(roadmap, "utf8");
+        const needsMigration = parseRoadmapItems(markdown).some(
+          ({ number }) => !linked.stepModes?.[String(number)],
+        );
+        if (needsMigration) {
+          const migrated = migrateLegacyStepModes(
+            linked,
+            markdown,
+            effectiveLegacyMode(linked),
+          );
+          if (migrated !== linked) {
+            Object.assign(linked, migrated);
+            saveState(linked);
+          }
+        }
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
   const currentSession = ctx.sessionManager.getSessionFile();
   const phaseMatches =
     link.phase === linked.phase ||
@@ -3373,7 +3401,13 @@ function phaseKickoff(state: TaskState, phase: Phase, step: number): string {
     return `The automated review is complete. This is the manual review phase for step ${step}. Read ${stepResultPath(state, step)} if relevant and available. ${manualReviewInput(state, step)} Do not edit project code. Use task_write_artifact for any agreed task-artifact updates. Use /task next when the discussion is settled; use /task accept to approve a proposed solution. Findings return to implementation; an empty review proceeds to commit.`;
   if (phase === "commit")
     return `Review has been accepted. This is the separate commit phase for step ${step}. Check the commit result shown in this session; if generation failed, use /task next to retry. Commit the reviewed files if a manual commit is pending, then use /task next to continue.`;
-  return `Review step ${step}. ${reviewRoundScope(state, step, isGuided(state))} Inspect relevant project code. Save the review at ${reviewPath(state, step)} using task_write_artifact with artifact "review", step ${step}, and operation "create" (or "replace" if revising an existing report). Do not edit project code or advance the workflow. Discuss findings with me and update their statuses only after we agree.`;
+  const requirements = existsSync(specPath(state))
+    ? extractSpecificationRequirements(readFileSync(specPath(state), "utf8"))
+    : [];
+  const requirementList = requirements.length
+    ? `The stable spec requirement IDs and exact excerpts are:\n${requirements.map(({ id, requirement }) => `- ${id}: ${requirement}`).join("\n")}`
+    : "No normative requirement inventory is available yet.";
+  return `Review step ${step}. ${reviewRoundScope(state, step, isGuided(state))} Inspect relevant project code. Save the review at ${reviewPath(state, step)} using task_write_artifact with artifact "review", step ${step}, and operation "create" (or "replace" if revising an existing report). Also create or replace the durable result evidence at ${stepEvidencePath(state, step)} using artifact "step-evidence". Base it on the implementation you inspected and checks actually run, not only the design. ${requirementList} Include headings Step, Requirements addressed (list applicable requirement IDs and exact excerpts; use an empty/none statement if not applicable), Implemented behavior, Checks and results, Limitations and unresolved issues, User-approved deviations (or None recorded), and Git revision (or explain why no commit applies). Do not invent checks, findings, or prior history. Do not edit project code or advance the workflow. Discuss findings with me and update their statuses only after we agree.`;
 }
 
 const { switchPhase, continueTaskSession, ensurePhaseSession } =
@@ -5560,6 +5594,8 @@ async function prepareCommitPhase(
   }
   state.commitPendingFiles = commitPendingFiles;
   state.commitPendingHashes = commitPendingHashes;
+  state.commitSourceFiles = [...(state.pendingFiles ?? [])];
+  state.commitSourceHashes = { ...(state.pendingHashes ?? {}) };
   delete state.commitDraft;
   state.commitResult = result;
   state.commitReady = true;
@@ -5622,6 +5658,260 @@ async function restartReviewForLegacyAutoCommit(
   }
 }
 
+function assertCommittedAutoResultCurrent(state: TaskState): void {
+  const committed = state.commitResult?.match(
+    /Committed step \d+ as ([a-f0-9]{7,40})\b/i,
+  )?.[1];
+  if (!committed) return;
+  let commit: string;
+  try {
+    commit = git(state.projectRoot, ["rev-parse", `${committed}^{commit}`]);
+    git(state.projectRoot, [
+      "merge-base",
+      "--is-ancestor",
+      commit,
+      git(state.projectRoot, ["rev-parse", "HEAD"]),
+    ]);
+  } catch {
+    throw new Error(
+      "The auto-commit recorded for this step is no longer in Git history. Restore it or re-review the step before continuing; no commit was created.",
+    );
+  }
+  const files = state.commitSourceFiles ?? [];
+  if (
+    !files.length &&
+    state.commitSourceHashes &&
+    Object.keys(state.commitSourceHashes).length
+  )
+    throw new Error(
+      "The auto-commit checkpoint is missing its reviewed path list. Restore the verified Git state before continuing.",
+    );
+  for (const file of files) {
+    if (
+      state.commitSourceHashes?.[file] === undefined ||
+      reviewFileHash(state.projectRoot, file) !== state.commitSourceHashes[file]
+    )
+      throw new Error(
+        `The auto-committed result changed before coverage verification (${file}). Restore it or re-review and recommit it.`,
+      );
+    try {
+      git(state.projectRoot, ["diff", "--quiet", commit, "--", file]);
+    } catch {
+      throw new Error(
+        `Git no longer contains the auto-committed result for ${file}. Restore it or re-review and recommit it.`,
+      );
+    }
+  }
+}
+
+function captureCommitVerification(
+  state: TaskState,
+): NonNullable<TaskState["commitVerification"]> {
+  let head: string | null;
+  try {
+    head = git(state.projectRoot, ["rev-parse", "HEAD"]);
+  } catch {
+    head = null;
+  }
+  let branch: string;
+  try {
+    branch = git(state.projectRoot, ["symbolic-ref", "--quiet", "HEAD"]);
+  } catch {
+    branch = "detached";
+  }
+  const files = Object.fromEntries(
+    [
+      ...new Set([
+        ...(state.commitPendingFiles ?? []),
+        ...(state.commitSourceFiles ?? []),
+        ...(state.pendingFiles ?? []),
+      ]),
+    ]
+      .sort()
+      .map((file) => [file, reviewFileHash(state.projectRoot, file)]),
+  );
+  return { head, branch, files };
+}
+
+function recoverLegacyCommitVerification(
+  state: TaskState,
+): NonNullable<TaskState["commitVerification"]> {
+  const result = state.commitResult ?? "";
+  const committed = result.match(
+    /Committed step \d+ as ([a-f0-9]{7,40})\b/i,
+  )?.[1];
+  let head: string;
+  const files = new Set<string>();
+  if (committed) {
+    try {
+      head = git(state.projectRoot, ["rev-parse", `${committed}^{commit}`]);
+      git(state.projectRoot, [
+        "merge-base",
+        "--is-ancestor",
+        head,
+        git(state.projectRoot, ["rev-parse", "HEAD"]),
+      ]);
+    } catch {
+      throw new Error(
+        "The old verified Commit is no longer in Git history. Restore the verified state or re-review the result before continuing; no commit was created.",
+      );
+    }
+    for (const file of git(state.projectRoot, [
+      "diff-tree",
+      "--root",
+      "--no-commit-id",
+      "--name-only",
+      "-r",
+      "-z",
+      head,
+    ]).split("\0"))
+      if (file) files.add(file);
+    for (const file of files) {
+      try {
+        git(state.projectRoot, ["diff", "--quiet", head, "--", file]);
+      } catch {
+        throw new Error(
+          `The old Commit result changed after verification (${file}). Restore it or re-review and recommit it before continuing.`,
+        );
+      }
+    }
+  } else {
+    const expected = {
+      ...(state.commitPendingHashes ?? {}),
+      ...(state.commitSourceHashes ?? {}),
+      ...(state.pendingHashes ?? {}),
+    };
+    const paths = [
+      ...new Set([
+        ...(state.commitPendingFiles ?? []),
+        ...(state.commitSourceFiles ?? []),
+        ...(state.pendingFiles ?? []),
+      ]),
+    ];
+    if (
+      paths.some(
+        (file) =>
+          expected[file] === undefined ||
+          reviewFileHash(state.projectRoot, file) !== expected[file],
+      ) ||
+      (!paths.length && !/no code changes/i.test(result))
+    )
+      throw new Error(
+        "The old Commit checkpoint does not contain mode-aware evidence sufficient to recover safely. Re-review the result or restore its reviewed Git state before continuing; no commit was created.",
+      );
+    const current = captureCommitVerification(state);
+    head = current.head ?? "";
+    for (const file of paths) files.add(file);
+    if (!head)
+      throw new Error(
+        "The old Commit checkpoint has no Git revision to verify. Restore its reviewed state before continuing; no commit was created.",
+      );
+  }
+  const branch = (() => {
+    try {
+      return git(state.projectRoot, ["symbolic-ref", "--quiet", "HEAD"]);
+    } catch {
+      return "detached";
+    }
+  })();
+  return {
+    head,
+    branch,
+    files: Object.fromEntries(
+      [...files]
+        .sort()
+        .map((file) => [file, reviewFileHash(state.projectRoot, file)]),
+    ),
+  };
+}
+
+function recordStepEvidenceRevision(state: TaskState): void {
+  const path = stepEvidencePath(state, state.currentStep);
+  if (!existsSync(path)) return;
+  const info = lstatSync(path);
+  if (info.isSymbolicLink() || !info.isFile())
+    throw new Error(`Refusing to update unsafe step evidence: ${path}`);
+  const content = readFileSync(path, "utf8");
+  const lines = content.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  const headingIndex = lines.findIndex((line) =>
+    /^## Git revision\s*$/i.test(line.trim()),
+  );
+  if (headingIndex < 0) return;
+  let endIndex = headingIndex + 1;
+  while (endIndex < lines.length && !/^##\s/.test(lines[endIndex])) endIndex++;
+  let head: string;
+  try {
+    head = git(state.projectRoot, ["rev-parse", "HEAD"]);
+  } catch {
+    head = "Not applicable (no Git commit exists for this result).";
+  }
+  const updated = [
+    ...lines.slice(0, headingIndex + 1),
+    `${head}\n`,
+    ...lines.slice(endIndex),
+  ].join("");
+  if (updated !== content)
+    writeGeneratedArtifact(state, "step-evidence", updated, state.currentStep);
+}
+
+function assertCommitVerificationCurrent(state: TaskState): void {
+  const verified = state.commitVerification;
+  if (!verified)
+    throw new Error(
+      "The saved Commit verification has no Git witness. Restore the reviewed result and verify Commit again before continuing.",
+    );
+  const branch = (() => {
+    try {
+      return git(state.projectRoot, ["symbolic-ref", "--quiet", "HEAD"]);
+    } catch {
+      return "detached";
+    }
+  })();
+  if (branch !== verified.branch)
+    throw new Error(
+      "The Git branch changed after Commit verification. Return to the verified branch and retry; no new commit was created.",
+    );
+  let head: string | null;
+  try {
+    head = git(state.projectRoot, ["rev-parse", "HEAD"]);
+  } catch {
+    head = null;
+  }
+  if (head !== verified.head) {
+    if (!verified.head || !head)
+      throw new Error(
+        "HEAD changed after Commit verification. Restore the verified Git state and retry; no new commit was created.",
+      );
+    try {
+      git(state.projectRoot, [
+        "merge-base",
+        "--is-ancestor",
+        verified.head,
+        head,
+      ]);
+    } catch {
+      throw new Error(
+        "The verified Commit is no longer in HEAD history. Restore the verified Git state and retry; no new commit was created.",
+      );
+    }
+  }
+  for (const [file, expected] of Object.entries(verified.files)) {
+    if (reviewFileHash(state.projectRoot, file) !== expected)
+      throw new Error(
+        `The verified implementation changed after Commit (${file}). Restore the reviewed result or re-review and recommit it before continuing.`,
+      );
+    if (head) {
+      try {
+        git(state.projectRoot, ["diff", "--quiet", head, "--", file]);
+      } catch {
+        throw new Error(
+          `Git has staged or unstaged changes to the verified path ${file}. Restore the verified state or review the change before continuing.`,
+        );
+      }
+    }
+  }
+}
+
 async function checkSpecificationCoverage(
   appVersion: string,
   pi: ExtensionAPI,
@@ -5629,6 +5919,7 @@ async function checkSpecificationCoverage(
   state: TaskState,
 ): Promise<boolean> {
   try {
+    assertCommitVerificationCurrent(state);
     const input = readCoverageInput(state);
     if (!input) return true;
     const evidence = JSON.stringify(input);
@@ -5670,6 +5961,7 @@ async function checkSpecificationCoverage(
         `The specification coverage request did not finish (${reply.stopReason}).`,
       );
     const fresh = requireTask(ctx, false);
+    assertCommitVerificationCurrent(fresh);
     if (
       !sessionMatches(ctx, fresh) ||
       JSON.stringify(fresh) !== JSON.stringify(state) ||
@@ -5685,8 +5977,11 @@ async function checkSpecificationCoverage(
         .join("\n"),
       input,
     );
-    if (!report.blockers.length) return true;
     state.coverageReport = report;
+    if (!report.blockers.length) {
+      saveState(state);
+      return true;
+    }
     saveState(state);
     updatePhaseUi(appVersion, pi, ctx, state, true);
     await pi.sendMessage(
@@ -5786,9 +6081,12 @@ async function finishCommitPhase(
   const stepExit: Partial<TaskState> = {
     interruptedSession: undefined,
     commitVerified: undefined,
+    commitVerification: undefined,
     coverageReport: undefined,
     commitPendingFiles: undefined,
     commitPendingHashes: undefined,
+    commitSourceFiles: undefined,
+    commitSourceHashes: undefined,
     commitReady: undefined,
     commitDraft: undefined,
     commitResult: undefined,
@@ -5876,26 +6174,39 @@ async function finishCommitPhase(
     return switched;
   }
   // Save verification before requesting coverage so failure or restart cannot repeat Commit.
-  if (!state.commitVerified || state.coverageReport) {
+  if (!state.commitVerified) {
+    assertCommittedAutoResultCurrent(state);
+    state.commitVerification = captureCommitVerification(state);
     state.commitVerified = true;
     state.coverageReport = undefined;
     saveState(state);
+  } else if (!state.commitVerification) {
+    state.commitVerification = recoverLegacyCommitVerification(state);
+    saveState(state);
+  } else if (state.coverageReport) {
+    assertCommitVerificationCurrent(state);
+    state.coverageReport = undefined;
+    saveState(state);
   }
+  recordStepEvidenceRevision(state);
   if (differencesMessage)
     await pi.sendMessage(differencesMessage, { triggerTurn: false });
   updatePhaseUi(appVersion, pi, ctx, state, true);
   if (!(await checkSpecificationCoverage(appVersion, pi, ctx, state)))
     return false;
-  cleanup();
+  const finalCoverageReport = state.coverageReport;
   Object.assign(state, stepExit);
+  state.coverageReport = finalCoverageReport;
+  state.phase = "complete";
+  saveState(state);
+  // Only discard recovery material after the terminal state is durably recorded.
+  cleanup();
   if (state.reviewSource)
     rmSync(reviewScopePreviewPath(state), { force: true });
   rmSync(join(runtimeDir(state), "baselines"), {
     recursive: true,
     force: true,
   });
-  state.phase = "complete";
-  saveState(state);
   updatePhaseUi(appVersion, pi, ctx, state, true);
   pi.sendMessage({
     customType: "task-commit",
@@ -7111,7 +7422,7 @@ export default function taskExtension(
     name: ARTIFACT_TOOL,
     label: "Edit Task Artifact",
     description:
-      "In every task phase, edit standard and custom Markdown artifacts with an explicit operation: create, append, replace_text, or replace. create fails if the file exists; other operations require an existing file. replace_text requires one exact partial oldText match; use replace for the whole file. Standard artifact paths are selected by kind and optional step; custom artifacts require a Markdown basename in the task context directory. The tool cannot edit workflow state, implementation diffs, saved sessions, or project code. Standard artifacts use English prose; custom artifacts may use the user's language. Preserve exact code, paths, and quoted excerpts. Follow the Review phase instructions for report formatting.",
+      "In every task phase, edit standard and custom Markdown artifacts with an explicit operation: create, append, replace_text, or replace. create fails if the file exists; other operations require an existing file. replace_text requires one exact partial oldText match; use replace for the whole file. Standard artifact paths are selected by kind and optional step; custom artifacts require a Markdown basename in the task context directory. The tool cannot edit workflow state, implementation diffs, saved sessions, or project code. `step-evidence` is the durable implementation/review receipt and is distinct from reusable `step-result` knowledge. Standard artifacts use English prose; custom artifacts may use the user's language. Preserve exact code, paths, and quoted excerpts. Follow the Review phase instructions for report formatting.",
     defaultActive: false,
     parameters: Type.Object({
       artifact: Type.Union([
@@ -7120,6 +7431,7 @@ export default function taskExtension(
         Type.Literal("roadmap"),
         Type.Literal("step"),
         Type.Literal("step-result"),
+        Type.Literal("step-evidence"),
         Type.Literal("review"),
         Type.Literal("custom"),
       ]),
@@ -7808,11 +8120,14 @@ export default function taskExtension(
             throw new Error(
               "spec.md changed since this report. Use /task next to assess it again before accepting an exemption.",
             );
-          if (!input.exemptions.includes(finding.requirement)) {
+          if (
+            !input.exemptions.some((item) => item.requirementId === finding.id)
+          ) {
             state.coverageExemptions = [
               ...(state.coverageExemptions ?? []),
               {
                 specificationDigest: report.specificationDigest,
+                requirementId: finding.id,
                 requirement: finding.requirement,
               },
             ];
