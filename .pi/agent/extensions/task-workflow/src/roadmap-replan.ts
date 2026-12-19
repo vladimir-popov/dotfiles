@@ -72,6 +72,14 @@ export function withRoadmapMode(
   );
 }
 
+/** Match the scope of a roadmap item independently of its numbering or strategy tag.
+ * @param item Parsed roadmap item.
+ * @returns The item’s text after its number and optional mode tag.
+ */
+export function roadmapItemScope(item: RoadmapItem): string {
+  return item.source.replace(STEP_MODE, "");
+}
+
 /** Protect historical steps and report whether approval requires a new design for the current step. */
 export function changesCurrentRoadmapStep(
   before: string,

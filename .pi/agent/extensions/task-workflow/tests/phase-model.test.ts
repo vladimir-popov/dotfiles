@@ -1,24 +1,42 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  modeSwitchPhase,
+  type WorkflowMode,
   sessionFor,
   setSessionFor,
   TASK_PHASES,
 } from "../src/phase-model.ts";
 import { parseRoadmapItems, withRoadmapMode } from "../src/roadmap-replan.ts";
+import { decideModeChange } from "../src/step-mode.ts";
 
-test("only permits the supported active-step mode switches", () => {
+test("explains and executes the same active-step switches in every phase", () => {
   for (const phase of TASK_PHASES) {
-    if (phase === "implement") {
-      assert.equal(modeSwitchPhase(phase, "planned"), "prepare");
-      assert.equal(modeSwitchPhase(phase, "guided"), "implement");
-    } else {
-      assert.throws(() => modeSwitchPhase(phase, "planned"), /Cannot switch/);
-      if (phase === "prepare" || phase === "manual-review")
-        assert.equal(modeSwitchPhase(phase, "guided"), "implement");
-      else
-        assert.throws(() => modeSwitchPhase(phase, "guided"), /Cannot switch/);
+    for (const mode of ["planned", "guided"] as const) {
+      const modes: Record<string, WorkflowMode> = [
+        "research",
+        "roadmap",
+        "review-intake",
+      ].includes(phase)
+        ? {}
+        : { 1: mode };
+      const task = state({ phase, stepModes: modes, currentStep: 1 });
+      const other = mode === "planned" ? "guided" : "planned";
+      const described = decideModeChange(task, modes);
+      assert.deepEqual(described, decideModeChange(task, modes, other));
+      const expected =
+        phase === "implement"
+          ? mode === "guided"
+            ? "prepare"
+            : "implement"
+          : (phase === "prepare" || phase === "manual-review") &&
+              mode === "planned"
+            ? "implement"
+            : undefined;
+      assert.equal(
+        described.kind === "switch" ? described.destination : undefined,
+        expected,
+        `${phase}, ${mode}`,
+      );
     }
   }
 });

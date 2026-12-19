@@ -16,7 +16,7 @@ A new Review session can then compare the code and diff against the agreed resul
 
 ## Choose how to work
 
-Choose a strategy for each roadmap step. **Planned** delegates the implementation after you approve a design and requires your explicit acceptance after independent Review. **Guided** opens Implementation without starting a model turn: give Pi one edit instruction at a time and start Review yourself. A clear guided Review goes straight to Commit. The task default applies to steps without a mode tag. You can also [switch an active step](docs/workflow.md#switch-the-strategy-without-restarting-the-step) without losing work.
+Choose a strategy for each roadmap step. **Planned** delegates the implementation after you approve a design and requires your explicit acceptance after independent Review. **Guided** opens Implementation without starting a model turn: give Pi one edit instruction at a time and start Review yourself. A clear guided Review goes straight to Commit. New steps use planned unless you explicitly select guided. Run `/task mode` to see whether you can [switch the active step](docs/workflow.md#switch-the-strategy-without-restarting-the-step) and what would change.
 
 ## Start a task
 

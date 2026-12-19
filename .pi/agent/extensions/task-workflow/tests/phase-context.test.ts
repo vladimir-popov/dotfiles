@@ -673,7 +673,12 @@ function fixture(
               },
             }
           : { [linkPhase]: { [step]: file } };
-    writeState({ phase, sessions: refs, ...more });
+    const stepModes = ["research", "roadmap", "review-intake"].includes(phase)
+      ? undefined
+      : Object.fromEntries(
+          Array.from({ length: step }, (_, i) => [i + 1, "planned" as const]),
+        );
+    writeState({ phase, sessions: refs, stepModes, ...more });
     writeFileSync(
       file,
       JSON.stringify([
@@ -1170,7 +1175,6 @@ it("shows status and Markdown by command while busy without repairing task state
       "Total Usage: ~ 1.2M tokens · $3.427",
       "",
       "Git repository: no",
-      "Default mode: planned",
       "Auto-commit: off",
       "",
       "Open Pi session:",
@@ -1220,7 +1224,11 @@ it("shows phase tools without the tool registry in plain and terminal status", a
 
 it("renders the grouped and colored status for preparation", async (t) => {
   const f = fixture(t);
-  const file = f.savedPhase("prepare", { currentStep: 2, completedSteps: [1] });
+  const file = f.savedPhase("prepare", {
+    currentStep: 2,
+    completedSteps: [1],
+    stepModes: { 1: "planned", 2: "planned", 3: "planned" },
+  });
   f.writeArtifact(
     "context.md",
     `# Context\n\nKeep decisions across phases.\n${"More detail about the workflow. ".repeat(12)}\n`,
@@ -1229,7 +1237,6 @@ it("renders the grouped and colored status for preparation", async (t) => {
     "roadmap.md",
     "1. **First** — Details\n2. **Second** — Details\n3. Third — Details\n",
   );
-  f.writeGlobalConfig({ mode: "planned" });
   await f.open(file);
   setStatusFixtureBytes(f, 2560);
   const root = dirname(f.statePath);
@@ -1259,7 +1266,7 @@ it("renders the grouped and colored status for preparation", async (t) => {
   );
   assert.match(
     text,
-    /\nGit repository: no\nDefault mode: planned\nStep mode: planned\nAuto-commit: off/,
+    /\nGit repository: no\nStep mode: planned\nAuto-commit: off/,
   );
   assert.match(
     text,
@@ -1280,18 +1287,10 @@ it("renders the grouped and colored status for preparation", async (t) => {
   assert.equal(styles.get("Steps:")?.fg, styles.get("➤")?.fg);
   assert.equal(styles.get(" Step 2 [planned]: Second  ")?.bold, true);
   assert.ok(styles.get(" Step 2 [planned]: Second  ")?.bg);
-  assert.equal(
-    styles.get("Default mode:")?.fg,
-    styles.get("Task session:")?.fg,
-  );
-  assert.equal(
-    styles.get("Git repository:")?.fg,
-    styles.get("Default mode:")?.fg,
-  );
+  assert.equal(styles.get("Step mode:")?.fg, styles.get("Task session:")?.fg);
+  assert.equal(styles.get("Git repository:")?.fg, styles.get("Step mode:")?.fg);
   assert.equal(styles.get(" planned")?.fg, "dim");
-  assert.notEqual(styles.get('"mode"')?.fg, styles.get('"planned"')?.fg);
   assert.equal(styles.get("true")?.fg, styles.get("false")?.fg);
-  assert.ok(styles.get('"mode"')?.bold);
 
   setStatusFixtureBytes(f, 3072);
   await f.run("status");
@@ -1323,13 +1322,14 @@ it("shows unavailable task size without losing the status window", async (t) => 
   assert.match(text, /Phase: research[\s\S]*Task state:[\s\S]*Configuration:/);
 });
 
-it("shows the Git branch above the default mode and lists roadmap strategies", async (t) => {
+it("shows the Git branch and lists roadmap strategies without a task mode", async (t) => {
   const f = fixture(t);
   execFileSync("git", ["switch", "-qc", "feature/status"], { cwd: f.cwd });
   await f.open(f.savedPhase("roadmap"));
   await f.run("status");
   const planning = f.notices.at(-1) ?? "";
-  assert.match(planning, /Git branch: feature\/status\nDefault mode: planned/);
+  assert.match(planning, /Git branch: feature\/status\nAuto-commit: off/);
+  assert.doesNotMatch(planning, /(?:Default|Step) mode:/);
   assert.match(planning, /Step 1 \[planned\]/);
   assert.doesNotMatch(planning, /Git repository:/);
 
@@ -2520,18 +2520,32 @@ it("initializes project and task config with the selected profile and parent ove
   const projectPath = join(dirname(dirname(f.statePath)), "config.json");
   await f.run("config init project");
   const project = JSON.parse(readFileSync(projectPath, "utf8"));
-  assert.equal(project.mode, "planned");
+  assert.equal(Object.hasOwn(project, "mode"), false);
   assert.equal(project.autoCommit, false);
 
   // Task initialization should also respect project overrides.
-  writeFileSync(projectPath, JSON.stringify({ mode: "guided" }));
+  writeFileSync(
+    projectPath,
+    JSON.stringify({ mode: "guided", include: ["src/**"] }),
+  );
   await f.open(f.savedPhase("prepare"));
   await f.run("config init task");
   const task = JSON.parse(
     readFileSync(join(dirname(f.statePath), "config.json"), "utf8"),
   );
-  assert.equal(task.mode, "guided");
+  assert.equal(Object.hasOwn(task, "mode"), false);
+  assert.deepEqual(task.include, ["src/**"]);
   assert.equal(task.autoCommit, false);
+  await f.run("config");
+  assert.doesNotMatch(f.notices.at(-1) ?? "", /"mode"/);
+  f.setUiMode("tui");
+  f.settingsAnswers.push("Done");
+  await f.run("config change");
+  assert.deepEqual(f.settingsChoices.at(-1), [
+    "Deletion: trash",
+    "Auto-commit: off",
+    "Done",
+  ]);
 });
 
 it("uses task-scoped snapshot filters, including null overriding an inherited include", async (t) => {
@@ -3342,8 +3356,10 @@ it("introduces a draft roadmap without reporting a failed transition", async (t)
 it("starts guided steps without Preparation and waits again after automated review findings", async (t) => {
   const f = fixture(t);
   const git = initGit(f);
-  f.writeGlobalConfig({ mode: "guided" });
-  f.setFinalizedRoadmap(roadmap + "2. **Add coverage** — Test the example.\n");
+  f.setFinalizedRoadmap(
+    roadmap.replace("1. ", "1. [guided] ") +
+      "2. [guided] **Add coverage** — Test the example.\n",
+  );
   await f.open(f.savedPhase("roadmap"));
   const artifacts = dirname(f.contextPath);
   rmSync(join(artifacts, "step-1.md"));
@@ -3439,10 +3455,121 @@ it("starts guided steps without Preparation and waits again after automated revi
   assert.equal(f.state().sessions?.prepare, undefined);
 });
 
-it("uses the default and independent mode tags in one roadmap", async (t) => {
+it("shows contextual mode help without editing state, artifacts, or sessions or calling a model", async (t) => {
+  const f = fixture(t);
+  const help = async (command = "mode") => {
+    const path = join(dirname(f.contextPath), "roadmap.md");
+    const files = [f.statePath, path, f.session()].filter((file) =>
+      existsSync(file),
+    );
+    const before = files.map((file) => readFileSync(file, "utf8"));
+    const session = f.session();
+    await f.run(command);
+    assert.deepEqual(
+      files.map((file) => readFileSync(file, "utf8")),
+      before,
+    );
+    assert.equal(f.session(), session);
+    assert.deepEqual(f.messages, []);
+    assert.deepEqual(f.modelCalls, []);
+    return f.notices.at(-1) ?? "";
+  };
+  await f.run("mode");
+  assert.match(f.notices.at(-1) ?? "", /No task is attached/);
+  f.setUiMode("tui");
+  await f.open(f.savedPhase("research"));
+  assert.match(
+    await help(),
+    /Research[\s\S]*No active roadmap step[\s\S]*New steps use Planned/,
+  );
+  assert.doesNotMatch(f.widgetText(), /step:|default:/);
+  await f.open(f.savedPhase("roadmap"));
+  const path = join(dirname(f.contextPath), "roadmap.md");
+  rmSync(path);
+  assert.match(await help(), /Roadmap[\s\S]*Save a numbered roadmap draft/);
+  f.writeArtifact("roadmap.md", roadmap + "2. [guided] Second step.\n");
+  assert.match(
+    await help(),
+    /Draft step 1 · Roadmap · Planned[\s\S]*\/task mode guided[\s\S]*\/task mode planned 2/,
+  );
+  await f.open(f.savedPhase("prepare"));
+  assert.match(
+    await help(),
+    /Step 1 · Preparation · Planned[\s\S]*Preparation will be skipped[\s\S]*\/task mode guided/,
+  );
+  assert.match(f.widgetText(), /\[step: planned, auto-commit:/);
+  assert.match(await help("mode planned"), /already planned/);
+  assert.match(await help("mode invalid"), /Unsupported step mode/);
+  assert.match(await help("mode guided 7"), /Step 7 is not present/);
+  await f.open(
+    f.savedPhase("implement", {
+      pendingBaselineDir: join(dirname(f.statePath), "baselines", "test"),
+    }),
+  );
+  f.setBusy("tui");
+  assert.match(
+    await help(),
+    /Implementation · Planned[\s\S]*requires idle Pi[\s\S]*press Esc[\s\S]*\/task mode guided/,
+  );
+  assert.match(await help("mode guided"), /requires idle Pi/);
+  f.setIdle();
+  assert.match(
+    await help(),
+    /Implementation · Planned[\s\S]*session will be preserved[\s\S]*Automatic progression will be disabled/,
+  );
+  await f.run("mode guided");
+  assert.match(f.widgetText(), /\[step: guided, auto-commit:/);
+  assert.match(
+    await help(),
+    /Implementation · Guided[\s\S]*return to Preparation[\s\S]*\/task mode planned/,
+  );
+  await f.open(f.savedPhase("review"));
+  const review = await help();
+  assert.match(review, /Review · Planned[\s\S]*press Esc[\s\S]*Manual Review/);
+  assert.ok(review.endsWith(await help("mode guided")));
+  await f.open(f.savedPhase("review", { stepModes: { 1: "guided" } }));
+  assert.match(
+    await help(),
+    /Review · Guided[\s\S]*If Review finds issues[\s\S]*Implementation[\s\S]*If Review succeeds[\s\S]*Commit/,
+  );
+  await f.open(f.savedPhase("manual-review"));
+  assert.match(
+    await help(),
+    /Manual Review · Planned[\s\S]*return to Implementation[\s\S]*new Review/,
+  );
+  await f.open(
+    f.savedPhase("commit", { stepModes: { 1: "planned", 2: "guided" } }),
+  );
+  f.writeArtifact("roadmap.md", roadmap + "2. [guided] Second step.\n");
+  assert.match(
+    await help(),
+    /Commit · Planned[\s\S]*can no longer change[\s\S]*\/task mode planned 2/,
+  );
+  await f.run("mode planned 2");
+  assert.deepEqual(f.state().stepModes, { 1: "planned", 2: "planned" });
+  assert.equal(f.state().phase, "commit");
+  await f.open(
+    f.savedPhase("commit", { currentStep: 2, completedSteps: [1, 2] }),
+  );
+  assert.doesNotMatch(await help(), /unstarted steps/);
+  assert.match(
+    await help("mode guided 1"),
+    /Completed steps cannot change mode/,
+  );
+  await f.open(f.savedPhase("complete", { completedSteps: [1] }));
+  assert.match(
+    await help(),
+    /Complete[\s\S]*Completed steps cannot change mode/,
+  );
+});
+
+it("uses the fixed default and independent mode tags in one roadmap", async (t) => {
   const f = fixture(t);
   const planning = f.savedPhase("roadmap");
   const path = join(dirname(f.contextPath), "roadmap.md");
+  f.writeGlobalConfig({ mode: "guided" });
+  const scopedConfig = join(dirname(f.statePath), "config.json");
+  writeFileSync(scopedConfig, JSON.stringify({ mode: "guided" }));
   f.writeArtifact(
     "roadmap.md",
     roadmap +
@@ -3461,7 +3588,12 @@ it("uses the default and independent mode tags in one roadmap", async (t) => {
   f.setFinalizedRoadmap(agreed);
   await f.run("next");
   assert.equal(f.state().phase, "prepare");
-  assert.deepEqual(f.state().stepModes, { "1": "planned" });
+  assert.deepEqual(f.state().stepModes, {
+    "1": "planned",
+    "2": "guided",
+    "3": "planned",
+  });
+  writeFileSync(scopedConfig, JSON.stringify({ mode: "planned" }));
   await f.run("next");
   const baseline = f.state().pendingBaselineDir;
   assert.ok(baseline);
@@ -3476,7 +3608,11 @@ it("uses the default and independent mode tags in one roadmap", async (t) => {
   await f.run("accept");
   assert.equal(f.state().phase, "implement");
   assert.equal(f.state().currentStep, 2);
-  assert.deepEqual(f.state().stepModes, { "1": "planned", "2": "guided" });
+  assert.deepEqual(f.state().stepModes, {
+    "1": "planned",
+    "2": "guided",
+    "3": "planned",
+  });
   assert.equal(f.messages.at(-1)?.triggerTurn, false);
   assert.notEqual(f.state().pendingBaselineDir, baseline);
   assert.equal(readFileSync(path, "utf8"), agreed);
@@ -3510,7 +3646,7 @@ it("hands a partial step back and forth without rewriting scope, baseline, or Im
   f.saveUserMessage("Preserve all existing exports.");
   f.setBusy();
   await f.run("mode guided");
-  assert.match(f.notices.at(-1) ?? "", /Escape/);
+  assert.match(f.notices.at(-1) ?? "", /press Esc/);
   assert.equal(f.state().stepModes?.["1"], "planned");
   f.setIdle();
   await f.settle(true);
@@ -3555,7 +3691,10 @@ it("hands a partial step back and forth without rewriting scope, baseline, or Im
   await f.run("next");
   assert.equal(f.state().phase, "review");
   await f.run("mode planned");
-  assert.match(f.notices.at(-1) ?? "", /Cannot switch to planned in review/);
+  assert.match(
+    f.notices.at(-1) ?? "",
+    /Cannot switch Step 1 to planned during Review/,
+  );
   assert.match(
     readFileSync(join(artifacts, "implementation-1.diff"), "utf8"),
     /-export const value = 1;\n\+export const value = 19;/,
@@ -3693,8 +3832,12 @@ it("switches step 2 from Preparation to guided without approving its draft", asy
 
 it("applies a guided replan back to the same implementation session and baseline without a turn", async (t) => {
   const f = fixture(t);
-  f.writeGlobalConfig({ mode: "guided" });
   await f.open(f.savedPhase("roadmap"));
+  await f.run("mode guided 1");
+  f.setFinalizedRoadmap(
+    roadmap.replace("1. ", "1. [guided] ") +
+      "2. [guided] **Check output** — Inspect the example.\n",
+  );
   writeFileSync(f.source, baselineSource);
   await f.run("next");
   const { pendingBaselineDir } = f.state();
@@ -3702,19 +3845,40 @@ it("applies a guided replan back to the same implementation session and baseline
   const work = "export const value = 2;\n";
   writeFileSync(f.source, work);
   await f.run("replan Revise the current step");
-  const revised = "1. **Revise value** — Update the example differently.\n";
-  await f.editArtifact({
-    artifact: "custom",
-    filename: f.state().replan!.draftName,
-    operation: "replace",
-    content: revised,
-  });
+  const revised =
+    "1. [guided] **Revise value** — Update the example differently.\n2. **Follow up** — Add checks.\n3. [guided] **Walk through results** — Inspect manually.\n4. [guided] **Check output** — Inspect the example.\n";
+  const editDraft = (content: string) =>
+    f.editArtifact({
+      artifact: "custom",
+      filename: f.state().replan!.draftName,
+      operation: "replace",
+      content,
+    });
+  await f.run("mode");
+  assert.match(
+    f.notices.at(-1) ?? "",
+    /Replan · Guided[\s\S]*\/task replan cancel[\s\S]*\/task mode planned/,
+  );
+  await editDraft(revised.replace("4. [guided]", "4. [planned]"));
+  await f.run("accept");
+  assert.equal(f.state().phase, "replan");
+  assert.match(
+    f.notices.at(-1) ?? "",
+    /cannot change the mode of retained Step 2/,
+  );
+  await editDraft(revised);
   await f.run("accept");
   assert.equal(f.state().phase, "implement", f.notices.join("\n"));
   assert.equal(f.session(), implementation);
   assert.equal(f.state().pendingBaselineDir, pendingBaselineDir);
   assert.equal(f.state().reviewNeedsFull, true);
   assert.equal(f.state().replan, undefined);
+  assert.deepEqual(f.state().stepModes, {
+    1: "guided",
+    2: "planned",
+    3: "guided",
+    4: "guided",
+  });
   assert.equal(f.messages.at(-1)?.triggerTurn, false);
   assert.equal(readFileSync(f.source, "utf8"), work);
   assert.equal(
@@ -3727,7 +3891,6 @@ it("keeps planned implementation paused through discussion and resumes explicitl
   const f = fixture(t);
   const prepare = f.savedPhase("prepare");
   await f.open(prepare);
-  f.writeGlobalConfig({ mode: "planned" });
   await f.run("next");
   assert.equal(f.state().phase, "implement", f.notices.join("\n"));
   f.setUiMode("rpc");

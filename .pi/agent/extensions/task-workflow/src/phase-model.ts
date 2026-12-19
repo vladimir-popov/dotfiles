@@ -18,24 +18,6 @@ export type Phase = (typeof TASK_PHASES)[number];
 /** Implementation strategy for a single roadmap step. */
 export type WorkflowMode = "planned" | "guided";
 
-/** Resolve the phase of an active step after a mode change, or explain why it is forbidden.
- * @param phase The active phase before the switch.
- * @param mode The requested target strategy.
- * @returns The phase of the active step after the switch.
- */
-export function modeSwitchPhase(
-  phase: Phase,
-  mode: WorkflowMode,
-): "prepare" | "implement" {
-  if (phase === "implement")
-    return mode === "planned" ? "prepare" : "implement";
-  if (mode === "guided" && (phase === "prepare" || phase === "manual-review"))
-    return "implement";
-  throw new Error(
-    `Cannot switch to ${mode} in ${phase}. Switch an active step in Preparation, Implementation, or Manual Review where applicable.`,
-  );
-}
-
 /** Saved session paths; step maps use stringified steps and rounds use append order. */
 export type SessionRefs = {
   reviewIntake?: string;
@@ -89,7 +71,7 @@ export type TaskState = {
   phase: Phase;
   currentStep: number;
   completedSteps: number[];
-  /** Strategy pinned when a step starts, then changed only by an explicit mode switch. */
+  /** Explicit strategy for every approved roadmap step, keyed by step number. Absent before approval. */
   stepModes?: Record<string, WorkflowMode>;
   /** Explicitly selected scope for a task created by /task review. */
   reviewSource?: ReviewSource;

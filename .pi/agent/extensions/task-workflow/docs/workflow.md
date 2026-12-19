@@ -12,7 +12,7 @@ Research ends when the discussion is ready to carry forward, not merely when the
 
 Roadmap turns the accepted result into numbered work. A step might cover the empty-result behavior across both export paths; a later step might cover a separately agreed improvement to export diagnostics. The useful boundary is a change that can be understood and checked on its own. Each step has its own scope, review loop, and closeout, so a repair in the first step need not reopen the whole plan.
 
-Tag a step immediately after its number, for example `2. [guided] **Domain model** — Implement the agreed model.` Untagged steps inherit the task default when they start. Use `/task status` to see the default and step modes. Give planned steps a bounded scope suitable for delegation after design approval. Guided steps can be larger and broken down in conversation, but both modes must satisfy the same `spec.md` and agreed scope.
+Each roadmap step has its own implementation strategy. New steps, including steps added in a replan, use `planned` unless you explicitly select `guided`. In a draft, record an explicit choice with a tag after the number, for example `2. [guided] **Domain model** — Implement the agreed model.` Use `/task status` to see the modes of the steps. Give planned steps a bounded scope suitable for delegation after design approval. Guided steps can be larger and broken down in conversation, but both modes must satisfy the same `spec.md` and agreed scope.
 
 A **planned** step starts in Preparation. Settle the design and acceptance checks without editing project code. Use `/task next` to approve the settled design or `/task accept` to approve a proposed design. The extension saves the design, captures the baseline if needed, and opens Implementation. A failed baseline capture or cancelled switch leaves Preparation active instead of starting to code. Pi implements the approved design and can proceed to Review without another user command. In both modes, Implementation is instructed to stay within scope, run focused checks, document new or changed public APIs according to the project conventions, and leave committing to the Commit phase.
 
@@ -42,7 +42,9 @@ The diagram shows the usual paths, not every retry. See [Phase reference](phase-
 
 ## Switch the strategy without restarting the step
 
-Use `/task mode guided` or `/task mode planned` while Pi is idle. To set an unstarted step without opening it, pass its number, for example `/task mode guided 3`, from Roadmap, Preparation, Implementation, or Manual Review. During Roadmap, the number defaults to the first step. The mode command does not approve changes to scope or requirements.
+Run `/task mode` without arguments to see the current phase and step mode, the effect of switching, and the command to use. If you cannot switch yet, the hint tells you when to try again, including what happens if Review finds issues or succeeds. This command does not change the task or start a model turn.
+
+Use `/task mode guided` or `/task mode planned` while Pi is idle. To set an unstarted step without opening it, pass its number, for example `/task mode guided 3`, from Roadmap, Preparation, Implementation, Manual Review, or Commit. In a Roadmap draft, omitting the number selects the first draft item. Switching one step never changes the mode of another step and does not approve changes to scope or requirements.
 
 ```mermaid
 flowchart LR

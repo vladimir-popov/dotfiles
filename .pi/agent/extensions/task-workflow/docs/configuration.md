@@ -70,8 +70,9 @@ project → task. `phaseModels`, `backgroundModels`, `phaseTools`, `additionalPh
 entire entry for that key. Other settings use the most local value. Missing keys inherit.
 
 Run `/task config init project` or `/task config init task` to create a config without overwriting
-an existing file. These commands copy the inherited `mode`, `deleteMode`, `autoCommit`, `include`, and `exclude`. Delete a copied key to resume inheriting that value.
-Other settings continue to inherit. Use `/task config change` in the terminal UI to change the task’s default mode, deletion mode, and auto-commit. Changing the default affects only unstarted steps without an explicit mode. Use `/task mode` to switch an active step.
+an existing file. These commands copy the inherited `deleteMode`, `autoCommit`, `include`, and
+`exclude`. Delete a copied key to resume inheriting that value. Other settings continue to
+inherit. Use `/task config change` in the terminal UI to change deletion mode or auto-commit.
 Edit the config file directly to change other values.
 
 ## Example: project settings
@@ -80,8 +81,6 @@ This project config sets interactive and background models independently:
 
 ```json
 {
-  "mode": "planned",
-
   "reviewCyclesBeforePause": 2,
   "autoCommit": false,
   "statusColors": {
@@ -126,7 +125,6 @@ The model IDs above are examples. Use a provider and model available in your Pi 
 
 | Property | Type and default | Effect |
 | --- | --- | --- |
-| `mode` | `planned` or `guided`; `planned` | Default [strategy](workflow.md#let-steps-be-boundaries-not-just-items-in-a-list) for roadmap steps without an explicit mode. |
 | `help_language` | `en` or `ru`; `en` | Language used by contextual `/task help`. |
 | `autoCommit` | Boolean; `false` | Run auto-commit once the step reaches Commit, subject to the [commit checks](verification.md#close-the-step-with-the-reviewed-scope). |
 | `deleteMode` | `trash` or `permanent`; `trash` | Move selected task data to the OS trash or delete it permanently. See [Deletion and index recovery](commands.md#deletion-and-index-recovery) for failure and confirmation behavior. |

@@ -61,7 +61,6 @@ import {
   selectResearchEvidence,
 } from "./research-handoff.ts";
 import {
-  modeSwitchPhase,
   sessionFor,
   setSessionFor,
   TASK_PHASES,
@@ -109,6 +108,12 @@ import {
   assertTaskIndexRecordsUnchanged,
 } from "./task-catalog.ts";
 import { parseArguments } from "./task-arguments.ts";
+import {
+  decideModeChange,
+  MODE_PHASE_LABELS,
+  type ModeBlocker,
+  type ModeDecision,
+} from "./step-mode.ts";
 import { formatTaskContextStats } from "./task-context-stats.ts";
 import {
   appendManualReviewHistory,
@@ -123,7 +128,6 @@ import {
   DEFAULT_REVIEW_CYCLES_BEFORE_PAUSE,
   DEFAULT_SNAPSHOT_MAX_FILES,
   DEFAULT_SNAPSHOT_MAX_MIB,
-  DEFAULT_WORKFLOW_MODE,
   projectConfigPath,
   resolveModelSettings,
   taskConfigPath,
@@ -194,6 +198,7 @@ import {
 import { createPhaseSessionWorkflow } from "./phase-session-workflow.ts";
 import {
   changesCurrentRoadmapStep,
+  roadmapItemScope,
   parseRoadmapItems,
   withRoadmapMode,
 } from "./roadmap-replan.ts";
@@ -201,7 +206,7 @@ const {
   configuredHotkeys,
   effectiveConfig,
   effectiveDeletionMode,
-  effectiveSetting,
+  effectiveAutoCommit,
   parseStatusColor,
   readConfig,
   readSelectedProfile,
@@ -313,7 +318,8 @@ const HELP = `Task workflow
 /task delete --global [ID]  Select and delete a task across projects
 /task status                Show task status and context statistics (Tab switches views)
 /task config                Show effective settings for the current task
-/task config change         Change the default mode, deletion, and auto-commit in the terminal UI
+/task config change         Change deletion and auto-commit in the terminal UI
+/task mode                  Show available step mode changes and their effects
 /task mode planned|guided [STEP]   Switch the active step, or set an unstarted step by number
 /task config init project   Create a project config with inherited settings
 /task config init task      Create a task config with inherited settings
@@ -359,7 +365,7 @@ Global settings live under task-workflow in ~/.pi/agent/settings.json. Project s
 <project>/.agents/task-workflow/config.json; task settings live in
 <project>/.agents/task-workflow/<task-id>/config.json.
 Use /task config to view effective settings. Use /task config change in the terminal UI
-to save the default mode, deleteMode, and autoCommit to the active task's config.json.
+to save deleteMode and autoCommit to the active task's config.json.
 Use /task config init project|task to copy the inherited mode, deleteMode, autoCommit,
 include, and exclude values into a new config. Neither command overwrites an existing config.
 Settings resolve from task, project, global, then defaults; nested maps resolve by key,
@@ -1497,7 +1503,11 @@ async function taskStatus(
     line();
     line(part("Steps:", { ...amber, bold: true }));
     try {
-      for (const { number, title } of roadmapSteps(state)) {
+      for (const { number, title, mode: draftMode } of roadmapSteps(state)) {
+        const mode =
+          state.phase === "roadmap"
+            ? (draftMode ?? NEW_STEP_MODE)
+            : stepMode(state, number);
         const current = number === state.currentStep;
         const done = state.completedSteps.includes(number);
         const bg = current ? parseColor("#3b322a") : undefined;
@@ -1508,7 +1518,7 @@ async function taskStatus(
             bg,
           }),
           part(
-            ` Step ${number} [${effectiveStepMode(state, number)}]${title ? `: ${title}` : ""}${current ? "  " : ""}`,
+            ` Step ${number}${mode ? ` [${mode}]` : ""}${title ? `: ${title}` : ""}${current ? "  " : ""}`,
             { bold: current, bg },
           ),
         );
@@ -1531,12 +1541,10 @@ async function taskStatus(
     line(part(`Task size: ${formatTaskSize(bytes)}`, totalsStyle));
   }
   line();
+  const activeMode = activeStepMode(state);
   for (const [label, value] of [
     taskGitStatus(state.projectRoot),
-    ["Default mode", config.mode ?? DEFAULT_WORKFLOW_MODE],
-    ...(STEP_PHASES.includes(state.phase) || state.phase === "replan"
-      ? [["Step mode", effectiveStepMode(state)]]
-      : []),
+    ...(activeMode ? [["Step mode", activeMode]] : []),
     ["Auto-commit", config.autoCommit ? "on" : "off"],
   ])
     line(part(`${label}:`, section), part(` ${value}`, muted));
@@ -3080,7 +3088,8 @@ function setPhaseWidget(
   const phase = title
     ? fullPhase.slice(0, fullPhase.lastIndexOf(` · ${title}`))
     : fullPhase;
-  const settings = `[default: ${config.mode ?? DEFAULT_WORKFLOW_MODE}${STEP_PHASES.includes(state.phase) || state.phase === "replan" ? `, step: ${effectiveStepMode(state)}` : ""}, auto-commit: ${effectiveSetting(state, "autoCommit") ? "on" : "off"}, version: ${appVersion}]`;
+  const mode = activeStepMode(state);
+  const settings = `[${mode ? `step: ${mode}, ` : ""}auto-commit: ${config.autoCommit ? "on" : "off"}, version: ${appVersion}]`;
   const colors = {
     taskName: parseStatusColor(config.statusColors?.taskName ?? "brightGreen"),
     currentSettings: parseStatusColor(
@@ -3311,21 +3320,27 @@ function createPhaseSession(
   );
 }
 
-function effectiveStepMode(
-  state: TaskState,
-  step = state.currentStep,
-): WorkflowMode {
-  return (
-    state.stepModes?.[String(step)] ??
-    (existsSync(roadmapPath(state))
-      ? roadmapSteps(state)[step - 1]?.mode
-      : undefined) ??
-    effectiveSetting(state, "mode")
+const NEW_STEP_MODE: WorkflowMode = "planned";
+
+function stepMode(state: TaskState, step = state.currentStep) {
+  return state.stepModes?.[String(step)];
+}
+
+function activeStepMode(state: TaskState) {
+  if (STEP_PHASES.includes(state.phase) || state.phase === "replan")
+    return stepMode(state);
+}
+
+function approvedStepModes(
+  items: ReturnType<typeof parseRoadmapItems>,
+): NonNullable<TaskState["stepModes"]> {
+  return Object.fromEntries(
+    items.map(({ number, mode }) => [number, mode ?? NEW_STEP_MODE]),
   );
 }
 
 function isGuided(state: TaskState, step = state.currentStep): boolean {
-  return effectiveStepMode(state, step) === "guided";
+  return stepMode(state, step) === "guided";
 }
 
 function phaseKickoff(state: TaskState, phase: Phase, step: number): string {
@@ -3333,7 +3348,7 @@ function phaseKickoff(state: TaskState, phase: Phase, step: number): string {
   if (phase === "research")
     return `First discuss the task, constraints, and expected outcome; then inspect the project and discuss feasibility and questions. ${RESEARCH_CONTEXT_RULE}`;
   if (phase === "roadmap")
-    return `Propose a numbered roadmap with a short bold title and brief explanation for each step. Discuss additions and update context when we agree on them. The task default is ${effectiveSetting(state, "mode")}. ${ROADMAP_MODE_RULE}`;
+    return `Propose a numbered roadmap with a short bold title and brief explanation for each step. Discuss additions and update context when we agree on them. ${ROADMAP_MODE_RULE}`;
   if (phase === "prepare") {
     const total = stepCount(state);
     const summary =
@@ -3356,7 +3371,6 @@ const { switchPhase, continueTaskSession, ensurePhaseSession } =
     currentFile: (ctx) => ctx.sessionManager.getSessionFile(),
     notify: (ctx, message, severity) => ctx.ui.notify(message, severity),
     createPhaseSession,
-    stepMode: effectiveStepMode,
     switchSession: (ctx, file, kickoff, afterSwitch) => {
       if (kickoff === undefined && afterSwitch === undefined)
         return ctx.switchSession(file);
@@ -3511,10 +3525,9 @@ async function finishReplan(
     throw new Error("Invalid roadmap draft name.");
   const draft = readReplanArtifact(state, replan.draftName);
   const redesign = changesCurrentRoadmapStep(original, draft, step);
-  if (
-    parseRoadmapItems(original)[step - 1].mode !==
-    parseRoadmapItems(draft)[step - 1].mode
-  )
+  const before = parseRoadmapItems(original);
+  const after = parseRoadmapItems(draft);
+  if (before[step - 1].mode !== after[step - 1].mode)
     throw new Error(
       "Replan cannot change the active step’s mode. Cancel it and use /task mode in the active session.",
     );
@@ -3538,8 +3551,30 @@ async function finishReplan(
       "The original implementation baseline is missing. Keep the current step and add a follow-up instead.",
     );
 
+  const stepModes = approvedStepModes(after);
+  const futureScopes = new Map(
+    before.slice(step).map((item) => [roadmapItemScope(item), item]),
+  );
+  for (const item of after) {
+    const retained =
+      item.number <= step
+        ? before[item.number - 1]
+        : futureScopes.get(roadmapItemScope(item));
+    if (!retained) continue;
+    if (
+      item.number > step &&
+      stepModes[item.number] !== (retained.mode ?? NEW_STEP_MODE)
+    )
+      throw new Error(
+        `Replan cannot change the mode of retained Step ${retained.number}. Use /task mode outside Replan.`,
+      );
+    const mode = stepMode(state, retained.number);
+    if (mode) stepModes[item.number] = mode;
+  }
+  resumeUpdates.stepModes = stepModes;
   const redesignUpdates: Partial<TaskState> = {
-    replan: undefined,
+    ...resumeUpdates,
+    interruptedSession: undefined,
     completedSteps: state.completedSteps.filter((number) => number !== step),
     awaitingReview: undefined,
     reviewPending: undefined,
@@ -3857,7 +3892,7 @@ async function finalizeArtifact(
   const response = await ctx.modelRegistry.complete(
     model,
     {
-      systemPrompt: `${ARTIFACT_LANGUAGE_RULE} ${instructions}${kind === "roadmap" ? ` The task default for untagged steps is ${effectiveSetting(state, "mode")}.` : ""} Return only the complete English Markdown document, without fences or commentary. Rewrite any non-English prose in the existing artifact into English.`,
+      systemPrompt: `${ARTIFACT_LANGUAGE_RULE} ${instructions} Return only the complete English Markdown document, without fences or commentary. Rewrite any non-English prose in the existing artifact into English.`,
       messages: [user],
     },
     {
@@ -3903,8 +3938,7 @@ async function beginImplementation(
   afterSwitch?: (fresh: ReplacedContext) => Promise<void>,
 ): Promise<boolean> {
   const target = { ...state, ...updates };
-  const mode = effectiveStepMode(target, step);
-  const guided = mode === "guided";
+  const guided = isGuided(target, step);
   const total = stepCount(state);
   if (step > total)
     throw new Error(
@@ -3920,7 +3954,7 @@ async function beginImplementation(
     (!target.pendingBaselineDir && changedPaths(state).length === 0);
   if (
     !target.pendingBaselineDir &&
-    effectiveSetting(state, "autoCommit") &&
+    effectiveAutoCommit(state) &&
     !baselineClean
   )
     throw new Error(
@@ -3966,7 +4000,6 @@ async function beginImplementation(
       afterSwitch,
       {
         ...updates,
-        stepModes: { ...target.stepModes, [String(step)]: mode },
         pendingBaselineDir: baseline.directory,
         pendingAutoCommitEligible: baselineClean,
       },
@@ -4131,6 +4164,7 @@ function intakeBaselineSettings(
   baseline: Baseline,
 ): Partial<TaskState> {
   return {
+    stepModes: { [state.currentStep]: NEW_STEP_MODE },
     pendingBaselineDir: baseline.directory,
     pendingAutoCommitEligible: changedPaths(state).length === 0,
   };
@@ -4209,7 +4243,6 @@ async function leaveReviewIntake(
     if (command === "next") {
       switched = await beginReview(ctx, state, stepBaseline);
     } else {
-      const guided = isGuided(state);
       const intakeRepairs =
         "Approved Intake repairs:\n" +
         changes.map((change) => "- " + change).join("\n");
@@ -4220,8 +4253,7 @@ async function leaveReviewIntake(
         state.currentStep,
         {
           customType: REPAIR_KICKOFF_TYPE,
-          content: guided ? intakeRepairs : repairInstructions(intakeRepairs),
-          triggerTurn: !guided,
+          content: repairInstructions(intakeRepairs),
         },
         undefined,
         undefined,
@@ -5193,51 +5225,85 @@ async function completeManualReview(
   );
 }
 
+function modeOptions(state: TaskState): NonNullable<TaskState["stepModes"]> {
+  if (state.phase !== "roadmap") return state.stepModes ?? {};
+  try {
+    return approvedStepModes(
+      parseRoadmapItems(readReplanArtifact(state, "roadmap.md")),
+    );
+  } catch {
+    // An incomplete draft is not a numbered roadmap yet.
+    return {};
+  }
+}
+
+function modeExplanation(decision: ModeDecision): string {
+  switch (decision.kind) {
+    case "switch":
+      return `Switching Step ${decision.step} to ${decision.mode} is available.\n\n${decision.effect}\n\nCommand: ${decision.command}`;
+    case "unchanged":
+      return `Step ${decision.step} is already ${decision.mode}.`;
+    case "blocked":
+      return [decision.reason, decision.next, decision.command]
+        .filter(Boolean)
+        .join("\n\n");
+  }
+}
+
+function modeHelp(
+  state: TaskState,
+  modes: NonNullable<TaskState["stepModes"]>,
+  decision: ModeDecision,
+  unavailable?: ModeBlocker,
+): string {
+  const active = activeStepMode(state);
+  const draft =
+    state.phase === "roadmap" ? modes[state.currentStep] : undefined;
+  const phase = MODE_PHASE_LABELS[state.phase];
+  const mode = active ?? draft;
+  const title = mode
+    ? `${draft ? "Draft step" : "Step"} ${state.currentStep} · ${phase} · ${mode === "planned" ? "Planned" : "Guided"}`
+    : phase;
+  let example: string | undefined;
+  if (state.phase === "commit" || draft) {
+    for (const number of Object.keys(modes).map(Number)) {
+      if (number <= state.currentStep) continue;
+      const future = decideModeChange(
+        state,
+        modes,
+        undefined,
+        number,
+        unavailable,
+      );
+      if (future.kind !== "switch") continue;
+      example = `You can set the mode of other unstarted steps by number. Example: ${future.command}`;
+      break;
+    }
+  }
+  return [title, modeExplanation(decision), example]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
 async function changeStepMode(
   appVersion: string,
   pi: ExtensionAPI,
   ctx: ExtensionCommandContext,
   state: TaskState,
-  mode: WorkflowMode,
-  step?: number,
+  decision: Extract<ModeDecision, { kind: "switch" }>,
 ): Promise<void> {
-  if (!ctx.isIdle())
-    throw new Error(
-      "Wait for the current Pi run to settle or press Escape before switching modes.",
-    );
-  if (!sessionMatches(ctx, state))
-    throw new Error(
-      `Open the active task session with /task ${state.id} before switching modes.`,
-    );
-  if (step !== undefined || state.phase === "roadmap") {
-    const target = step ?? state.currentStep;
-    if (
-      state.phase !== "roadmap" &&
-      (!["prepare", "implement", "manual-review"].includes(state.phase) ||
-        target <= state.currentStep)
-    )
-      throw new Error(
-        "Set an unstarted step by number in Roadmap, Preparation, Implementation, or Manual Review. Omit the number to switch the active step where permitted.",
-      );
-    if (!existsSync(roadmapPath(state)))
-      throw new Error(
-        "Save a numbered roadmap draft before setting step modes.",
-      );
+  const { destination: phase, step: stepNumber, mode } = decision;
+  if (phase === "unstarted") {
     const original = readReplanArtifact(state, "roadmap.md");
-    const revised = withRoadmapMode(original, target, mode);
+    const revised = withRoadmapMode(original, stepNumber, mode);
     if (original !== revised)
       writeTaskArtifact(state, "roadmap", "replace", revised);
+    if (state.phase !== "roadmap") {
+      state.stepModes = { ...state.stepModes, [stepNumber]: mode };
+      saveState(state);
+    }
     ctx.ui.notify(
-      `Step ${target} set to ${mode}. Phase remains ${phaseLabel(state)}.`,
-      "info",
-    );
-    return;
-  }
-  const phase = modeSwitchPhase(state.phase, mode);
-  const stepNumber = state.currentStep;
-  if (effectiveStepMode(state) === mode) {
-    ctx.ui.notify(
-      `Step ${stepNumber} is already ${mode} in ${phaseLabel(state)}.`,
+      `Step ${stepNumber} set to ${mode}. Phase remains ${phaseLabel(state)}.`,
       "info",
     );
     return;
@@ -5383,7 +5449,7 @@ function beginCommitPhase(
         );
         // Pi can finish the drafting turn and replace this session before sendMessage returns.
         if (commitDraftPending(state)) return;
-        if (effectiveSetting(state, "autoCommit") && state.commitReady) {
+        if (effectiveAutoCommit(state) && state.commitReady) {
           // Dispatch in the replacement runtime; the reviewing session's API is stale.
           await fresh.sendUserMessage("/task next", {
             expandPromptTemplates: true,
@@ -5403,7 +5469,7 @@ function beginCommitPhase(
 function autoCommitNeedsFreshReview(state: TaskState): boolean {
   return (
     !state.commitReady &&
-    effectiveSetting(state, "autoCommit") &&
+    effectiveAutoCommit(state) &&
     !!state.pendingAutoCommitEligible &&
     !!state.pendingFiles?.some((file) => {
       const hash = state.pendingHashes?.[file];
@@ -5434,7 +5500,7 @@ async function prepareCommitPhase(
       throw new Error(
         "Auto-commit cannot verify entry types from this older review. Use /task next to start a fresh automated review.",
       );
-    const autoCommit = effectiveSetting(state, "autoCommit");
+    const autoCommit = effectiveAutoCommit(state);
     if (autoCommit) {
       if (!state.pendingAutoCommitEligible)
         throw new Error(
@@ -5498,7 +5564,7 @@ function shouldAdvanceAutomatically(state: TaskState): boolean {
       existsSync(reviewPath(state, state.currentStep))) ||
     (state.phase === "commit" &&
       state.commitReady &&
-      effectiveSetting(state, "autoCommit"))
+      effectiveAutoCommit(state))
   );
 }
 
@@ -5554,8 +5620,7 @@ async function finishCommitPhase(
         pi.sendMessage({ customType: "task-commit", content, display: true }),
       () => pi.sendMessage(commitDraftKickoff(state), { triggerTurn: true }),
     );
-    if (!state.commitReady || !effectiveSetting(state, "autoCommit"))
-      return false;
+    if (!state.commitReady || !effectiveAutoCommit(state)) return false;
   }
   const n = state.currentStep;
   let acceptedDifferences: string[] = [];
@@ -7348,11 +7413,7 @@ export default function taskExtension(
       ? GUIDED_READ_TOOLS
       : phaseActiveTools(pi, config, state.phase);
     const contextEntry = `Start with the canonical context file: ${state.contextPath}. Use this path, not any older path in the conversation. Read it first on phase or mode entry, after resuming if needed to establish current context, or whenever it may have changed. Otherwise, reuse a current copy already read in this phase. Open linked notes and other files in the task's context directory only as needed.`;
-    const modeContext =
-      state.phase === "roadmap" || state.phase === "replan"
-        ? ` The task default for untagged steps is ${config.mode ?? DEFAULT_WORKFLOW_MODE}.`
-        : "";
-    const common = `Task ${state.id}. Phase ${state.phase}, step ${state.currentStep}.${modeContext} ${contextEntry} ${ARTIFACT_OPERATION_RULE} ${ARTIFACT_LANGUAGE_RULE} Only /task commands change phases. Do not edit state.json, review or implementation diffs, saved session files, or project code outside the Implementation phase. ${state.phase === "commit" ? "This is the separate commit phase; task-artifact edits are allowed, but do not edit project code." : state.phase === "manual-review" ? "This is the manual review phase; do not edit project code or commit." : state.phase === "complete" ? "The task is complete; do not edit project code." : ""}`;
+    const common = `Task ${state.id}. Phase ${state.phase}, step ${state.currentStep}. ${contextEntry} ${ARTIFACT_OPERATION_RULE} ${ARTIFACT_LANGUAGE_RULE} Only /task commands change phases. Do not edit state.json, review or implementation diffs, saved session files, or project code outside the Implementation phase. ${state.phase === "commit" ? "This is the separate commit phase; task-artifact edits are allowed, but do not edit project code." : state.phase === "manual-review" ? "This is the manual review phase; do not edit project code or commit." : state.phase === "complete" ? "The task is complete; do not edit project code." : ""}`;
     const retainKnowledge =
       writable ||
       state.phase === "review" ||
@@ -7561,25 +7622,50 @@ export default function taskExtension(
         }
         if (command === "mode") {
           const [mode, step] = args;
+          if (mode !== undefined && mode !== "planned" && mode !== "guided")
+            throw new Error(
+              `Unsupported step mode: ${mode}. Use planned or guided (or /task mode for help).`,
+            );
           if (
-            (mode !== "planned" && mode !== "guided") ||
             args.length > 2 ||
             (step !== undefined &&
               (!/^[1-9]\d*$/.test(step) || !Number.isSafeInteger(Number(step))))
           )
-            throw new Error("Usage: /task mode (planned|guided) [STEP]");
-          const state = requireTask(ctx);
-          requireWorkflowGit(state.projectRoot);
-          claimTaskTransition();
-
-          await changeStepMode(
-            appVersion,
-            pi,
-            ctx,
+            throw new Error(
+              "Usage: /task mode [planned|guided [STEP]] (STEP must be a positive integer)",
+            );
+          const state = requireTask(ctx, false);
+          const modes = modeOptions(state);
+          const session = ctx.sessionManager.getSessionFile();
+          const unavailable = !sessionMatches(ctx, state)
+            ? "session"
+            : !ctx.isIdle()
+              ? "busy"
+              : session && transitioningSessions.has(session)
+                ? "transition"
+                : !hasGitRepository(state.projectRoot)
+                  ? "git"
+                  : undefined;
+          const decision = decideModeChange(
             state,
+            modes,
             mode,
             step === undefined ? undefined : Number(step),
+            unavailable,
           );
+          if (mode === undefined) {
+            ctx.ui.notify(
+              modeHelp(state, modes, decision, unavailable),
+              "info",
+            );
+          } else if (decision.kind === "blocked") {
+            throw new Error(modeExplanation(decision));
+          } else if (decision.kind === "unchanged") {
+            ctx.ui.notify(modeExplanation(decision), "info");
+          } else {
+            claimTaskTransition();
+            await changeStepMode(appVersion, pi, ctx, state, decision);
+          }
           return;
         }
         if (command === "config") {
@@ -7591,21 +7677,13 @@ export default function taskExtension(
               const selected = await ctx.ui.select(
                 "Task settings (changes apply to this task):",
                 [
-                  `Default mode: ${effectiveSetting(state, "mode")}`,
                   `Deletion: ${effectiveDeletionMode(state, taskStatePath(state), "current")}`,
-                  `Auto-commit: ${effectiveSetting(state, "autoCommit") ? "on" : "off"}`,
+                  `Auto-commit: ${effectiveAutoCommit(state) ? "on" : "off"}`,
                   "Done",
                 ],
               );
               if (!selected || selected === "Done") break;
-              if (selected.startsWith("Default mode:")) {
-                const mode = await ctx.ui.select(
-                  "Default mode for unstarted steps:",
-                  ["planned", "guided"],
-                );
-                if (mode !== "planned" && mode !== "guided") continue;
-                updateTaskConfig(state, { mode });
-              } else if (selected.startsWith("Auto-commit:")) {
+              if (selected.startsWith("Auto-commit:")) {
                 const autoCommit = await ctx.ui.select("Auto-commit:", [
                   "off",
                   "on",
@@ -7613,7 +7691,7 @@ export default function taskExtension(
                 if (!autoCommit) continue;
                 if (
                   autoCommit === "on" &&
-                  !effectiveSetting(state, "autoCommit") &&
+                  !effectiveAutoCommit(state) &&
                   !(await ctx.ui.confirm(
                     "Enable auto-commit?",
                     "After a clear review, the task may automatically commit reviewed code. The working tree must be clean when implementation starts.",
@@ -7654,13 +7732,12 @@ export default function taskExtension(
             const state = requireTask(ctx, false);
             const global = effectiveConfig(state);
             const effectiveSettings = {
-              mode: effectiveSetting(state, "mode"),
               deleteMode: effectiveDeletionMode(
                 state,
                 taskStatePath(state),
                 "current",
               ),
-              autoCommit: effectiveSetting(state, "autoCommit"),
+              autoCommit: effectiveAutoCommit(state),
               statusColors: {
                 taskName: global.statusColors?.taskName ?? "brightGreen",
                 currentSettings:
@@ -7716,7 +7793,6 @@ export default function taskExtension(
             ...(state ? readScopedConfig(projectPath) : {}),
           };
           const values = {
-            mode: inherited.mode ?? DEFAULT_WORKFLOW_MODE,
             deleteMode: inherited.deleteMode ?? "trash",
             autoCommit: inherited.autoCommit ?? false,
             include: inherited.include ?? [],
@@ -8383,11 +8459,7 @@ export default function taskExtension(
           const ignoredRuntime = ignoreRuntimeDirectory(root, taskRuntime);
           writeFileSync(contextPath, `# ${id}\n`, "utf8");
           writeFileSync(specPath(state), "# Specification\n", "utf8");
-          if (intake)
-            updateTaskConfig(state, {
-              mode: "planned",
-              autoCommit: false,
-            });
+          if (intake) updateTaskConfig(state, { autoCommit: false });
           const sourceSession = ctx.sessionManager.getSessionFile();
           if (!copyCurrentSession)
             await selectPhaseModel(pi, ctx, state, entry, 1);
@@ -8530,7 +8602,7 @@ export default function taskExtension(
             if (
               command === "accept" &&
               !state.commitReady &&
-              effectiveSetting(state, "autoCommit")
+              effectiveAutoCommit(state)
             )
               throw new Error("Use /task next to retry auto-commit.");
             sessionReplaced = await finishCommitPhase(
@@ -8642,16 +8714,20 @@ export default function taskExtension(
           }
           if (state.phase === "roadmap") {
             await finalizeArtifact(ctx, state, "roadmap", approval);
-            stepCount(state);
-            sessionReplaced = isGuided(state)
-              ? await beginImplementation(ctx, state, 1)
-              : await switchPhase(
-                  ctx,
-                  state,
-                  "prepare",
-                  1,
-                  phaseKickoff(state, "prepare", 1),
-                );
+            const stepModes = approvedStepModes(roadmapSteps(state));
+            sessionReplaced =
+              stepModes[1] === "guided"
+                ? await beginImplementation(ctx, state, 1, { stepModes })
+                : await switchPhase(
+                    ctx,
+                    state,
+                    "prepare",
+                    1,
+                    phaseKickoff(state, "prepare", 1),
+                    undefined,
+                    undefined,
+                    { stepModes },
+                  );
             return;
           }
           if (state.phase === "implement") {

@@ -14,7 +14,8 @@ Use this reference to look up commands and terminal controls. For the first task
 | `/task delete --global [ID]` | [Delete across indexed projects](#deletion-and-index-recovery) after confirmation. An ID is required outside the terminal UI. |
 | `/task status` | Show task status and context statistics without adding text to the conversation. Press **Tab** to switch views in the terminal UI. |
 | `/task config` | Show the full effective configuration for the active task without changing it. |
-| `/task config change` | Set the default mode for unstarted steps, deletion mode, or auto-commit in the terminal UI. |
+| `/task config change` | Set deletion mode or auto-commit in the terminal UI. |
+| `/task mode` | Explain the active step’s mode, what switching would do, or when it becomes available. Does not alter the task or call the model. |
 | `/task mode planned\|guided [STEP]` | Switch the active step or set the mode of an unstarted roadmap step by number. Requires idle Pi. See [switching strategies](workflow.md#switch-the-strategy-without-restarting-the-step). |
 | `/task config init project` | Create `.agents/task-workflow/config.json` with inherited settings; refuses to overwrite an existing file. |
 | `/task config init task` | Create `.agents/task-workflow/<task-id>/config.json` with inherited settings; refuses to overwrite an existing file. |
@@ -94,8 +95,8 @@ confirmation that the task was migrated.
 
 ### Read the phase header
 
-The header above the editor shows the task name, settings (mode, auto-commit, manual review,
-and extension version), phase, and phase description. After an assistant response the second
+The header above the editor shows the task name, settings (active step mode, if there is one,
+auto-commit, and extension version), phase, and phase description. After an assistant response the second
 line tells you when `/task next` is useful; a pending proposal may need `/task accept`. Outside
 a Git repository, the header shows a red `⚠ No Git repository` warning. Other colors are
 configurable with [`statusColors`](configuration.md#settings). Pi's footer shows the session name;
@@ -203,7 +204,7 @@ single-scope tasks created with `/task review`.
 
 Use `/task review TASK-ID` on the Git branch you want to review. This creates a one-step task
 in **Review Intake**, without Research, Roadmap, or Step preparation. It does not initialize a
-repository, create a branch, or switch branches. The new task starts in planned mode with required
+repository, create a branch, or switch branches. Its review step uses planned mode with required
 Manual Review and auto-commit disabled. The normal Commit phase still applies.
 
 Choose the source in the Intake conversation, for example:

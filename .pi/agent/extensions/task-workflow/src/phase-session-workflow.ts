@@ -4,7 +4,6 @@ import {
   setSessionFor,
   type Phase,
   type TaskState,
-  type WorkflowMode,
 } from "./phase-model.ts";
 import { saveState } from "./task-state.ts";
 
@@ -20,7 +19,6 @@ export type PhaseKickoff =
 
 type PhaseSessionPorts<Context, Fresh> = {
   currentFile(ctx: Context): string | undefined;
-  stepMode(state: TaskState, step: number): WorkflowMode;
   notify(ctx: Context, message: string, severity: "info" | "warning"): void;
   createPhaseSession(
     state: TaskState,
@@ -53,19 +51,6 @@ export function createPhaseSessionWorkflow<Context, Fresh>(
   ): Promise<boolean> {
     const previous = JSON.parse(JSON.stringify(state)) as TaskState;
     const parent = ports.currentFile(ctx);
-    const target = { ...state, ...destinationUpdates };
-    if (
-      (phase === "prepare" || phase === "implement" || phase === "review") &&
-      !target.stepModes?.[String(step)]
-    ) {
-      destinationUpdates = {
-        ...destinationUpdates,
-        stepModes: {
-          ...target.stepModes,
-          [String(step)]: ports.stepMode(target, step),
-        },
-      };
-    }
     const file =
       existing ||
       ports.createPhaseSession(

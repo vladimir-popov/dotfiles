@@ -24,7 +24,7 @@ After the Research handoff, a new session starts with this hidden kickoff:
 
 > Propose a numbered roadmap with a short bold title and brief explanation for each step. Discuss additions and update context when we agree on them.
 
-The system instructions tell the model to read `spec.md` and `context.md` and maintain a complete numbered draft in `roadmap.md`. A step can carry a `[planned]` or `[guided]` tag after its number. Planned scopes must be suitable for delegation; guided scopes may be larger without relaxing the specification. Once the discussion is settled, the extension finalizes that artifact in a separate request. Planned mode then opens Step Preparation; guided mode captures a baseline and opens Implementation without starting a turn.
+The system instructions tell the model to read `spec.md` and `context.md` and maintain a complete numbered draft in `roadmap.md`. A step can carry a `[planned]` or `[guided]` tag after its number to record an explicit user choice. An untagged new step uses planned. Planned scopes must be suitable for delegation; guided scopes may be larger without relaxing the specification. Once the discussion is settled, the extension finalizes that artifact in a separate request. Planned mode then opens Step Preparation; guided mode captures a baseline and opens Implementation without starting a turn.
 
 ## Step Preparation
 
@@ -73,7 +73,7 @@ Closing the final step does not start another model turn. If you talk to the mod
 
 ## Alternate entry and replanning
 
-**Review Intake** opens instead of Research when you create a review task. It waits for your message. The phase instructions tell the model to ask for a scope if none is specified, or inspect the selected preview (`review-original.diff` or `review-files.md`) via its path. It can select or refresh the source, but does not edit code or write a review report. `/task next` starts Automated Review if there are no proposed repairs; `/task accept` approves proposed repairs and hands them to Implementation inline. In guided mode that handoff does not trigger a turn.
+**Review Intake** opens instead of Research when you create a review task. It waits for your message. The phase instructions tell the model to ask for a scope if none is specified, or inspect the selected preview (`review-original.diff` or `review-files.md`) via its path. It can select or refresh the source, but does not edit code or write a review report. `/task next` starts Automated Review if there are no proposed repairs; `/task accept` approves proposed repairs and hands them to planned Implementation inline.
 
 **Replan** opens a separate discussion from an active step. Its hidden kickoff names the paused phase and step and includes your reason for replanning, if supplied. The system instructions point to the approved roadmap and a separate draft; the model edits only the draft. `/task accept` applies it, while `/task replan cancel` returns without applying it. An approved change to the active scope can start a new Preparation discussion or return to guided Implementation without a turn. See [Replan an active step](commands.md#replan-an-active-step).
 

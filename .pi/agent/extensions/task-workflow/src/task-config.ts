@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import type { Phase, TaskState, WorkflowMode } from "./phase-model.ts";
+import type { Phase, TaskState } from "./phase-model.ts";
 import { parseArguments } from "./task-arguments.ts";
 import { runtimeDir, type TaskLayout } from "./task-state.ts";
 
@@ -31,12 +31,8 @@ const BACKGROUND_MODEL_OPERATIONS = [
 export type BackgroundModelOperation =
   (typeof BACKGROUND_MODEL_OPERATIONS)[number];
 
-/** Default mode for tasks without an explicit or inherited mode. */
-export const DEFAULT_WORKFLOW_MODE: WorkflowMode = "planned";
-
 /** Settings at any supported scope, after resolving user environment references. */
 export type Config = ModelSettings & {
-  mode?: WorkflowMode;
   help_language?: "en" | "ru";
   deleteMode?: DeleteMode;
   autoCommit?: boolean;
@@ -80,7 +76,6 @@ const CONFIG_KEYS = {
   provider: true,
   model: true,
   thinkingLevel: true,
-  mode: true,
   help_language: true,
   deleteMode: true,
   autoCommit: true,
@@ -199,7 +194,6 @@ export function writeScopedConfig(
 export function materializedConfig(config: Config): Config {
   return {
     ...config,
-    mode: config.mode ?? DEFAULT_WORKFLOW_MODE,
     deleteMode: config.deleteMode ?? "trash",
     autoCommit: config.autoCommit ?? false,
     reviewCyclesBeforePause:
@@ -317,12 +311,6 @@ export function createTaskConfig<Color>(
     validateModelSettings(values, "model defaults", path);
     validateBackgroundModels(values.backgroundModels, path);
     validatePhaseModels(values.phaseModels, path);
-    if (
-      values.mode !== undefined &&
-      values.mode !== "planned" &&
-      values.mode !== "guided"
-    )
-      throw new Error(`mode must be planned or guided: ${path}`);
     if (
       values.help_language !== undefined &&
       values.help_language !== "en" &&
@@ -496,16 +484,9 @@ export function createTaskConfig<Color>(
     writeScopedConfig(path, { ...readScopedConfig(path), deleteMode: mode });
   }
 
-  /** Resolve a workflow setting with its default. */
-  function effectiveSetting<K extends "mode" | "autoCommit">(
-    state: TaskState,
-    key: K,
-  ): K extends "mode" ? WorkflowMode : boolean {
-    const config = effectiveConfig(state);
-    const mode = config.mode ?? DEFAULT_WORKFLOW_MODE;
-    return (
-      key === "mode" ? mode : (config.autoCommit ?? false)
-    ) as K extends "mode" ? WorkflowMode : boolean;
+  /** Resolve the configured auto-commit setting. */
+  function effectiveAutoCommit(state: TaskState): boolean {
+    return effectiveConfig(state).autoCommit ?? false;
   }
 
   function settingsFile(): { path: string; settings: Record<string, unknown> } {
@@ -720,7 +701,7 @@ export function createTaskConfig<Color>(
     effectiveConfig,
     effectiveDeletionMode,
     setTaskDeletionMode,
-    effectiveSetting,
+    effectiveAutoCommit,
     readConfig,
     readSelectedProfile,
     configuredHotkeys,

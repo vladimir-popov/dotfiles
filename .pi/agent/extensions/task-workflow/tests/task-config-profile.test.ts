@@ -51,7 +51,6 @@ function task(root: string): TaskState {
 test("selected profile resolves direct and environment selectors, and merges every scope per map key", (t) => {
   const root = withSettings(t, {
     "task-workflow": {
-      mode: "guided",
       phaseModels: {
         implement: { provider: "base", model: "base" },
         review: { provider: "base", model: "review" },
@@ -63,7 +62,6 @@ test("selected profile resolves direct and environment selectors, and merges eve
     profile: "$PI_PROFILE",
     profiles: {
       work: {
-        mode: "planned",
         autoCommit: true,
         phaseModels: { implement: { provider: "profile", model: "profile" } },
         backgroundModels: {
@@ -78,7 +76,6 @@ test("selected profile resolves direct and environment selectors, and merges eve
   writeFileSync(
     projectConfigPath(root),
     JSON.stringify({
-      mode: "guided",
       phaseModels: { implement: { provider: "project", model: "project" } },
       backgroundModels: {
         commitMessage: { provider: "project", model: "project-commit" },
@@ -98,7 +95,6 @@ test("selected profile resolves direct and environment selectors, and merges eve
     }),
   );
   assert.deepEqual(config.effectiveConfig(state), {
-    mode: "guided",
     autoCommit: true,
     phaseModels: {
       implement: { provider: "task", model: "task" },
@@ -308,7 +304,7 @@ test("resolves each model field from the entry, workflow defaults, or session in
 test("only supported settings contribute to the effective configuration", (t) => {
   const root = withSettings(t, {
     "task-workflow": {
-      mode: "planned",
+      mode: "$UNUSED_MODE_SETTING",
       skills: { review: "old-review-skill" },
     },
     profile: "work",
@@ -318,15 +314,17 @@ test("only supported settings contribute to the effective configuration", (t) =>
   mkdirSync(dirname(taskConfigPath(state)), { recursive: true });
   writeFileSync(
     projectConfigPath(root),
-    JSON.stringify({ arbitraryProjectKey: true }),
+    JSON.stringify({ arbitraryProjectKey: true, mode: "guided" }),
   );
   writeFileSync(
     taskConfigPath(state),
-    JSON.stringify({ manualReview: false, arbitraryTaskKey: true }),
+    JSON.stringify({
+      manualReview: false,
+      arbitraryTaskKey: true,
+      mode: ["planned"],
+    }),
   );
   assert.deepEqual(config.effectiveConfig(state), {
-    mode: "planned",
-
     backgroundModels: {},
     phaseModels: {},
     phaseTools: {},
@@ -370,7 +368,6 @@ test("resolves help language and model override by scope and validates language"
 test("rejects singleton arrays for string enum settings before merging scopes", (t) => {
   const root = withSettings(t, { profile: "work" });
   for (const [value, diagnostic] of [
-    [{ mode: ["planned"] }, /mode must be planned or guided/],
     [{ help_language: ["en"] }, /help_language must be en or ru/],
     [{ deleteMode: ["trash"] }, /deleteMode must be trash or permanent/],
     [
@@ -388,21 +385,21 @@ test("rejects singleton arrays for string enum settings before merging scopes", 
 
 test("unset or empty selector skips profiles; unknown names and invalid selectors fail", (t) => {
   withSettings(t, {
-    "task-workflow": { mode: "guided" },
-    profiles: { work: { mode: "planned" } },
+    "task-workflow": { deleteMode: "permanent" },
+    profiles: { work: { deleteMode: "trash" } },
   });
   const state = task(process.env.PI_CODING_AGENT_DIR!);
-  assert.equal(config.effectiveConfig(state).mode, "guided");
+  assert.equal(config.effectiveConfig(state).deleteMode, "permanent");
   const settingsPath = join(process.env.PI_CODING_AGENT_DIR!, "settings.json");
   writeFileSync(
     settingsPath,
     JSON.stringify({
       "task-workflow": {},
       profile: "",
-      profiles: { work: { mode: "planned" } },
+      profiles: { work: { deleteMode: "trash" } },
     }),
   );
-  assert.equal(config.effectiveConfig(state).mode, undefined);
+  assert.equal(config.effectiveConfig(state).deleteMode, undefined);
   writeFileSync(
     settingsPath,
     JSON.stringify({ profile: "missing", profiles: {} }),
@@ -421,7 +418,6 @@ test("unset or empty selector skips profiles; unknown names and invalid selector
 test("no selected profile preserves global, project, task, and nested-map behavior", (t) => {
   const root = withSettings(t, {
     "task-workflow": {
-      mode: "planned",
       phaseModels: {
         implement: { provider: "global", model: "global" },
         review: { provider: "global", model: "review" },
@@ -436,7 +432,6 @@ test("no selected profile preserves global, project, task, and nested-map behavi
   writeFileSync(
     projectConfigPath(root),
     JSON.stringify({
-      mode: "guided",
       phaseModels: { implement: { provider: "project", model: "project" } },
       backgroundModels: {
         transitionCheck: { provider: "project", model: "transition" },
@@ -457,7 +452,6 @@ test("no selected profile preserves global, project, task, and nested-map behavi
   );
 
   const resolved = config.effectiveConfig(state);
-  assert.equal(resolved.mode, "guided");
   assert.deepEqual(resolved.phaseModels, {
     implement: { provider: "task", model: "task" },
     review: { provider: "global", model: "review" },
@@ -494,8 +488,8 @@ test("selected profiles use global validation and literal-dollar selector matchi
     join(root, "settings.json"),
     JSON.stringify({
       profile: "work$",
-      profiles: { work$: { mode: "planned" } },
+      profiles: { work$: { deleteMode: "trash" } },
     }),
   );
-  assert.equal(config.effectiveConfig(task(root)).mode, "planned");
+  assert.equal(config.effectiveConfig(task(root)).deleteMode, "trash");
 });
