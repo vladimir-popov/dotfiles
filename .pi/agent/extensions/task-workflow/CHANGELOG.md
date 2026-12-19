@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.19.0
+
+- Check specification coverage after the final Commit in both Planned and Guided mode.
+  Missing or uncertain requirements block completion; retry with `/task next` without
+  committing again. Review Intake without a normative specification skips this check.
+- Review saved blockers with `/task coverage`, explicitly exempt a requirement with
+  `/task coverage exempt NUMBER`, or use `/task replan` to append follow-up steps.
+  Exemptions apply to the checked specification revision, and completing follow-up
+  steps runs coverage again. Configure the check with `backgroundModels.specificationCoverage`.
+- Save Planned or Guided mode per approved roadmap step instead of inheriting a task-wide
+  mode. New steps default to Planned unless Guided is selected. `/task mode` explains
+  available changes and their effects without calling a model.
+
 ## 2.18.1
 
 - Show phase tools in `/task status` without listing every registered Pi tool.

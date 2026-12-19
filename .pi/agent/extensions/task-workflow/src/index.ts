@@ -162,6 +162,12 @@ import {
   type ArtifactKind,
 } from "./task-artifacts.ts";
 import {
+  COVERAGE_PROMPT,
+  describeCoverageBlockers,
+  parseCoverageReport,
+  readCoverageInput,
+} from "./specification-coverage.ts";
+import {
   git,
   projectRoot,
   hasGitRepository,
@@ -326,6 +332,8 @@ const HELP = `Task workflow
 /task resume                Return to an active task; resume an interrupted run
 /task replan [NOTE]         Discuss a revised roadmap in a separate session
 /task replan cancel         Discard the proposal and return to the paused phase
+/task coverage              Show saved specification coverage blockers
+/task coverage exempt N     Explicitly exempt finding N; /task next checks again
 /task next                  Advance the current phase when it is ready
 /task accept [NOTE]         Agree to pending proposals and advance; otherwise act like /task next
 /task show [FILE.md]        Select or view an existing Markdown artifact without adding it to the session
@@ -359,7 +367,7 @@ Use Pi's normal progress and cancellation controls during implementation and rev
 Use /task next when discussion is settled; use /task accept to agree to proposals and advance.
 Agreement is implied by /task accept; add a note only to clarify a choice or decision.
 Text ending in /task next is not parsed as a command.
-Standard and custom Markdown artifacts are editable in every phase with task_write_artifact. Project code changes run only in implement.
+Use task_write_artifact for Markdown artifact edits; Replan and coverage closeout protect the approved roadmap. Project code changes run only in implement.
 Task data uses the fixed path <project>/.agents/task-workflow/<task-id>/, with artifacts under context/.
 Global settings live under task-workflow in ~/.pi/agent/settings.json. Project settings live in
 <project>/.agents/task-workflow/config.json; task settings live in
@@ -371,7 +379,7 @@ include, and exclude values into a new config. Neither command overwrites an exi
 Settings resolve from task, project, global, then defaults; nested maps resolve by key,
 while lists and scalar values are replaced by the more local scope.
 Set backgroundModels entries transitionCheck, openQuestionsCheck, commitMessage, decisionExtraction,
-and help as {"provider":"...","model":"..."}, or null to use the session model. Set help_language to en or ru; it defaults to en. Task files are fixed under
+specificationCoverage, and help as {"provider":"...","model":"..."}, or null to use the session model. Set help_language to en or ru; it defaults to en. Task files are fixed under
 .agents/task-workflow/<task-id>/context/ and state/sessions under the task directory.
 mode defaults to planned; autoCommit defaults to false.
 Set global statusColors keys taskName, currentSettings, currentPhase, and phaseDescription to ANSI color names
@@ -3053,6 +3061,8 @@ function phaseHint(state: TaskState): string {
           : "Discuss findings; when ready, use /task next.";
   if (state.phase === "manual-review")
     return "Accept a settled result with /task next, discuss findings, or use /task mode guided to return to Implementation for fresh Review.";
+  if (state.phase === "commit" && state.commitVerified)
+    return "Commit verified; use /task next to continue or retry coverage, /task coverage to see blockers, or /task replan to add steps.";
   if (state.phase === "commit")
     return !state.commitReady
       ? "Commit proposal pending; /task next retries, /task accept skips if Git is unavailable."
@@ -3470,7 +3480,7 @@ async function startReplan(
       state,
       "replan",
       state.currentStep,
-      `The ${replan.from} session for step ${state.currentStep} is paused. Discuss the roadmap in this separate session; do not change project code or the approved plan.${note ? `\n\nUser's reason for replanning:\n${note}` : " Ask what the user wants to change."}`,
+      `The ${replan.from} session for step ${state.currentStep} is paused. Discuss the roadmap in this separate session; do not change project code or the approved plan.${state.commitVerified ? " Commit was verified. Preserve the existing roadmap text and only append agreed follow-up steps." : ""}${note ? `\n\nUser's reason for replanning:\n${note}` : " Ask what the user wants to change."}`,
       undefined,
       undefined,
       { replan },
@@ -3527,6 +3537,15 @@ async function finishReplan(
   const redesign = changesCurrentRoadmapStep(original, draft, step);
   const before = parseRoadmapItems(original);
   const after = parseRoadmapItems(draft);
+  if (
+    state.commitVerified &&
+    draft !== original &&
+    (redesign || !draft.startsWith(original) || after.length <= before.length)
+  )
+    throw new Error(
+      "Commit is already verified. Keep the approved roadmap intact and append follow-up steps only.",
+    );
+  if (after.length > step) resumeUpdates.coverageReport = undefined;
   if (before[step - 1].mode !== after[step - 1].mode)
     throw new Error(
       "Replan cannot change the active step’s mode. Cancel it and use /task mode in the active session.",
@@ -4596,7 +4615,8 @@ async function transitionNeedsInput(
   if (
     state.phase === "complete" ||
     state.phase === "review" ||
-    state.phase === "review-intake"
+    state.phase === "review-intake" ||
+    state.commitVerified
   )
     return false;
   if (
@@ -5564,6 +5584,7 @@ function shouldAdvanceAutomatically(state: TaskState): boolean {
       existsSync(reviewPath(state, state.currentStep))) ||
     (state.phase === "commit" &&
       state.commitReady &&
+      !state.commitVerified &&
       effectiveAutoCommit(state))
   );
 }
@@ -5601,6 +5622,89 @@ async function restartReviewForLegacyAutoCommit(
   }
 }
 
+async function checkSpecificationCoverage(
+  appVersion: string,
+  pi: ExtensionAPI,
+  ctx: ExtensionCommandContext,
+  state: TaskState,
+): Promise<boolean> {
+  try {
+    const input = readCoverageInput(state);
+    if (!input) return true;
+    const evidence = JSON.stringify(input);
+    const model = backgroundModel(
+      ctx,
+      effectiveConfig(state),
+      "specificationCoverage",
+    );
+    if (!model)
+      throw new Error("Select a model before checking specification coverage.");
+    if (
+      Buffer.byteLength(evidence + COVERAGE_PROMPT) + model.maxTokens + 512 >
+      model.contextWindow
+    )
+      throw new Error(
+        "Coverage evidence does not fit in the selected model. Select a model with a larger context window.",
+      );
+    ctx.ui.setStatus("task-transition", "Checking specification coverage…");
+    const reply = await ctx.modelRegistry.complete(
+      model,
+      {
+        systemPrompt: COVERAGE_PROMPT,
+        messages: [
+          {
+            role: "user",
+            content: [{ type: "text", text: evidence }],
+            timestamp: Date.now(),
+          },
+        ],
+      },
+      {
+        cacheRetention: "none",
+        sessionId: uuidv7(),
+        ...backgroundThinkingOptions(model),
+      } as never,
+    );
+    if (reply.stopReason !== "stop")
+      throw new Error(
+        `The specification coverage request did not finish (${reply.stopReason}).`,
+      );
+    const fresh = requireTask(ctx, false);
+    if (
+      !sessionMatches(ctx, fresh) ||
+      JSON.stringify(fresh) !== JSON.stringify(state) ||
+      JSON.stringify(readCoverageInput(fresh)) !== evidence
+    )
+      throw new Error(
+        "Coverage evidence or task state changed during the check.",
+      );
+    const report = parseCoverageReport(
+      reply.content
+        .filter((part) => part.type === "text")
+        .map((part) => part.text)
+        .join("\n"),
+      input,
+    );
+    if (!report.blockers.length) return true;
+    state.coverageReport = report;
+    saveState(state);
+    updatePhaseUi(appVersion, pi, ctx, state, true);
+    await pi.sendMessage(
+      {
+        customType: "task-coverage",
+        content: describeCoverageBlockers(report),
+        display: true,
+      },
+      { triggerTurn: false },
+    );
+    return false;
+  } catch (error) {
+    throw new Error(
+      `Specification Coverage Check could not finish: ${error instanceof Error ? error.message : String(error)} Commit is verified; use /task next to retry without committing again.`,
+    );
+  }
+}
+
 async function finishCommitPhase(
   appVersion: string,
   pi: ExtensionAPI,
@@ -5624,7 +5728,7 @@ async function finishCommitPhase(
   }
   const n = state.currentStep;
   let acceptedDifferences: string[] = [];
-  if (state.commitPendingFiles?.length) {
+  if (!state.commitVerified && state.commitPendingFiles?.length) {
     const changed = new Set(changedPaths(state));
     const stillChanged = state.commitPendingFiles.filter((file) =>
       changed.has(file),
@@ -5663,9 +5767,26 @@ async function finishCommitPhase(
     }
     acceptedDifferences = mismatched;
   }
-  const more = n < stepCount(state);
-  if (!more) assertSafeTaskStatePath(state.projectRoot, taskStatePath(state));
+  const total = parseRoadmapItems(
+    readReplanArtifact(state, "roadmap.md"),
+  ).length;
+  const more = n < total;
+  if (!more) {
+    assertSafeTaskStatePath(state.projectRoot, taskStatePath(state));
+    if (
+      total !== n ||
+      Array.from({ length: total }, (_, i) => i + 1).some(
+        (step) => !state.completedSteps.includes(step),
+      )
+    )
+      throw new Error(
+        "The approved roadmap does not match the completed steps.",
+      );
+  }
   const stepExit: Partial<TaskState> = {
+    interruptedSession: undefined,
+    commitVerified: undefined,
+    coverageReport: undefined,
     commitPendingFiles: undefined,
     commitPendingHashes: undefined,
     commitReady: undefined,
@@ -5754,6 +5875,17 @@ async function finishCommitPhase(
     if (switched) cleanup();
     return switched;
   }
+  // Save verification before requesting coverage so failure or restart cannot repeat Commit.
+  if (!state.commitVerified || state.coverageReport) {
+    state.commitVerified = true;
+    state.coverageReport = undefined;
+    saveState(state);
+  }
+  if (differencesMessage)
+    await pi.sendMessage(differencesMessage, { triggerTurn: false });
+  updatePhaseUi(appVersion, pi, ctx, state, true);
+  if (!(await checkSpecificationCoverage(appVersion, pi, ctx, state)))
+    return false;
   cleanup();
   Object.assign(state, stepExit);
   if (state.reviewSource)
@@ -5764,7 +5896,6 @@ async function finishCommitPhase(
   });
   state.phase = "complete";
   saveState(state);
-  if (differencesMessage) await pi.sendMessage(differencesMessage);
   updatePhaseUi(appVersion, pi, ctx, state, true);
   pi.sendMessage({
     customType: "task-commit",
@@ -7013,6 +7144,16 @@ export default function taskExtension(
         throw new Error(
           "Replan can edit only its draft. /task accept applies the approved roadmap.",
         );
+      if (state.phase === "commit" && state.commitVerified) {
+        if (params.artifact === "roadmap")
+          throw new Error(
+            "Commit is verified. Use /task replan to append approved follow-up steps.",
+          );
+        if (params.artifact === "spec")
+          throw new Error(
+            "Do not edit the normative specification through the coverage discussion. Clarify the evidence or request a follow-up step instead.",
+          );
+      }
       if (params.artifact === "custom") {
         if (params.step !== undefined)
           throw new Error(
@@ -7461,6 +7602,8 @@ export default function taskExtension(
         "resume",
         "replan",
         "replan cancel",
+        "coverage",
+        "coverage exempt",
         "next",
         "accept",
         "show",
@@ -7584,6 +7727,7 @@ export default function taskExtension(
                   "mode",
                   "config",
                   "resume",
+                  "coverage",
                   "next",
                   "accept",
                   "skip-commit",
@@ -7618,6 +7762,66 @@ export default function taskExtension(
         if (command === "about") {
           if (args.length) throw new Error("Usage: /task about");
           await showArtifact(ctx, "Task workflow", HELP);
+          return;
+        }
+        if (command === "coverage") {
+          claimTaskTransition();
+          const state = requireTask(ctx);
+          if (
+            state.phase !== "commit" ||
+            !state.commitVerified ||
+            !sessionMatches(ctx, state)
+          )
+            throw new Error(
+              "Coverage actions are available in the active Commit session after Commit has been verified.",
+            );
+          const report = state.coverageReport;
+          if (!report)
+            throw new Error(
+              "No saved coverage blockers. Use /task next to check coverage or continue.",
+            );
+          if (!args.length) {
+            await pi.sendMessage(
+              {
+                customType: "task-coverage",
+                content: describeCoverageBlockers(report),
+                display: true,
+              },
+              { triggerTurn: false },
+            );
+            return;
+          }
+          if (
+            args.length !== 2 ||
+            args[0] !== "exempt" ||
+            !/^[1-9]\d*$/.test(args[1])
+          )
+            throw new Error("Usage: /task coverage [exempt NUMBER]");
+          const finding = report.blockers[Number(args[1]) - 1];
+          if (!finding)
+            throw new Error(
+              "Unknown blocker number. Use /task coverage to see the saved list.",
+            );
+          assertSafeTaskStatePath(state.projectRoot, taskStatePath(state));
+          const input = readCoverageInput(state);
+          if (input?.specificationDigest !== report.specificationDigest)
+            throw new Error(
+              "spec.md changed since this report. Use /task next to assess it again before accepting an exemption.",
+            );
+          if (!input.exemptions.includes(finding.requirement)) {
+            state.coverageExemptions = [
+              ...(state.coverageExemptions ?? []),
+              {
+                specificationDigest: report.specificationDigest,
+                requirement: finding.requirement,
+              },
+            ];
+            saveState(state);
+          }
+          ctx.ui.notify(
+            `Exemption saved for spec.md: ${JSON.stringify(finding.requirement)}. Use /task next to check coverage again.`,
+            "info",
+          );
           return;
         }
         if (command === "mode") {
@@ -8558,8 +8762,9 @@ export default function taskExtension(
               return;
             args.pop();
           }
-          // A Commit retry can settle its drafting turn and advance in this same session.
-          if (state.phase !== "commit") claimTaskTransition();
+          // A new Commit drafting turn can settle and advance in this same session.
+          if (!commitDraftPending(state) || state.commitDraft)
+            claimTaskTransition();
           transitionCommand = command;
           ctx.ui.setStatus(
             "task-transition",

@@ -24,6 +24,7 @@ const BACKGROUND_MODEL_OPERATIONS = [
   "openQuestionsCheck",
   "commitMessage",
   "decisionExtraction",
+  "specificationCoverage",
   "help",
 ] as const;
 

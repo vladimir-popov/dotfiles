@@ -1,3 +1,8 @@
+import type {
+  CoverageExemption,
+  CoverageReport,
+} from "./specification-coverage.ts";
+
 /** Persisted workflow phases, in their usual progression order. */
 export const TASK_PHASES = [
   "review-intake",
@@ -91,6 +96,12 @@ export type TaskState = {
   /** Legacy marker migrated to the manual-review phase when loading state. */
   manualReviewPending?: boolean;
   commitResult?: string;
+  /** Final Commit was verified; retry coverage or advance a follow-up without redoing Commit. */
+  commitVerified?: true;
+  /** Latest blocking assessment, numbered for explicit user decisions. */
+  coverageReport?: CoverageReport;
+  /** Explicit user exemptions, retained across follow-up steps and specification revisions. */
+  coverageExemptions?: CoverageExemption[];
   reviewRound?: number;
   reviewPending?: boolean;
   /** Name of the latest round's snapshot directory inside the step baseline. */

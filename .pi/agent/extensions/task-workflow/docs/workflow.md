@@ -69,6 +69,10 @@ If Review finds that the background export path still omits headers, the workflo
 
 A fresh phase is not the same thing as reopening a phase. Saved sessions stay available, and opening one normally waits for your message. An interrupted turn leaves the workflow paused, even if you discuss the interruption in that session. `/task resume` explicitly continues paused work or a pending Review; guided Implementation still waits for a new instruction. Phase switches carry the agreed artifacts forward, not a copy of the previous phase's transcript. This is distinct from choosing to copy your current conversation into Research when creating a task.
 
+## Check the specification before finishing
+
+After the final Commit is verified, a background [Specification Coverage Check](verification.md#specification-coverage-check) checks the completed steps against `spec.md`. It is not a separate phase. If coverage is missing or uncertain, the task stays in Commit so you can clarify evidence, explicitly exempt a specific requirement, or use Replan to append follow-up work. Your existing commits and completed steps stay in place.
+
 ## Revise the plan without erasing what happened
 
 If inspection of the second export path changes the work, [replan the active step](commands.md#replan-an-active-step). Revising only future steps brings you back to the same session. Redefining the active step invalidates its review and commit approvals; planned mode returns to Preparation, while guided mode returns to Implementation and waits. The working tree remains intact, and an existing original baseline is retained so a full review can account for work already done. Earlier steps and committed work are not rewritten by a replan.

@@ -105,7 +105,8 @@ This project config sets interactive and background models independently:
     "transitionCheck": { "provider": "my-provider", "model": "reasoning-model" },
     "openQuestionsCheck": { "provider": "my-provider", "model": "fast-model" },
     "commitMessage": { "provider": "my-provider", "model": "fast-model" },
-    "decisionExtraction": { "provider": "my-provider", "model": "reasoning-model" }
+    "decisionExtraction": { "provider": "my-provider", "model": "reasoning-model" },
+    "specificationCoverage": { "provider": "my-provider", "model": "reasoning-model" }
   },
   "additionalPhaseTools": {
     "research": ["my_web_search"],
@@ -213,6 +214,7 @@ instead selects the model for the separate Commit session, where drafting is an 
 | `openQuestionsCheck` | Look for unanswered questions or pending proposals after an assistant turn settles. |
 | `commitMessage` | Select the model for the Commit session. |
 | `decisionExtraction` | Extract and verify agreed Research decisions; finalize the roadmap and step design. |
+| `specificationCoverage` | Assess the saved evidence against the specification before Complete. An omitted or null override uses the session model; the check still runs. |
 | `help` | Generate contextual `/task help` explanations without changing the interactive session model. An omitted override uses the session model. |
 
 ```json
@@ -222,6 +224,7 @@ instead selects the model for the separate Commit session, where drafting is an 
     "openQuestionsCheck": { "provider": "my-provider", "model": "fast-model" },
     "commitMessage": { "provider": "my-provider", "model": "fast-model" },
     "decisionExtraction": { "provider": "my-provider", "model": "reasoning-model" },
+    "specificationCoverage": { "provider": "my-provider", "model": "reasoning-model" },
     "help": { "model": "reasoning-model" }
   }
 }

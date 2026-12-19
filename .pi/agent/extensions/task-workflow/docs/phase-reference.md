@@ -65,11 +65,11 @@ Commit opens its own session with a visible phase message. If a reviewed patch n
 
 The diff contents are read from the named file. For a branch review, the commit diff contains only the repairs, not the original branch changes. During drafting, the extension replaces the ordinary workflow instructions with a narrow direction to draft from the supplied diff; the model does not get a task to re-read the implementation discussion or to run Git. `backgroundModels.commitMessage` selects the Commit session model even though drafting is not a background request.
 
-The workflow publishes the result or retry instructions separately. A later ordinary discussion turn uses the shared task instructions and either explains the saved result or acknowledges that it is not ready. `/task next` retries when needed or checks that the step can close. A ready result with auto-commit can advance without another discussion turn.
+The workflow publishes the result or retry instructions separately. A later ordinary discussion turn uses the shared task instructions and either explains the saved result or acknowledges that it is not ready. `/task next` retries when needed or checks that the step can close. A ready result with auto-commit can advance without another discussion turn. At the final step, verified Commit is saved before the Specification Coverage Check; a blocked or failed check leaves the same Commit session active.
 
 ## Complete
 
-Closing the final step does not start another model turn. If you talk to the model in the completed task session, it receives the shared instructions and a reminder to read `spec.md` and `context.md` and not edit project code. Task-artifact edits remain available.
+Closing the final step requires a clear [Specification Coverage Check](verification.md#specification-coverage-check), unless a Review Intake task has no normative specification. The check is a background request, not a model turn in the phase session. If you talk to the model in the completed task session, it receives the shared instructions and a reminder to read `spec.md` and `context.md` and not edit project code. Task-artifact edits remain available.
 
 ## Alternate entry and replanning
 
@@ -87,6 +87,7 @@ These are separate model requests with their own prompts, not turns in the phase
 | Open questions check | After an eligible interactive turn settles. It does not run after every turn; guided Implementation, Review and Review Intake skip this check. | The readiness inputs for a `next` check. In Research it can also ask for candidate decisions, but this check does not save the handoff or switch phases. |
 | Research handoff | When leaving Research. Readiness and extraction can share a request or run separately, depending on model configuration. | Extraction receives the current context text, the command and note, and bounded discussion evidence. Verification receives a candidate decision, the target artifact text (`spec.md` or `context.md`), and supporting discussion evidence. |
 | Roadmap or design finalization | After the transition check clears Roadmap or Step Preparation. | Existing draft text, the approved proposal if any, and recent phase discussion. The model returns the complete agreed artifact. |
+| Specification Coverage Check | After verifying the last Commit, before Complete. | `spec.md`, `roadmap.md`, existing completed-step designs and results, `context.md` when present, completion state and applicable exemptions. No conversation or diffs. |
 | Contextual help | On `/task help` in a task session. | Task status and current step context, a conversation excerpt, and a recent transition error if available. |
 
 See [Background models](configuration.md#background-models) for model selection. For exact wording beyond the examples above, start with the [phase prompt templates](../src/phase-prompts.ts) and the kickoff and background request builders in [the orchestrator](../src/index.ts).

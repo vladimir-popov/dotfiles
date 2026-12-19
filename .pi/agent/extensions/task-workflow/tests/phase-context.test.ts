@@ -602,6 +602,25 @@ function fixture(
         });
         if (transitionFailure && systemPrompt.startsWith("You decide whether"))
           return { ...transitionFailure, content: [] };
+        if (systemPrompt.startsWith("Assess specification coverage"))
+          return {
+            stopReason: "stop",
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  requirements: [
+                    {
+                      requirement: "Task requirements.",
+                      status: "covered",
+                      reason: "Fixture confirms completion.",
+                      artifacts: ["step-1.md"],
+                    },
+                  ],
+                }),
+              },
+            ],
+          };
         const text = systemPrompt.startsWith("You decide whether")
           ? JSON.stringify({
               openQuestions: transitionQuestions,
@@ -6129,7 +6148,11 @@ it("finishes planned Commit with the title-only message submitted by the Commit 
     transitionStatuses
       .filter(({ session }) => session === f.session())
       .map(({ value }) => value),
-    ["Transitioning to the next task phase…", undefined],
+    [
+      "Transitioning to the next task phase…",
+      "Checking specification coverage…",
+      undefined,
+    ],
   );
   const [draftTurn, ...commitMessages] = f.messages.slice(beforeCommit);
   assert.equal(draftTurn.customType, "task-workflow-commit-draft");
@@ -6148,8 +6171,12 @@ it("finishes planned Commit with the title-only message submitted by the Commit 
   assert.equal(git("log", "-1", "--format=%B"), "Update example value");
   assert.equal(
     f.modelCalls.length,
-    beforeCommitCalls + 2,
-    "only Review and Manual Review readiness run in the background",
+    beforeCommitCalls + 3,
+    "Review, Manual Review readiness and specification coverage run in the background",
+  );
+  assert.match(
+    f.modelCalls.at(-1)!.systemPrompt,
+    /^Assess specification coverage/,
   );
   assert.equal(git("show", "HEAD:example.ts"), "export const value = 6;");
   assert.deepEqual(readdirSync(artifacts).sort(), durableFiles);

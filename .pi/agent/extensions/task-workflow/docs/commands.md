@@ -23,6 +23,8 @@ Use this reference to look up commands and terminal controls. For the first task
 | `/task show [FILE.md]` | Select an existing Markdown artifact or show the named file without adding it to the conversation. File names have completion. |
 | `/task replan [NOTE]` | Pause the current step and discuss a revised roadmap in a separate session. |
 | `/task replan cancel` | Return to the paused phase without applying the draft. |
+| `/task coverage` | Show the saved [Specification Coverage Check](verification.md#specification-coverage-check) blockers in the active Commit session. |
+| `/task coverage exempt NUMBER` | Explicitly accept the numbered blocker as an exemption for that specification revision. Use `/task next` to check again. |
 | `/task next` | [Advance when the phase is ready](#advance-or-resume-a-task); in Commit, verify or retry. |
 | `/task accept [NOTE]` | [Agree to a proposal and advance](#advance-or-resume-a-task); in Commit, see [allowed exceptions](verification.md#close-the-step-with-the-reviewed-scope). |
 | `/task help` | Explain the active task's current stopping point and the specific user input needed, using recent session context. Supports `en` and `ru` via the scoped `help_language` setting. |

@@ -65,7 +65,28 @@ Commit is a separate saved session. When a message is needed, Pi drafts it in an
 
 A no-change step needs no commit action. In planned or guided mode, `autoCommit` can finish a ready Commit without another assistant turn, including a no-change result.
 
-After successful verification or an allowed acceptance of differences, the step closes. The workflow removes temporary review evidence and preserves durable task artifacts; see [Storage and retention](tasks-and-artifacts.md#storage-and-retention). Completion records which transition happened, not a blanket guarantee that all code was correct or that every reviewed change was committed.
+After successful verification or an allowed acceptance of differences, intermediate steps close immediately. The final step runs the check below before closing. On step close, the workflow removes temporary review evidence and preserves durable task artifacts; see [Storage and retention](tasks-and-artifacts.md#storage-and-retention).
+
+### Specification Coverage Check
+
+Before entering Complete, the workflow checks whether the completed steps satisfy `spec.md`, even for a no-change final step. The check runs in the background for both Planned and Guided work, regardless of who committed. Review Intake with no normative specification skips it.
+
+The check covers functional and non-functional requirements, constraints, compatibility, and agreed acceptance criteria. It assesses saved artifacts, not source code or implementation diffs. A roadmap or design is not proof of delivery, and an absent `step-result-N.md` is not proof of omission. Only `spec.md` defines requirements; `context.md` can provide supporting evidence.
+
+| Status | Meaning |
+| --- | --- |
+| `covered` | The evidence is sufficient to consider the requirement delivered. |
+| `missing` | The evidence indicates that all or part of the requirement was omitted. |
+| `uncertain` | The evidence does not establish whether the requirement was delivered. |
+| `exempted` | You explicitly agreed not to require this item for completion. |
+
+The extension allows completion only when there are no `missing` or `uncertain` findings. It lists blockers in the saved Commit session with the specification excerpt, reason, and relevant artifacts. Use `/task coverage` to redisplay the saved list. You can:
+
+- Clarify what was delivered in the saved evidence and run `/task next` again.
+- Use `/task replan` to propose follow-up steps. Approve the append-only draft with `/task accept`, then use `/task next` in Commit to open the next step. The check runs again when the new last step finishes.
+- Use `/task coverage exempt NUMBER` to accept that exact finding, then run `/task next`. The exemption is saved and applies only to the exact excerpt in the checked revision of `spec.md`. Any edit to `spec.md` requires reconfirming exemptions if they are still needed.
+
+Request failures, invalid replies, and unreadable required artifacts leave the task in Commit. Once Commit is verified, retry with `/task next` in the same session, even after reopening it or restarting Pi. Retrying does not draft or create another commit. This check is not another code review or a proof of correctness.
 
 ### Review scope is not always commit scope
 
