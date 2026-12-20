@@ -28,21 +28,23 @@ Each completed answer is saved as a custom entry in the current session, without
 it to the main conversation context. `/offtop-last` reopens the latest saved answer on
 the current session branch.
 
-The child uses the model in `~/.pi/agent/offtop.json`. For example:
+The child can use a model override configured under `offtop` in `settings.json`:
 
 ```json
 {
-  "provider": "openrouter",
-  "model": "openai/gpt-6-luna",
-  "thinkingLevel": "medium"
+  "offtop": {
+    "provider": "$LLM_PROVIDER",
+    "model": "$LLM_MODEL",
+    "thinkingLevel": "medium"
+  }
 }
 ```
 
-If that file is absent, the child uses Pi's normal model settings. The command is available
+`provider` is optional. `provider` and `model` accept an environment variable reference as `$NAME` or `${NAME}`. If the `offtop` block is absent, the child uses Pi's normal model settings. The command is available
 in interactive mode. The read-only file and web tools require `pi-web-access` to be
 installed under the Pi agent directory.
 
 ## Files
 
 - `index.ts` implements the commands, context transfer, and answer overlay.
-- `~/.pi/agent/offtop.json` holds the optional model override.
+- The `offtop` block in `settings.json` holds the optional model override.

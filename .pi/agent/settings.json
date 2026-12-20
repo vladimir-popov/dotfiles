@@ -53,6 +53,11 @@
       "codemode"
     ]
   },
+  "offtop": {
+    "provider": "$LLM_PROVIDER",
+    "model": "$LLM_MODEL",
+    "thinkingLevel": "low"
+  },
   "learn-english": {
     "chance": 0.0,
     "model": "$LLM_LOW_MODEL",

@@ -1,5 +1,4 @@
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -13,33 +12,36 @@ const OFFTOP_RESULT_TYPE = "offtop-result";
 const READ_ONLY_TOOLS = "read,grep,find,ls,web_search,source_check,fetch_content,get_search_content";
 const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
-function loadModelArgs(): string[] {
-	const agentDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
-	const path = join(agentDir, "offtop.json");
-	let contents: string;
-	try { contents = readFileSync(path, "utf8"); }
-	catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-		throw error;
-	}
-	let config: unknown;
-	try { config = JSON.parse(contents); }
-	catch { throw new Error(`Invalid JSON in ${path}.`); }
+function resolveEnv(value: string, key: string): string {
+	const match = /^\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})$/u.exec(value);
+	if (!match) return value;
+	const name = match[1] ?? match[2];
+	const resolved = process.env[name];
+	if (!resolved?.trim()) throw new Error(`Environment variable ${name} for offtop.${key} is not set.`);
+	return resolved;
+}
+
+function loadModelArgs(pi: ExtensionAPI): string[] {
+	const config = (pi.getSettings() as Record<string, unknown>).offtop;
+	if (config === undefined) return [];
 	if (!config || typeof config !== "object" || Array.isArray(config)) {
-		throw new Error(`Expected an object in ${path}.`);
+		throw new Error("Expected settings.offtop to be an object.");
 	}
-	const { provider, model, thinkingLevel } = config as Record<string, unknown>;
-	if (typeof model !== "string" || !model.trim()) throw new Error(`Set a non-empty model in ${path}.`);
+	const raw = config as Record<string, unknown>;
+	const provider = typeof raw.provider === "string" ? resolveEnv(raw.provider, "provider") : raw.provider;
+	const model = typeof raw.model === "string" ? resolveEnv(raw.model, "model") : raw.model;
+	const thinkingLevel = raw.thinkingLevel;
+	if (typeof model !== "string" || !model.trim()) throw new Error("Set a non-empty settings.offtop.model.");
 	if (provider !== undefined && (typeof provider !== "string" || !provider.trim())) {
-		throw new Error(`Set a non-empty provider in ${path}, or omit it.`);
+		throw new Error("Set a non-empty settings.offtop.provider, or omit it.");
 	}
 	if (thinkingLevel !== undefined && (typeof thinkingLevel !== "string" || !THINKING_LEVELS.includes(thinkingLevel))) {
-		throw new Error(`Invalid thinkingLevel in ${path}.`);
+		throw new Error("Invalid settings.offtop.thinkingLevel.");
 	}
 	const args: string[] = [];
-	if (provider) args.push("--provider", provider as string);
+	if (provider) args.push("--provider", provider);
 	args.push("--model", model);
-	if (thinkingLevel) args.push("--thinking", thinkingLevel as string);
+	if (thinkingLevel) args.push("--thinking", thinkingLevel);
 	return args;
 }
 
@@ -71,9 +73,9 @@ function buildSessionContext(ctx: ExtensionCommandContext): string {
 	return `[Earlier context omitted; showing the most recent ${MAX_CONTEXT_CHARS} characters.]\n${transcript.slice(-MAX_CONTEXT_CHARS)}`;
 }
 
-function askSeparatePi(prompt: string, cwd: string, onProgress: (phase: string) => void): Promise<string> {
+function askSeparatePi(pi: ExtensionAPI, prompt: string, cwd: string, onProgress: (phase: string) => void): Promise<string> {
 	return new Promise((resolve, reject) => {
-		const modelArgs = loadModelArgs();
+		const modelArgs = loadModelArgs(pi);
 		const agentDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
 		const webAccessExtension = join(agentDir, "npm", "node_modules", "pi-web-access");
 		const child = spawn(process.execPath, [
@@ -314,7 +316,7 @@ export default function (pi: ExtensionAPI): void {
 			updateStatus();
 			const progressTimer = setInterval(updateStatus, 250);
 			try {
-				const answer = await askSeparatePi(prompt, ctx.cwd, (nextPhase) => { phase = nextPhase; updateStatus(); });
+				const answer = await askSeparatePi(pi, prompt, ctx.cwd, (nextPhase) => { phase = nextPhase; updateStatus(); });
 				clearInterval(progressTimer);
 				pi.appendEntry(OFFTOP_RESULT_TYPE, {
 					question,
