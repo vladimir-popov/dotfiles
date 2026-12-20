@@ -26,8 +26,6 @@ Strategy:
 3. Identify types, interfaces, key functions
 4. Note dependencies between files
 
-Output format:
-
 ## Summary
 Give 2–4 concise bullets covering the investigation and its main conclusions.
 
