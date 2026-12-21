@@ -13,7 +13,7 @@ Install the brew itself:
 Install all other apps, go br....
 ```sh
 # Alacritty
-brew install --cask alacritty
+brew install --cask ghostty
 
 # Tmux
 brew install tmux
@@ -24,7 +24,6 @@ git clone https://github.com/tmux-plugins/tpm ~/.tmux/plugins/tpm
 
 # Git
 brew install git
-brew install difftastic
 brew install lazygit
 
 # Nerd fonts
@@ -48,6 +47,12 @@ brew install nnn
 
 # nnn plugins
 sh -c "$(curl -Ls https://raw.githubusercontent.com/jarun/nnn/master/plugins/getplugs)"
+
+# Node.js (includes npm)
+brew install node
+
+# Pi
+npm install -g --ignore-scripts @earendil-works/pi-coding-agent
 ```
 
 ### Add public key to github
@@ -107,9 +112,6 @@ brew install --cask keepassx
 brew install docker
 brew install colima
 
-# Windows manager
-brew install --cask spectacle
-
 # Telegram
 brew install telegram
 
@@ -131,7 +133,7 @@ brew install stylua
 
 ```sh
 brew install coursier/formulas/coursier
-cs java --jvm 17 --setup
+cs java --jvm 25 --setup
 cs setup
 ```
 
@@ -156,3 +158,60 @@ zvm i --zls master
 ```sh
 npm i -g vscode-langservers-extracted
 ```
+
+## **Easydict + TranslateGemma 12B on macOS**
+
+Fully local EN ↔ RU translation using Easydict and Ollama.
+
+## **1. Installation**
+
+```
+brew install --cask easydict
+brew install ollama
+
+brew services start ollama
+ollama pull translategemma:12b
+
+open -a Easydict
+```
+
+## **2. Configure Ollama**
+
+Open **Settings → Services → Ollama**.
+
+| Setting              | Value                    |
+| -------------------- | ------------------------ |
+| Model                | `translategemma:12b`     |
+| Server               | `http://127.0.0.1:11434` |
+| API Key              | Empty                    |
+| Temperature          | `0.1` (if available)     |
+| Enable Custom Prompt | ON                       |
+| System Prompt        | Empty                    |
+
+**User Prompt:**
+
+```
+You are a professional ${{queryFromLanguage}} to ${{queryTargetLanguage}} translator. 
+Your goal is to accurately convey the meaning and nuances of the original ${{queryFromLanguage}} 
+text while adhering to ${{queryTargetLanguage}} grammar, vocabulary, and cultural sensitivities.
+Produce only the ${{queryTargetLanguage}} translation, without any additional explanations or 
+commentary. Please translate the following ${{queryFromLanguage}} text into ${{queryTargetLanguage}}:
+
+
+${{queryText}}
+```
+
+## **3. Configure Easydict**
+
+| Setting                    | Value    |
+| -------------------------- | -------- |
+| Source Language            | Auto     |
+| First Language             | Russian  |
+| Second Language            | English  |
+| Clipboard Translation      | `⌘ ⇧ 2`  |
+| Ollama                     | Enabled  |
+| Apple Dictionary           | Enabled  |
+| Cloud Translation Services | Disabled |
+| Favorites & History        | Disabled |
+
+Copy any text and press `⌘ ⇧ 2` to translate it.
