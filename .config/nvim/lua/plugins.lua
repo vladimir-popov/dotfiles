@@ -42,6 +42,7 @@ return {
             require('pi-nvim').setup({
                 provider = vim.env.LLM_PROVIDER,
                 model = vim.env.LLM_MODEL,
+                 thinking = "low",
             })
         end,
     },
