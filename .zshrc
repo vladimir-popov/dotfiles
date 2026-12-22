@@ -229,8 +229,8 @@ export DOCKER_HOST="unix://${HOME}/.colima/docker.sock"
 if [[ -n ${PROJECTS:-} && -d "$PROJECTS/dash" ]]; then
   export PI_PROFILE=work  
   export LLM_PROVIDER=openrouter
-  # export LLM_MODEL=openai/gpt-6.2-sol
-  export LLM_MODEL=openai/gpt-6-luna
+  export LLM_MODEL=openai/gpt-6.2-sol
+  # export LLM_MODEL=openai/gpt-6-luna
   export LLM_LOW_MODEL=openai/gpt-6-luna
   # export LLM_PROVIDER=openai-codex
   # export LLM_MODEL=gpt-6.2-sol
