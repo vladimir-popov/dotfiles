@@ -3,8 +3,8 @@
 ## Unit tests
 
 Use ScalaTest with `FreeSpec`. Write tests in BDD style and give unit test suites the `Spec`
-suffix. Do not use Cats Effect `IO` in unit tests. For code polymorphic in `F[_]`, choose the
-simplest type that meets the code's requirements:
+suffix. Prefer simpler effects over Cats Effect `IO` in unit tests. For code polymorphic in
+`F[_]`, choose the simplest type that meets the code's requirements:
 
 - `Id` for pure computations that do not need an error channel.
 - `Either` for computations with typed errors.
@@ -17,8 +17,23 @@ simplest type that meets the code's requirements:
 If a test appears to require a richer effect, explain which capability it needs, which behavior
 requires it, and why a simpler type cannot exercise that behavior. Propose a simpler design when
 possible, such as separating a pure domain decision from the effectful workflow that uses it.
-Do not add production parameters or abstractions solely to make a test possible. If the behavior
-really requires `IO`, cover it with an integration test instead.
+Do not add production parameters or abstractions solely to make a test possible. If a unit test
+really requires `IO`, use ScalaTest's `AsyncFreeSpec` with
+`cats.effect.testing.scalatest.AsyncIOSpec` from the test dependency
+`"org.typelevel" %% "cats-effect-testing-scalatest"`. Return the `IO` from the test instead
+of running it manually. The need for `IO` alone does not make the test an integration test.
+
+### Given / When / Then
+
+Structure each unit test as three separate blocks in this order. Mark the start of each block
+with its comment exactly once:
+
+- `// given:` Set up the inputs, fixtures, and preconditions.
+- `// when:` Perform the action whose behavior the test exercises.
+- `// then:` Verify the observable result or effects.
+
+Do not interleave setup, execution, and verification or repeat the markers. If a test needs
+multiple independent action-and-verification sequences, split it into separate tests.
 
 ## ScalaTest matchers
 
