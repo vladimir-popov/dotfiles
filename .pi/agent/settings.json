@@ -1,5 +1,5 @@
 {
-  "lastChangelogVersion": "1.10.0",
+  "lastChangelogVersion": "1.11.0",
   "deviceId": "2f9a3d36-ee0a-4212-942d-05e5e7b0a381",
   "defaultTools": [
     "+codemode"
@@ -59,7 +59,7 @@
     "thinkingLevel": "low"
   },
   "learn-english": {
-    "chance": 0.0,
+    "chance": 0,
     "model": "$LLM_LOW_MODEL",
     "provider": "$LLM_PROVIDER",
     "thinkingLevel": "off",
