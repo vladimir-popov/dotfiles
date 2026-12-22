@@ -8,6 +8,7 @@
 
 # Кэш и временные данные
 last-seen-version.json
+/extensions/pi-fast-install.json
 /cache/
 /web-search-cache/
 /context-inspector/
