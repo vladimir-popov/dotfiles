@@ -3084,9 +3084,11 @@ function phaseHint(state: TaskState): string {
       ? "Review paused; use /task next in interactive Pi to check or reopen it."
       : state.reviewPending
         ? "Review is pending; use /task resume or save the review before /task next."
-        : state.reviewDiscussionPaused
-          ? "Review discussion paused auto-advance; use /task next or /task accept when ready."
-          : "Discuss findings; when ready, use /task next.";
+        : isGuided(state)
+          ? "Review is ready for your input. Discuss the result, then use /task next to start repairs or proceed to Commit."
+          : state.reviewDiscussionPaused
+            ? "Review discussion paused auto-advance; use /task next or /task accept when ready."
+            : "Discuss findings; when ready, use /task next.";
   if (state.phase === "manual-review")
     return "Accept a settled result with /task next, discuss findings, or use /task mode guided to return to Implementation for fresh Review.";
   if (state.phase === "commit" && state.commitVerified)
@@ -4954,13 +4956,23 @@ function returnForAutomatedRepair(
     state,
     "implement",
     step,
-    repairKickoff(
-      {
-        reportName: basename(reviewPath(state, step)),
-        deferred: state.reviewDeferredFindings,
-      },
-      isGuided(state, step),
-    ),
+    {
+      ...repairKickoff(
+        {
+          reportName: basename(reviewPath(state, step)),
+          deferred: state.reviewDeferredFindings,
+        },
+        false,
+      ),
+      ...(isGuided(state, step)
+        ? {
+            details: {
+              reportName: basename(reviewPath(state, step)),
+              guidedReviewRepair: true,
+            },
+          }
+        : {}),
+    },
     implement && existsSync(implement) ? implement : undefined,
     undefined,
     {
@@ -5375,7 +5387,6 @@ function modeHelp(
 
 async function changeStepMode(
   appVersion: string,
-  pi: ExtensionAPI,
   ctx: ExtensionCommandContext,
   state: TaskState,
   decision: Extract<ModeDecision, { kind: "switch" }>,
@@ -5412,7 +5423,6 @@ async function changeStepMode(
   if (state.phase === "implement" && phase === "implement") {
     Object.assign(state, updates);
     saveState(state);
-    pi.setActiveTools(GUIDED_READ_TOOLS);
     notify(ctx);
     return;
   }
@@ -5648,6 +5658,7 @@ function shouldAdvanceAutomatically(state: TaskState): boolean {
   return (
     (state.phase === "implement" && !isGuided(state)) ||
     (state.phase === "review" &&
+      !isGuided(state) &&
       !state.reviewPaused &&
       !state.reviewDiscussionPaused &&
       !state.reviewPending &&
@@ -7694,9 +7705,7 @@ export default function taskExtension(
         active
           ? !hasGitRepository(state.projectRoot)
             ? READ_TOOLS
-            : state.phase === "implement" && isGuided(state)
-              ? GUIDED_READ_TOOLS
-              : phaseActiveTools(pi, effectiveConfig(state), state.phase)
+            : phaseActiveTools(pi, effectiveConfig(state), state.phase)
           : [],
       );
     }
@@ -7895,6 +7904,21 @@ export default function taskExtension(
       return;
     }
     const guided = isGuided(state);
+    // An explicit guided Review transition authorizes only this kickoff turn.
+    const repairDetails =
+      event.messageType === "custom" &&
+      event.message.customType === REPAIR_KICKOFF_TYPE
+        ? (event.message.details as
+            { guidedReviewRepair?: boolean; reportName?: string } | undefined)
+        : undefined;
+    const guidedRepairRun =
+      guided &&
+      writable &&
+      !interruptionPaused(state) &&
+      repairDetails?.guidedReviewRepair === true &&
+      repairDetails.reportName ===
+        basename(reviewPath(state, state.currentStep));
+    if (guidedRepairRun) guidedHumanRun = session;
     const guidedReadOnly = guided && writable && !guidedHumanRun;
     event.systemPromptOptions.selectedTools = guidedReadOnly
       ? GUIDED_READ_TOOLS
@@ -7911,6 +7935,7 @@ export default function taskExtension(
     const rule = PHASE_PROMPTS[state.phase]({
       state,
       guided,
+      guidedRepairRun,
       researchTools: event.systemPromptOptions.selectedTools,
     });
     const repairKickoff = writable
@@ -7920,7 +7945,7 @@ export default function taskExtension(
       : undefined;
     const repairContext =
       repairKickoff && isRepairContext(repairKickoff)
-        ? resolveRepairContext(state, repairKickoff, guided)
+        ? resolveRepairContext(state, repairKickoff, guided && !guidedRepairRun)
         : undefined;
     const pauseGuidance = interruptionPaused(state)
       ? "\n\nWork was interrupted. Discuss the user's questions and clarifications without resuming unfinished work on your own. The user can run /task resume to continue in this session."
@@ -8217,7 +8242,7 @@ export default function taskExtension(
             ctx.ui.notify(modeExplanation(decision), "info");
           } else {
             claimTaskTransition();
-            await changeStepMode(appVersion, pi, ctx, state, decision);
+            await changeStepMode(appVersion, ctx, state, decision);
           }
           return;
         }

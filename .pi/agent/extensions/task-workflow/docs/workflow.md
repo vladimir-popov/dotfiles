@@ -28,9 +28,9 @@ flowchart TD
     D -->|Approved design and baseline| I
     I -->|Step diff| V[Automated Review]
     V -->|Planned repairs, subject to checkpoint| I
-    V -->|Guided findings: wait for user| I
+    V -->|Guided: user advances with agreed findings| I
     V -->|Clear, planned| M[Manual Review]
-    V -->|Clear, guided| C[Commit]
+    V -->|Clear, guided: user advances| C[Commit]
     M -->|User findings| I
     M -->|User explicitly accepts settled result| C
     C -->|Next planned step| D

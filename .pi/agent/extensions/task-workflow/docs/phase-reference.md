@@ -40,7 +40,7 @@ In planned mode the workflow can dispatch `/task next` itself once the turn sett
 
 Guided Implementation saves a hidden handoff identifying the scope, but starts no turn. The model reads the current roadmap item and treats any saved design as supplementary notes. Neither the notes, earlier requests, nor review findings authorize edits: only the user's explicit request in the current turn does. The user starts Review with `/task next`.
 
-A repair returns to the saved Implementation session, preserving its conversation and baseline. For automated findings the hidden handoff identifies the current report; the model reads that report. For Manual Review it includes the findings inline. Planned mode starts a repair turn; guided mode records the handoff without starting one. The extension can recover the current handoff even if it has dropped out of the conversation context. A stale-review notice invalidates earlier repair instructions.
+A repair returns to the saved Implementation session, preserving its conversation and baseline. For automated findings the hidden handoff identifies the current report; the model reads that report. For Manual Review it includes the findings inline. Planned mode can start repairs automatically. In guided mode, advancing from Review explicitly starts one repair turn, which fixes only the agreed open findings; the workflow then waits in Implementation. Switching from Manual Review to guided mode only records the handoff and does not start a repair turn. The extension can recover the current handoff even if it has dropped out of the conversation context. A stale-review notice invalidates earlier repair instructions.
 
 ## Automated Review
 
@@ -49,7 +49,7 @@ Every round opens a separate session and starts a turn with a hidden kickoff. Th
 - **Full review:** read the whole `implementation-N.diff` against the approved design and acceptance checks, or against the current roadmap item in guided mode. For a current-file review, read the files in the saved scope and any files added by repairs, even if the repair diff is empty.
 - **Focused follow-up:** read the preceding report and the diff since that round, verify earlier findings and regressions, and carry forward unresolved findings. The full diff remains available. A changed design or missing follow-up evidence calls for a full review instead.
 
-Once the report is saved, the workflow can check whether to return for repairs, pause for a decision or at the repair checkpoint, or move to Manual Review or Commit. The model writes the report; the workflow decides the transition. See [Verification](verification.md) for the checks that apply before the result can be used.
+Once the report is saved, planned mode can advance automatically or pause for a decision or at the repair checkpoint. Guided mode stays in Review until the user advances. The model writes the report; the workflow decides the transition. See [Verification](verification.md) for the checks that apply before the result can be used.
 
 ## Manual Review
 

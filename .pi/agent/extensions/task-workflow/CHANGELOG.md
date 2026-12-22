@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.21.0
+
+- Keep guided tasks in Review after every report, including reports with no findings. Once the discussion is settled, `/task next` starts repairs for the agreed open findings in the saved Implementation session or proceeds to Commit if none remain.
+- After guided repairs, wait in Implementation for further instructions or `/task next` to start a follow-up review. Planned mode is unchanged.
+
 ## 2.20.0
 
 - Check a saved phase session's working directory against the task project root before reopening it. After confirmation, update only that session's header; declining leaves it unchanged and cancels the switch.

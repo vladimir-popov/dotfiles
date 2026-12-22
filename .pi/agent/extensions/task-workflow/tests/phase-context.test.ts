@@ -3388,7 +3388,7 @@ it("introduces a draft roadmap without reporting a failed transition", async (t)
   assert.equal(f.state().phase, "roadmap");
 });
 
-it("starts guided steps without Preparation and waits again after automated review findings", async (t) => {
+it("keeps guided review open until explicit advancement and waits after repairs", async (t) => {
   const f = fixture(t);
   f.setUiMode("tui");
   const git = initGit(f);
@@ -3405,6 +3405,7 @@ it("starts guided steps without Preparation and waits again after automated revi
   const baseline = f.state().pendingBaselineDir!;
   assert.equal(f.state().phase, "implement", f.notices.join("\n"));
   assert.ok(existsSync(join(baseline, "manifest.json")));
+  assert.ok(f.activeTools().includes("write"));
   assert.equal(f.state().sessions?.prepare, undefined);
   assert.match(
     f.widgetText(),
@@ -3449,10 +3450,32 @@ it("starts guided steps without Preparation and waits again after automated revi
     operation: "create",
     content: "# Review\n\n### [P2] Incorrect value\nStatus: open\n",
   });
+  const reviewSession = f.session();
   await f.settle();
+  assert.equal(f.state().phase, "review");
+  assert.equal(f.session(), reviewSession);
+  assert.deepEqual(f.dispatchedCommands, []);
+  await f.editArtifact({
+    artifact: "review",
+    operation: "replace",
+    content:
+      "# Review\n\n### [P2] Incorrect value\nStatus: open\nAgreed fix: use 4.\n\n### [P2] Rejected finding\nStatus: dismissed\n",
+  });
+  await f.settle();
+  assert.equal(f.session(), reviewSession);
+  await f.run("next");
   assert.equal(f.session(), implementation);
   assert.equal(f.state().pendingBaselineDir, baseline);
-  assert.equal(f.messages.at(-1)?.triggerTurn, false);
+  const repair = f.messages.at(-1)!;
+  assert.equal(repair.triggerTurn, true);
+  assert.ok(f.prompt(repair).tools.includes("write"));
+  assert.match(
+    f.prompt(repair).text,
+    /Do not act on resolved or dismissed findings/,
+  );
+  await f.settle();
+  assert.equal(f.session(), implementation);
+  assert.deepEqual(f.dispatchedCommands, []);
   f.compactBranch();
   assert.match(
     f.prompt().text,
@@ -3477,6 +3500,8 @@ it("starts guided steps without Preparation and waits again after automated revi
     content: "# Review\n\nNo findings.\n",
   });
   await f.settle();
+  assert.equal(f.state().phase, "review", f.notices.join("\n"));
+  await f.run("next");
   assert.equal(f.state().phase, "commit", f.notices.join("\n"));
   assert.equal(f.state().sessions?.manualReview, undefined);
   git("add", "example.ts");
@@ -3680,6 +3705,8 @@ it("uses the fixed default and independent mode tags in one roadmap", async (t) 
   await f.run("next");
   await saveCheckpointReport(f, "No findings.\n");
   await f.settle();
+  assert.equal(f.state().phase, "review");
+  await f.run("next");
   assert.equal(f.state().phase, "commit");
   await f.run("accept");
   assert.equal(f.state().phase, "prepare");
@@ -3801,6 +3828,8 @@ it("returns from Manual Review to guided work and requires a new full Review", a
   );
   await saveCheckpointReport(f, "No findings.\n");
   await f.settle();
+  assert.equal(f.state().phase, "review");
+  await f.run("next");
   assert.equal(f.state().phase, "commit");
   assert.equal(f.state().pendingBaselineDir, baseline);
 });
