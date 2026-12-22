@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Report dotfiles status and upstream differences, optionally for other projects too."""
+"""Report dotfiles status and upstream differences, optionally update them."""
 
 import os
 from pathlib import Path
@@ -36,14 +36,17 @@ COLORS = {
 TEXT = {
     # With -h/--help, or after an invalid invocation.
     "help": """Usage: dot-check [--extended] [--no-fetch]
+       dot-check update [--extended]
        dot-check -h | --help
 
 By default, checks only the dotfiles repository: it shows working tree changes
-and compares the current branch with its upstream.
-It refreshes upstream information with git fetch but never pulls or pushes.
+and compares the current branch with its upstream. It refreshes upstream
+information with git fetch but never pulls or pushes.
 
-  --extended  Also check the projects listed in PROJECTS.
-  --no-fetch  Use only local data for all checks.
+  update      Fetch and fast-forward repositories when updates are available.
+              Pulling is allowed only when the entire working tree is clean.
+  --extended  Also check (and, with update, update) the projects in PROJECTS.
+  --no-fetch  Use only local data for checks; not valid with update.
   -h, --help  Show this help without running any checks.
 
 Settings are at the top of the script:
@@ -104,6 +107,9 @@ Exit status: 0 — checks complete, 1 — checks incomplete, 2 — invalid argum
     # Before commit lists, after both sides have been checked successfully.
     "local_commits": "Local commits not in upstream:",
     "upstream_commits": "Upstream commits not found locally:",
+    "update_dirty": "Update skipped: working tree has uncommitted changes.",
+    "updated": "Updated to upstream (fast-forward).",
+    "no_updates": "Already up to date.",
 }
 
 
@@ -264,7 +270,7 @@ def _compare(prefix, branch, oid, no_fetch):
     return refreshed
 
 
-def _check(name, work_tree, prefix, scope, no_fetch):
+def _check(name, work_tree, prefix, scope, no_fetch, update=False):
     path = work_tree / scope if scope is not None else work_tree
     _say("heading", style="heading", name=name, path=path)
     try:
@@ -286,7 +292,22 @@ def _check(name, work_tree, prefix, scope, no_fetch):
     _items("unstaged", unstaged)
     _items("untracked", untracked)
     try:
-        return _compare(prefix, branch, oid, no_fetch)
+        refreshed = _compare(prefix, branch, oid, no_fetch)
+        if update and refreshed:
+            upstream_oid = _git(prefix, "rev-parse", "--verify", "@{upstream}^{commit}").strip()
+            incoming = _git(prefix, "rev-list", "--count", f"HEAD..{upstream_oid.decode('ascii')}").strip()
+            if incoming == b"0":
+                _say("no_updates", style="muted")
+            else:
+                # Update only if every path in the worktree is clean. The normal
+                # report may be scoped (dotfiles), but that scope must not weaken this guard.
+                dirty = _git(prefix, "status", "--porcelain", "-z", "--untracked-files=all")
+                if dirty:
+                    _say("update_dirty", style="attention")
+                else:
+                    _git(prefix, "merge", "--ff-only", "@{upstream}")
+                    _say("updated")
+        return refreshed
     except (OSError, RuntimeError, ValueError) as error:
         _error("compare_error", error)
         return False
@@ -296,8 +317,11 @@ def _main(args):
     if args in (["-h"], ["--help"]):
         _say("help")
         return 0
-    options = set(args)
-    if options - {"--extended", "--no-fetch"} or len(options) != len(args):
+    update = bool(args and args[0] == "update")
+    options_args = args[1:] if update else args
+    options = set(options_args)
+    allowed = {"--extended"} if update else {"--extended", "--no-fetch"}
+    if options - allowed or len(options) != len(options_args):
         print(TEXT["bad_args"].format(args=repr(args)), file=sys.stderr)
         print(TEXT["help"], file=sys.stderr)
         return 2
@@ -307,12 +331,12 @@ def _main(args):
     if "--extended" in options:
         for name, location in PROJECTS:
             path = Path(location).expanduser()
-            results.append(_check(name, path, ["-C", str(path)], None, no_fetch))
+            results.append(_check(name, path, ["-C", str(path)], None, no_fetch, update))
     git_dir = Path(DOTFILES["git_dir"]).expanduser()
     work_tree = Path(DOTFILES["work_tree"]).expanduser()
     prefix = [f"--git-dir={git_dir}", f"--work-tree={work_tree}"]
     scope = DOTFILES["scope"]
-    results.append(_check(DOTFILES["name"], work_tree, prefix, scope, no_fetch))
+    results.append(_check(DOTFILES["name"], work_tree, prefix, scope, no_fetch, update))
     return 0 if all(results) else 1
 
 
