@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.20.0
+
+- Check a saved phase session's working directory against the task project root before reopening it. After confirmation, update only that session's header; declining leaves it unchanged and cancels the switch.
+
 ## 2.19.1
 
 - Require a complete, unique ID-based coverage assessment for the spec inventory; retain covered rows and bind exemptions to requirement IDs and the exact specification digest.

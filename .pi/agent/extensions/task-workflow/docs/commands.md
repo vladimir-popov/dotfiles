@@ -85,6 +85,8 @@ command completion.
 
 ### Reopen after a project rename
 
+When opening a saved task session, Task Workflow checks that its saved Pi `cwd` matches the task's `projectRoot`. If they differ, it asks before updating that session header to the task root; declining leaves the session unchanged and cancels the switch. This updates only the selected session, not every historical session.
+
 After renaming a project directory, start a fresh, idle Pi session from the new path. The old
 root must no longer exist. The terminal UI can mark project-local tasks as moved and ask for
 confirmation. Declining leaves the task unchanged, and relocation is refused outside the terminal

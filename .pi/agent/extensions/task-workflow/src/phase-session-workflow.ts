@@ -19,6 +19,11 @@ export type PhaseKickoff =
 
 type PhaseSessionPorts<Context, Fresh> = {
   currentFile(ctx: Context): string | undefined;
+  prepareSession?(
+    ctx: Context,
+    file: string,
+    expectedCwd: string,
+  ): Promise<boolean>;
   notify(ctx: Context, message: string, severity: "info" | "warning"): void;
   createPhaseSession(
     state: TaskState,
@@ -125,6 +130,11 @@ export function createPhaseSessionWorkflow<Context, Fresh>(
       );
       return;
     }
+    if (
+      ports.prepareSession &&
+      !(await ports.prepareSession(ctx, file, state.projectRoot))
+    )
+      return;
     const result = await ports.switchSession(ctx, file);
     if (result.cancelled)
       ports.notify(ctx, "⚠️ Session switch was cancelled.", "warning");

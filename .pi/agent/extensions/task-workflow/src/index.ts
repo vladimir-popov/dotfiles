@@ -3410,9 +3410,42 @@ function phaseKickoff(state: TaskState, phase: Phase, step: number): string {
   return `Review step ${step}. ${reviewRoundScope(state, step, isGuided(state))} Inspect relevant project code. Save the review at ${reviewPath(state, step)} using task_write_artifact with artifact "review", step ${step}, and operation "create" (or "replace" if revising an existing report). Also create or replace the durable result evidence at ${stepEvidencePath(state, step)} using artifact "step-evidence". Base it on the implementation you inspected and checks actually run, not only the design. ${requirementList} Include headings Step, Requirements addressed (list applicable requirement IDs and exact excerpts; use an empty/none statement if not applicable), Implemented behavior, Checks and results, Limitations and unresolved issues, User-approved deviations (or None recorded), and Git revision (or explain why no commit applies). Do not invent checks, findings, or prior history. Do not edit project code or advance the workflow. Discuss findings with me and update their statuses only after we agree.`;
 }
 
+async function prepareTaskSessionCwd(
+  ctx: ExtensionCommandContext,
+  file: string,
+  expectedCwd: string,
+): Promise<boolean> {
+  const original = readFileSync(file, "utf8");
+  const newline = original.indexOf("\n");
+  const firstLine = newline < 0 ? original : original.slice(0, newline);
+  // Lightweight session fixtures used by workflow tests are JSON arrays, not Pi JSONL.
+  if (firstLine.startsWith("[")) return true;
+  let header: Record<string, unknown>;
+  try {
+    header = JSON.parse(firstLine) as Record<string, unknown>;
+  } catch {
+    throw new Error(
+      `Cannot safely inspect the saved Pi session header: ${file}`,
+    );
+  }
+  if (header.type !== "session" || typeof header.cwd !== "string")
+    throw new Error(`Saved Pi session has no valid working directory: ${file}`);
+  if (resolve(header.cwd) === resolve(expectedCwd)) return true;
+  const confirmed = await ctx.ui.confirm(
+    "Correct saved session working directory?",
+    `This task belongs to ${expectedCwd}, but the selected session was saved with cwd ${header.cwd}. Update this session to use the task project root?`,
+  );
+  if (!confirmed) return false;
+  header.cwd = expectedCwd;
+  const updated = `${JSON.stringify(header)}${newline < 0 ? "" : original.slice(newline)}`;
+  atomicWriteTextFiles(new Map([[file, updated]]), "Session cwd correction");
+  return true;
+}
+
 const { switchPhase, continueTaskSession, ensurePhaseSession } =
   createPhaseSessionWorkflow<ExtensionCommandContext, ReplacedContext>({
     currentFile: (ctx) => ctx.sessionManager.getSessionFile(),
+    prepareSession: prepareTaskSessionCwd,
     notify: (ctx, message, severity) => ctx.ui.notify(message, severity),
     createPhaseSession,
     switchSession: (ctx, file, kickoff, afterSwitch) => {
@@ -3839,6 +3872,7 @@ async function resumeTaskSession(
       "There is no interrupted run in this task session. Send a normal message to continue the phase.",
     );
   const file = ensurePhaseSession(ctx, state, state.phase, state.currentStep);
+  if (!(await prepareTaskSessionCwd(ctx, file, state.projectRoot))) return;
   const current = ctx.sessionManager.getSessionFile();
   if (state.phase === "implement" && isGuided(state)) {
     const unpause = (fresh: ExtensionCommandContext) => {
