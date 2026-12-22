@@ -22,6 +22,34 @@ of the current session.
 If the selected scope is empty or the changes cannot be determined, say so
 instead of drafting a message.
 
+## Choose the commit convention
+
+Check the target project's `AGENTS.md` and follow its references to any
+commit-message rules. Follow explicit project rules first. Apply the local
+rules in this skill only where they do not conflict; for example, keep the
+70-character body limit when the project does not specify a different rule.
+Do not infer a binding rule from commit history alone.
+
+When the project has no explicit commit-message convention, use
+[Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/):
+
+- Use `<type>[optional scope][!]: <summary>` as the title. Use `feat` for a
+  new feature and `fix` for a bug fix. Other types, such as `docs`, `refactor`,
+  and `test`, are allowed when they better describe the change.
+- When present, put the scope in parentheses and name the affected part of
+  the codebase. For dotfiles commits, use the project, tool, or extension
+  the changes belong to as the scope, not `dotfiles`.
+- Separate an optional body and any footers with blank lines. Mark a
+  breaking change with `!` immediately before the colon, a
+  `BREAKING CHANGE: <description>` footer, or both.
+
+Examples for dotfiles changes affecting the `task-workflow` extension:
+
+- `feat(task-workflow): align resumed sessions with task root`
+- `fix(task-workflow): report the bumped extension version`
+
+## Draft the message
+
 Write the title and description in English. Keep the title concise, specific,
 and preferably imperative. Explain the substantive changes and their purpose in
 the description using short paragraphs or bullets.
