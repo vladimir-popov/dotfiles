@@ -73,11 +73,6 @@
   "task-workflow": {
     "mode": "planned",
     "help_language": "ru",
-    "skills": {
-      "implement": "public-api-docs",
-      "review": "code-review",
-      "commit": "commit-message"
-    },
     "additionalPhaseTools": {
       "research": [
         "list_buffers",
