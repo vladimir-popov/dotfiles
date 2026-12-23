@@ -12,12 +12,12 @@ directory. Do not stage files, create a commit, or modify the working tree.
 
 For paths under `~/.pi/agent`, use the dotfiles repository before trying normal Git discovery:
 `git --git-dir="$HOME/.git_dot/" --work-tree="$HOME"`.
-Run commands from the caller's current working directory so Git's default
-scope matches that directory. Do not change directories unless the caller
-requests a different scope. If requested paths are outside the current
-directory, use `git -C` with the relevant directory and keep the dotfiles
-repository flags. Do not add pathspecs unless the caller requests a narrower or different scope. Keep the requested scope; never inspect all of
-`$HOME` through the dotfiles repository. If the repository is unavailable, report the error
+Run commands from the caller's current working directory. Do not change directories unless the
+caller requests a different scope. If requested paths are outside the current directory, use
+`git -C` with the relevant directory and keep the dotfiles repository flags. Use `-- .` to restrict
+Git commands to the selected working directory, or explicit pathspecs when the caller requests
+specific paths. Keep the requested scope; never inspect all of `$HOME` through the dotfiles
+repository. If the repository is unavailable, report the error
 rather than falling back to another repository or to session history.
 
 For other paths, use their normal Git worktree. If the requested scope spans multiple
@@ -25,17 +25,16 @@ repositories, inspect them separately. Use session history only for paths outsid
 
 ## Select and inspect changes
 
-- First run `git status --short` from the selected working directory, without
-  pathspecs. For the dotfiles repository, include
-  `--git-dir="$HOME/.git_dot/" --work-tree="$HOME"`.
-- Use the same working directory and repository flags for diff commands.
-  Without pathspecs, Git uses the current directory as the scope. Only add
-  pathspecs when the caller requests a narrower or different scope.
+- First run `git status --short -- .` from the selected working directory.
+  For the dotfiles repository, include `--git-dir="$HOME/.git_dot/" --work-tree="$HOME"`.
+- Use the same working directory, repository flags, and pathspecs for all status, diff, and
+  file listing commands. Replace `.` with the requested paths, relative to the selected working
+  directory, when the caller specifies specific paths.
 
-- Default: if the selected paths contain staged changes, inspect only `git diff --cached`.
-  Otherwise inspect unstaged changes to tracked files with `git diff`. Exclude untracked files.
+- Default: if the selected paths contain staged changes, inspect only `git diff --cached -- .`.
+  Otherwise inspect unstaged changes to tracked files with `git diff -- .`. Exclude untracked files.
 - `all`: inspect staged and unstaged tracked changes and include non-ignored untracked files
-  as new-file content. List the latter with `git ls-files --others --exclude-standard`.
+  as new-file content. List the latter with `git ls-files --others --exclude-standard -- .`.
   Do not omit tracked deletions or tracked changes to paths now covered by ignore rules.
 - If the caller explicitly requests both staged and unstaged changes, inspect both patches
   without describing overlapping changes twice.
@@ -46,3 +45,4 @@ repositories, inspect them separately. Use session history only for paths outsid
 Inspect status and the relevant patches within the selected scope. If output is truncated,
 inspect included files individually. Distinguish an empty diff from one you cannot determine,
 and make the inspected scope clear when reporting results to the caller.
+

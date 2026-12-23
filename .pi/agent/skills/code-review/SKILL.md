@@ -87,10 +87,17 @@ the candidate from findings and state any material review limitation separately.
   meaningful impact.
 - Keep findings actionable and concise: explain the verified problem and why it matters, rather
   than speculating about hypothetical risks.
+- Prefer the simplest viable correction and existing mechanisms.
+  The proposed fix should be proportionate to the verified problem.
+  Do not prescribe additional abstractions, defensive logic, or
+  architectural changes without establishing their necessity.
 - Avoid style-only comments and unrelated suggestions. Do not report as missing work something
   explicitly assigned to a later step, unless the current change creates a dependency or regression
   that needs attention now.
 - Be candid about uncertainty; distinguish confirmed defects from concerns that need verification.
+- Distinguish the required correction from the proposed implementation.
+  When a fix involves a material design trade-off, explain the trade-off
+  rather than prescribing a particular design as mandatory.
 - Assign each finding a priority tier:
   - **Critical / Blocking (P1):** Severe logic flaws, security vulnerabilities, or data leaks with
     high impact and a clear, reachable path to failure.
