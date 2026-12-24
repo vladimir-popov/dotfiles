@@ -14,7 +14,7 @@ For active-phase operations the extension checks the task and project root, then
 
 `state.json` uses same-directory temporary writes and atomic replacement; transition rollback still restores a prior snapshot when later host/session effects fail. Specification coverage combines deterministic validation (complete inventory IDs, uniqueness, revision-bound exemptions, and current Git witness) with an LLM's semantic assessment of artifact evidence. Neither layer proves implementation correctness.
 
-This distinction also explains why `/tree` is blocked by default. A different conversation branch does not rewind task state, artifacts, or project files. `allowTreeNavigation` permits the branch change, but all branches still share those external records.
+Use Pi’s `/tree` to switch conversation branches. Switching branches does not rewind task state, artifacts, or project files: all branches still share those external records.
 
 ## Follow an Implementation-to-Review transition
 

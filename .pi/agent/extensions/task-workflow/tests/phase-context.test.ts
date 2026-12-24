@@ -933,9 +933,9 @@ function fixture(
     },
     selectEarlierBranch(content: string) {
       assert.equal(
-        fire("session_before_tree", {}),
-        undefined,
-        "tree navigation is allowed",
+        hooks.has("session_before_tree"),
+        false,
+        "tree navigation is not intercepted",
       );
       const leaf = entries.findLastIndex(
         (entry) => (entry as Partial<Message>).content === content,
@@ -5016,8 +5016,6 @@ it("carries automated and manual repairs through verified Commit and preserves r
   f.writeGlobalConfig({
     mode: "planned",
     autoCommit: false,
-
-    allowTreeNavigation: true,
   });
   const originalContext = readFileSync(f.contextPath, "utf8");
   await f.run("next");

@@ -7675,17 +7675,6 @@ export default function taskExtension(
     };
   });
 
-  pi.on("session_before_tree", (_event, ctx) => {
-    if (!taskLink(ctx)) return;
-    const state = visibleTask(ctx);
-    if (state && effectiveConfig(state).allowTreeNavigation === true) return;
-    ctx.ui.notify(
-      "⚠️ /tree is blocked in task sessions because artifacts are shared across branches. Set allowTreeNavigation to true to allow it.",
-      "warning",
-    );
-    return { cancel: true };
-  });
-
   let completionContext: ExtensionContext | undefined;
   pi.events.on("tool-mode:before-change", (request) => {
     if (
@@ -8331,7 +8320,6 @@ export default function taskExtension(
               backgroundModels: global.backgroundModels ?? {},
               phaseTools: global.phaseTools ?? {},
               additionalPhaseTools: global.additionalPhaseTools ?? {},
-              allowTreeNavigation: global.allowTreeNavigation ?? false,
               hotkeys: { ...DEFAULT_HOTKEYS, ...global.hotkeys },
               reviewCyclesBeforePause:
                 global.reviewCyclesBeforePause ??

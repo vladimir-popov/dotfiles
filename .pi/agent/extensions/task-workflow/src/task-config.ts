@@ -58,7 +58,6 @@ export type Config = ModelSettings & {
   >;
   phaseTools?: Partial<Record<ToolPhase, string[]>>;
   additionalPhaseTools?: Partial<Record<ToolPhase, string[]>>;
-  allowTreeNavigation?: boolean;
   snapshotMaxFiles?: number;
   snapshotMaxMiB?: number;
   hotkeys?: Record<string, string | null>;
@@ -87,7 +86,6 @@ const CONFIG_KEYS = {
   phaseModels: true,
   phaseTools: true,
   additionalPhaseTools: true,
-  allowTreeNavigation: true,
   snapshotMaxFiles: true,
   snapshotMaxMiB: true,
   hotkeys: true,
@@ -201,7 +199,6 @@ export function materializedConfig(config: Config): Config {
       config.reviewCyclesBeforePause ?? DEFAULT_REVIEW_CYCLES_BEFORE_PAUSE,
     phaseModels: config.phaseModels ?? {},
     backgroundModels: config.backgroundModels ?? {},
-    allowTreeNavigation: config.allowTreeNavigation ?? false,
     hotkeys: { ...DEFAULT_HOTKEYS, ...config.hotkeys },
     statusColors: {
       taskName: config.statusColors?.taskName ?? "brightGreen",
@@ -584,11 +581,6 @@ export function createTaskConfig<Color>(
       typeof values.autoCommit !== "boolean"
     )
       throw new Error(`autoCommit must be a boolean: ${path}`);
-    if (
-      values.allowTreeNavigation !== undefined &&
-      typeof values.allowTreeNavigation !== "boolean"
-    )
-      throw new Error(`allowTreeNavigation must be a boolean: ${path}`);
     if (values.phaseTools !== undefined) {
       if (
         !values.phaseTools ||

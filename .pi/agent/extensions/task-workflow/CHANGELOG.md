@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.22.1
+
+- Allow `/tree` in task sessions without extra configuration. Switching conversation branches does not rewind task state, artifacts, or project files.
+
 ## 2.22.0
 
 - In Guided Implementation, ask the agent to make intermediate Git commits without advancing to Review. The agent prefixes their subjects with `[in progress]` to distinguish them from final commits.

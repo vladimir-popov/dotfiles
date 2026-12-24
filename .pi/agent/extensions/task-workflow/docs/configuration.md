@@ -114,7 +114,6 @@ This project config sets interactive and background models independently:
     "implement": ["my_nvim_tool"],
     "review": ["my_review_tool"]
   },
-  "allowTreeNavigation": false,
   "snapshotMaxFiles": 4000,
   "snapshotMaxMiB": 100
 }
@@ -133,7 +132,6 @@ The model IDs above are examples. Use a provider and model available in your Pi 
 | `phaseModels`, `backgroundModels` | Objects; `{}` | Model overrides. See [Model settings](#model-settings) and [Background models](#background-models). |
 | `provider`, `model`, `thinkingLevel` | Optional; unset | Default fields for configured model entries. See [Model settings](#model-settings). |
 | `phaseTools`, `additionalPhaseTools` | Objects; no overrides | Replace or extend a phase's default tool set. See [Phase tool settings](#phase-tool-settings). |
-| `allowTreeNavigation` | Boolean; `false` | Allows Pi's `/tree` in task sessions. See [session and state ownership](architecture.md#a-task-owns-progress-a-session-owns-a-conversation). |
 | `hotkeys` | Object; see below | See [Hotkeys](#hotkeys). |
 | `reviewCyclesBeforePause` | Nonnegative integer; `2` | Planned repair returns allowed per approved design before the [review checkpoint](verification.md#repair-checkpoint). `0` pauses on the first report with open findings. |
 | `include`, `exclude`, `snapshotMaxFiles`, `snapshotMaxMiB` | See below | See [File scope and snapshot limits](#file-scope-and-snapshot-limits). |
