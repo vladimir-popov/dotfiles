@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.22.0
+
+- In Guided Implementation, ask the agent to make intermediate Git commits without advancing to Review. The agent prefixes their subjects with `[in progress]` to distinguish them from final commits.
+- Review includes the net changes since Implementation began, even after resuming the session. The saved `implementation-N.diff` includes committed changes, local edits, and new non-ignored untracked files without staging them.
+
 ## 2.21.0
 
 - Keep guided tasks in Review after every report, including reports with no findings. Once the discussion is settled, `/task next` starts repairs for the agreed open findings in the saved Implementation session or proceeds to Commit if none remain.

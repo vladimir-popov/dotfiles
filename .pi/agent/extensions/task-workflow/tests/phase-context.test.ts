@@ -739,16 +739,16 @@ function fixture(
     );
     return file;
   }
-  function prompt(message?: Message) {
+  function prompt(message?: Message, userPrompt = "Continue") {
     const systemPromptOptions = {
       sections: {} as Record<string, string>,
       selectedTools: ["read", "write"],
     };
-    if (!message) fire("input", { source: "interactive", text: "Continue" });
+    if (!message) fire("input", { source: "interactive", text: userPrompt });
     const result = fire("before_agent_start", {
       ...(message
         ? { messageType: "custom", message }
-        : { messageType: "user", prompt: "Continue" }),
+        : { messageType: "user", prompt: userPrompt }),
       systemPromptOptions,
     });
     assert.equal(result, undefined, "context entry does not inject a message");
@@ -988,6 +988,9 @@ function fixture(
       commitDraft = text;
       commitDraftAborted = aborted;
     },
+    checkBash: (command: string) =>
+      fire("tool_call", { toolName: "bash", input: { command } }) as
+        { block: boolean; reason: string } | undefined,
     checkWrite: () =>
       fire("tool_call", { toolName: "write" }) as
         { block: boolean; reason: string } | undefined,
@@ -5738,6 +5741,50 @@ it("excludes other tasks' review archives from implementation evidence", async (
   );
   assert.match(diff, /^\+export const value = 2;$/m);
   assert.doesNotMatch(diff, /HISTORY_ONLY|manual-review-history/);
+});
+
+it("includes guided checkpoint commits and untracked files in one review diff after resume", async (t) => {
+  const f = fixture(t);
+  const git = initGit(f);
+  f.setFinalizedRoadmap(roadmap.replace("1. ", "1. [guided] "));
+  await f.open(f.savedPhase("roadmap"));
+  await f.run("next");
+  assert.equal(f.state().phase, "implement", f.notices.join("\n"));
+  const implementation = f.session();
+
+  writeFileSync(join(f.cwd, "first.ts"), "export const first = 1;\n");
+  const command =
+    'git add -- first.ts && git commit -m "[in progress] First checkpoint"';
+  assert.ok(f.checkBash(command)?.block);
+  const turn = f.prompt(undefined, "Commit first.ts as a checkpoint");
+  assert.ok(turn.tools.includes("bash"));
+  assert.match(
+    turn.text,
+    /intermediate Git commit only if the human explicitly asks/,
+  );
+  assert.match(turn.text, /exact prefix "\[in progress\] "/);
+  assert.equal(f.checkBash(command)?.block ?? false, false);
+  git("add", "first.ts");
+  git("commit", "-qm", "[in progress] First checkpoint");
+  writeFileSync(join(f.cwd, "second.ts"), "export const second = 2;\n");
+  git("add", "second.ts");
+  git("commit", "-qm", "[in progress] Second checkpoint");
+  await f.open(implementation);
+  await f.run("resume");
+  writeFileSync(f.source, "export const value = 3;\n");
+  writeFileSync(join(f.cwd, "untracked.ts"), "export const untracked = 4;\n");
+
+  await f.run("next");
+  assert.equal(f.state().phase, "review", f.notices.join("\n"));
+  const diff = readFileSync(
+    join(dirname(f.contextPath), "implementation-1.diff"),
+    "utf8",
+  );
+  assert.match(diff, /^\+export const first = 1;$/m);
+  assert.match(diff, /^\+export const second = 2;$/m);
+  assert.match(diff, /^\+export const value = 3;$/m);
+  assert.match(diff, /^\+export const untracked = 4;$/m);
+  assert.equal(git("ls-files", "--", "untracked.ts"), "");
 });
 
 it("reviews changes to pre-existing local paths even when Git is now clean", async (t) => {

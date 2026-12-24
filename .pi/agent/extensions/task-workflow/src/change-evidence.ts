@@ -48,6 +48,8 @@ export type Baseline = {
   directory: string;
   paths: Map<string, string | null>;
   hashes: Map<string, string | null>;
+  /** HEAD at capture, null for unborn Git, or absent for legacy and file-scope baselines. */
+  baseSha?: string | null;
   /** True for older manifests that used filesystem snapshots instead of Git. */
   legacyFileSnapshot?: boolean;
   /** Starting HEAD and ignored entries for a clean Git baseline; absent in older manifests. */
@@ -228,11 +230,12 @@ export async function captureBaseline(
   const includes = config.include?.length ? config.include : undefined;
   const excludes = config.exclude ?? [];
   const matchesFilters = createFileFilter(includes, excludes);
+  const baseSha = filePaths ? undefined : resolveGitHead(state.projectRoot);
   const gitChanges = filePaths ? [] : changedPaths(state);
   const autoAdd =
     !filePaths && gitChanges.length === 0
       ? {
-          head: resolveGitHead(state.projectRoot),
+          head: baseSha ?? null,
           ignoredPaths: git(state.projectRoot, [
             "ls-files",
             "--others",
@@ -327,11 +330,12 @@ export async function captureBaseline(
         snapshot ? basename(snapshot) : null,
       ]),
       hashes: [...hashes],
+      baseSha,
       autoAdd,
     }),
     "utf8",
   );
-  return { directory, paths, hashes, autoAdd };
+  return { directory, paths, hashes, baseSha, autoAdd };
 }
 
 /** Load a previously captured baseline, including legacy manifest data. */
@@ -342,11 +346,13 @@ export function loadBaseline(directory: string): Baseline {
     gitRepository?: boolean;
     paths: Array<[string, string | null]>;
     hashes?: Array<[string, string | null]>;
+    baseSha?: string | null;
     autoAdd?: Baseline["autoAdd"];
   };
   return {
     directory,
     legacyFileSnapshot: manifest.gitRepository === false,
+    baseSha: manifest.baseSha,
     autoAdd: manifest.autoAdd,
     paths: new Map(
       manifest.paths.map(([file, snapshot]) => [
@@ -542,7 +548,14 @@ export function intakeDiff(
 
 /**
  * Generate a baseline-relative diff and identify the Git and local sources of its before state.
- * In Git, saved local paths are compared even if they no longer appear as dirty.
+ * In Git, compare against the captured HEAD and overlay saved local before-states.
+ *
+ * @param state Task and project paths used to locate the worktree and artifacts.
+ * @param baseline Starting Git revision and saved local entries.
+ * @param config Include and exclude filters for review evidence.
+ * @param onProgress Optional callback for comparison progress messages.
+ * @param filePaths Explicit file scope, when reviewing without Git evidence.
+ * @returns The combined patch, changed paths, per-path patches, and revision metadata.
  */
 export async function implementationDiff(
   state: TaskState,
@@ -561,6 +574,35 @@ export async function implementationDiff(
       "This step has a legacy project snapshot. Start a new task in Git and reuse its task artifacts.",
     );
   const gitHeadAtDiff = filePaths ? null : resolveGitHead(state.projectRoot);
+  const baseSha = filePaths ? undefined : baseline.baseSha;
+  if (baseSha && baseSha !== gitHeadAtDiff) {
+    try {
+      git(state.projectRoot, ["merge-base", "--is-ancestor", baseSha, "HEAD"]);
+    } catch {
+      throw new Error(
+        `Implementation baseline ${baseSha} is not an ancestor of HEAD. Restore a branch containing the baseline before reviewing.`,
+      );
+    }
+  }
+  const diffBase =
+    baseSha === null
+      ? git(state.projectRoot, ["mktree"])
+      : (baseSha ?? gitHeadAtDiff);
+  const baselineChanges =
+    baseSha !== undefined && diffBase
+      ? git(state.projectRoot, [
+          "diff",
+          "--name-only",
+          "--no-renames",
+          "-z",
+          diffBase,
+          "--",
+          ".",
+          ...exclusions(state),
+        ])
+          .split("\0")
+          .filter(Boolean)
+      : [];
   const patches = new Map<string, string>();
   const includes = config.include?.length ? config.include : undefined;
   const excludes = config.exclude ?? [];
@@ -573,7 +615,11 @@ export async function implementationDiff(
     ...new Set(
       currentFiles
         ? [...baseline.paths.keys(), ...currentFiles]
-        : [...changedPaths(state), ...baseline.paths.keys()],
+        : [
+            ...changedPaths(state),
+            ...baselineChanges,
+            ...baseline.paths.keys(),
+          ],
     ),
   ].filter(matchesFilters);
   if (filePaths) candidates.sort();
@@ -615,19 +661,18 @@ export async function implementationDiff(
             : "";
       } else {
         const pathspecs = exactEntryPathspecs(file);
-        patch = gitHeadAtDiff
+        patch = diffBase
           ? git(state.projectRoot, [
               "diff",
               "--binary",
-              gitHeadAtDiff,
+              diffBase,
               "--",
               ...pathspecs,
             ])
           : "";
         if (
           after &&
-          (!gitHeadAtDiff ||
-            !git(state.projectRoot, ["ls-files", "--", ...pathspecs]))
+          !git(state.projectRoot, ["ls-files", "--", ...pathspecs])
         ) {
           if (patch)
             throw new Error(
