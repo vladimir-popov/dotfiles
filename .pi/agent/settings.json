@@ -81,7 +81,8 @@
       ],
       "roadmap": [
         "list_buffers",
-        "open_file"
+        "open_file",
+        "subagent"
       ],
       "prepare": [
         "list_buffers",

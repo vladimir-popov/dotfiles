@@ -17,8 +17,9 @@ answer with `path:line` references.
 
 Answer from scout's findings. Inspect source directly only to resolve a
 specific gap or verify a consequential claim; don't repeat the search.
-If scout fails to launch, report the failure rather than silently doing
-the full investigation on the parent model.
+If the subagent tool is unavailable or scout fails to launch, report the
+limitation, then inspect the code directly as needed to answer the focused
+question. Keep the fallback scoped to that question.
 
 Skip delegation when the answer is already in context or the user asks
 you to inspect directly. If you're already running as scout, investigate
